@@ -17,8 +17,10 @@ class AGVSIMULATION_API AAGVPathActor : public AActor
 public:
     AAGVPathActor();
 
-    // 시작점, 중간 경유점, 끝점을 받아 경로 생성
-    void BuildPath(const TArray<FVector>& PathPoints);
+    void BuildPath(
+    const TArray<FVector>& InPathPoints,
+    const FVector& StartDirection = FVector::ZeroVector,
+    const FVector& EndDirection = FVector::ZeroVector);
 
 protected:
     UPROPERTY(VisibleAnywhere, Category = "AGV Path")

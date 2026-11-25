@@ -389,7 +389,23 @@ void AAGVWebSocketClient::HandleMessage(
 
             EProductType ProductType;
 
-            if (ProductTypeString == TEXT("Red"))
+            if (ProductTypeString == TEXT("Milk"))
+            {
+                ProductType = EProductType::Milk;
+            }
+            else if (ProductTypeString == TEXT("Tissue"))
+            {
+                ProductType = EProductType::Tissue;
+            }
+            else if (ProductTypeString == TEXT("Egg"))
+            {
+                ProductType = EProductType::Egg;
+            }
+            else if (ProductTypeString == TEXT("Juice"))
+            {
+                ProductType = EProductType::Juice;
+            }
+            else if (ProductTypeString == TEXT("Red"))
             {
                 ProductType = EProductType::Red;
             }

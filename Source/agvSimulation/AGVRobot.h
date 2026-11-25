@@ -221,7 +221,7 @@ protected:
     void DrawPlannedRoute() const;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|External")
-    float ExternalPositionScale = 100.0f;
+    float ExternalPositionScale = 1000.0f;
 
     // External 위치 보간 설정
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|External")

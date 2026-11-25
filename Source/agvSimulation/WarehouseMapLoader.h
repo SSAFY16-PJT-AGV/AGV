@@ -36,6 +36,11 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Warehouse") void SpawnPaths();
     UPROPERTY() TArray<TObjectPtr<AAGVPathActor>> SpawnedPaths;
 
+    // 실제 맵 대비 디지털 트윈 시각화 배율
+    UPROPERTY(EditAnywhere, BlueprintReadWrite,
+        Category = "Warehouse Map",
+        meta = (ClampMin = "0.01"))
+    float MapScale = 10.0f;
     // Edge 방향을 양방향으로 해석한다. 단방향 통행은 추후 데이터 확장 필요.
     bool FindShortestRoute(const FString& StartId, const FString& DestinationId,
         TArray<int32>& OutEdgeIndices, TArray<bool>& OutReversed) const;

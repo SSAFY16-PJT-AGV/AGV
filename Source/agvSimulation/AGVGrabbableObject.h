@@ -9,12 +9,18 @@ class UStaticMeshComponent;
 class USceneComponent;
 
 // 상품 종류
+// 상품 종류
 UENUM(BlueprintType)
 enum class EProductType : uint8
 {
-    Red   UMETA(DisplayName = "Red"),
-    Green UMETA(DisplayName = "Green"),
-    Blue  UMETA(DisplayName = "Blue")
+    Red    UMETA(DisplayName = "Red"),
+    Green  UMETA(DisplayName = "Green"),
+    Blue   UMETA(DisplayName = "Blue"),
+
+    Milk   UMETA(DisplayName = "Milk"),
+    Tissue UMETA(DisplayName = "Tissue"),
+    Egg    UMETA(DisplayName = "Egg"),
+    Juice  UMETA(DisplayName = "Juice")
 };
 
 UCLASS()
@@ -27,7 +33,7 @@ public:
 
     // 상품 종류
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Product")
-    EProductType ProductType = EProductType::Red;
+    EProductType ProductType = EProductType::Milk;
 
     // 현재 집혀 있는지
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Grab")

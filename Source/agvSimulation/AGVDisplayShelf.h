@@ -32,7 +32,7 @@ protected:
 
     // 진열대가 취급하는 상품 종류
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shelf")
-    EProductType ShelfProductType = EProductType::Red;
+    EProductType ShelfProductType = EProductType::Milk;
 
 
     // 초기 상품이 배치될 슬롯 번호

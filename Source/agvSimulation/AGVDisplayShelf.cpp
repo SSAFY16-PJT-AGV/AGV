@@ -28,8 +28,8 @@ AAGVDisplayShelf::AAGVDisplayShelf()
         ECollisionEnabled::QueryAndPhysics
     );
 
-    // 3. 상품 적재 슬롯 6개 생성
-    for (int32 i = 0; i < 6; i++)
+    // 3. 상품 적재 슬롯 4개 생성 (1층 4열)
+    for (int32 i = 0; i < 4; i++)
     {
         const FName SlotName(
             *FString::Printf(TEXT("Slot_%d"), i)
@@ -40,15 +40,13 @@ AAGVDisplayShelf::AAGVDisplayShelf()
 
         Slot->SetupAttachment(ShelfRoot);
 
-        // 아래층 0~2, 위층 3~5
-        const int32 Column = i % 3;
-        const int32 Row = i / 3;
-
-        const float Y = -75.0f + Column * 75.0f;
-        const float Z = (Row == 0) ? 45.0f : 107.5f;
+        // 상품 중심 간격: 50uu
+        const float X = 0.0f;
+        const float Y = -75.0f + i * 50.0f;
+        const float Z = 10.0f;
 
         Slot->SetRelativeLocation(
-            FVector(-5.0f, Y, Z)
+            FVector(X, Y, Z)
         );
 
         Slots.Add(Slot);

@@ -7,6 +7,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "AGVPathActor.h"
+#include "EngineUtils.h"
 
 AWarehouseMapLoader::AWarehouseMapLoader()
 {
@@ -91,10 +92,9 @@ bool AWarehouseMapLoader::LoadMap()
 
         NewNode.Id = Id;
 
-        // JSON 좌표(m) -> Unreal 좌표(cm)
         NewNode.Position = FVector(
-            X * 100.0,
-            Y * 100.0,
+            X * 100.0 * MapScale,
+            Y * 100.0 * MapScale,
             0.0
         );
 
@@ -177,8 +177,11 @@ bool AWarehouseMapLoader::LoadMap()
                 return false;
             }
 
-            // JSON meter -> Unreal centimeter
-            FVector PointPosition(X * 100.0, Y * 100.0, 0.0);
+            FVector PointPosition(
+                X * 100.0 * MapScale,
+                Y * 100.0 * MapScale,
+                0.0
+            );
 
             NewEdge.Points.Add(PointPosition);
         }
@@ -215,16 +218,42 @@ void AWarehouseMapLoader::SpawnPaths()
         return;
     }
 
-    // 이전에 생성한 경로 제거
-    for (AAGVPathActor* Path : SpawnedPaths)
+    // 현재 월드에 존재하는 기존 경로 Actor 수집
+    TArray<AAGVPathActor*> ExistingPaths;
+
+    for (TActorIterator<AAGVPathActor> It(GetWorld()); It; ++It)
     {
+        AAGVPathActor* Path = *It;
+
         if (IsValid(Path))
         {
-            Path->Destroy();
+            ExistingPaths.Add(Path);
+        }
+    }
+
+    // 수집한 기존 경로 Actor 제거
+    int32 RemovedCount = 0;
+
+    for (AAGVPathActor* Path : ExistingPaths)
+    {
+        if (IsValid(Path) && Path->Destroy())
+        {
+            RemovedCount++;
         }
     }
 
     SpawnedPaths.Empty();
+
+    UE_LOG(LogTemp, Warning,
+        TEXT("[Warehouse] Removed %d existing AGV paths"),
+        RemovedCount);
+
+    if (RemovedCount != ExistingPaths.Num())
+    {
+        UE_LOG(LogTemp, Error,
+            TEXT("[Warehouse] Failed to remove all existing paths"));
+        return;
+    }
 
     // 모든 Edge 순회
     for (const FWarehouseEdge& Edge : Edges)
@@ -272,11 +301,76 @@ void AWarehouseMapLoader::SpawnPaths()
                 FVector::ZeroVector,
                 FRotator::ZeroRotator);
 
+
         if (PathActor)
         {
-            PathActor->BuildPath(PathPoints);
+            FVector StartDirection = FVector::ZeroVector;
+            FVector EndDirection = FVector::ZeroVector;
+
+            // 외곽 곡선 경로 여부 확인
+            const bool bOuterCurve =
+                Edge.Points.Num() > 0 &&
+                (
+                    Edge.From == TEXT("N07") ||
+                    Edge.To == TEXT("N07") ||
+                    Edge.From == TEXT("N08") ||
+                    Edge.To == TEXT("N08")
+                    );
+
+            if (bOuterCurve)
+            {
+                // 노드에 따른 접선 축 결정
+                auto GetEndpointDirection =
+                    [](const FString& NodeId,
+                        const FVector& TravelDirection) -> FVector
+                    {
+                        FVector Axis = FVector::ZeroVector;
+
+                        // 외곽 모서리: 수평 방향
+                        if (NodeId == TEXT("J01") ||
+                            NodeId == TEXT("J04") ||
+                            NodeId == TEXT("J05") ||
+                            NodeId == TEXT("J08"))
+                        {
+                            Axis = FVector(1.0, 0.0, 0.0);
+                        }
+
+                        // 외곽 중앙: 수직 방향
+                        else if (NodeId == TEXT("N07") ||
+                            NodeId == TEXT("N08"))
+                        {
+                            Axis = FVector(0.0, 1.0, 0.0);
+                        }
+
+                        // 경로 진행 방향에 맞게 부호 결정
+                        if (!Axis.IsNearlyZero() &&
+                            FVector::DotProduct(
+                                Axis, TravelDirection) < 0.0)
+                        {
+                            Axis *= -1.0;
+                        }
+
+                        return Axis;
+                    };
+
+                StartDirection = GetEndpointDirection(
+                    Edge.From,
+                    PathPoints[1] - PathPoints[0]);
+
+                EndDirection = GetEndpointDirection(
+                    Edge.To,
+                    PathPoints.Last() -
+                    PathPoints[PathPoints.Num() - 2]);
+            }
+
+            PathActor->BuildPath(
+                PathPoints,
+                StartDirection,
+                EndDirection);
+
             SpawnedPaths.Add(PathActor);
         }
+
     }
 
     UE_LOG(LogTemp, Warning,
