@@ -16,10 +16,14 @@ public class agvSimulation : ModuleRules
 			"EnhancedInput",
 		    "Json",
 		    "JsonUtilities",
-            "WebSockets"
+            "WebSockets",
+			"UMG"
         });
 
-		PrivateDependencyModuleNames.AddRange(new string[] {  });
+		PrivateDependencyModuleNames.AddRange(new string[] { 
+			"Slate",
+			"SlateCore"
+		});
 
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });

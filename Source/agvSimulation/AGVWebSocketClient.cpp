@@ -1,4 +1,5 @@
 #include "AGVWebSocketClient.h"
+#include "RiskMapManager.h"
 #include "WebSocketsModule.h"
 #include "Modules/ModuleManager.h"
 #include "AGVRobot.h"
@@ -238,6 +239,129 @@ void AAGVWebSocketClient::HandleMessage(
     if (!RootObject->TryGetStringField(
         TEXT("type"), MessageType))
     {
+        return;
+    }
+
+    // 위험도 지도 데이터 처리
+    if (MessageType == TEXT("robot.risk"))
+    {
+        const TSharedPtr<FJsonObject>* DataObject = nullptr;
+
+        if (!RootObject->TryGetObjectField(
+            TEXT("data"), DataObject) ||
+            !DataObject || !DataObject->IsValid())
+        {
+            return;
+        }
+
+        FString AGVId;
+        FString Status;
+
+        double X = 0.0;
+        double Y = 0.0;
+        double DistanceCm = 0.0;
+        double Risk = 0.0;
+
+        if (!(*DataObject)->TryGetStringField(
+            TEXT("agv_id"), AGVId) ||
+            !(*DataObject)->TryGetStringField(
+                TEXT("status"), Status))
+        {
+            return;
+        }
+
+        // 측정 실패 시 기존 위험도 유지
+        if (Status == TEXT("UNKNOWN"))
+        {
+            return;
+        }
+
+        if (!(*DataObject)->TryGetNumberField(
+            TEXT("x"), X) ||
+            !(*DataObject)->TryGetNumberField(
+                TEXT("y"), Y) ||
+            !(*DataObject)->TryGetNumberField(
+                TEXT("distance_cm"), DistanceCm) ||
+            !(*DataObject)->TryGetNumberField(
+                TEXT("risk"), Risk))
+        {
+            return;
+        }
+
+        // 데이터 유효성 검사
+        if (!FMath::IsFinite(X) ||
+            !FMath::IsFinite(Y) ||
+            !FMath::IsFinite(DistanceCm) ||
+            !FMath::IsFinite(Risk) ||
+            DistanceCm < 2.0 ||
+            DistanceCm >= 199.0 ||
+            Risk < 0.0 ||
+            Risk > 100.0 ||
+            FMath::FloorToDouble(Risk) != Risk)
+        {
+            UE_LOG(LogTemp, Warning,
+                TEXT("[RiskMap] Invalid risk data"));
+
+            return;
+        }
+
+        // 등록된 AGV인지 확인
+        if (!GetWorld() ||
+            !IsValid(FindRobotById(AGVId)))
+        {
+            return;
+        }
+
+        // 레벨에 배치된 RiskMapManager 검색
+        ARiskMapManager* Manager = nullptr;
+
+        for (TActorIterator<ARiskMapManager>
+            It(GetWorld()); It; ++It)
+        {
+            if (!IsValid(*It))
+            {
+                continue;
+            }
+
+            if (Manager)
+            {
+                UE_LOG(LogTemp, Warning,
+                    TEXT("[RiskMap] Duplicate managers"));
+
+                return;
+            }
+
+            Manager = *It;
+        }
+
+        if (!IsValid(Manager))
+        {
+            UE_LOG(LogTemp, Warning,
+                TEXT("[RiskMap] Manager not found"));
+
+            return;
+        }
+
+        // 해당 좌표의 위험도 갱신
+        const bool bUpdated = Manager->UpdateRisk(
+            static_cast<float>(X),
+            static_cast<float>(Y),
+            static_cast<float>(DistanceCm),
+            static_cast<int32>(Risk),
+            Status
+        );
+
+        if (bUpdated)
+        {
+            UE_LOG(LogTemp, Log,
+                TEXT("[RiskMap] Updated: %s "
+                    "X=%.3f Y=%.3f Risk=%d"),
+                *AGVId,
+                X,
+                Y,
+                static_cast<int32>(Risk));
+        }
+
         return;
     }
 
