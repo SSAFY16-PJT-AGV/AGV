@@ -1,4 +1,4 @@
-#include "AGVWebSocketClient.h"
+ï»¿#include "AGVWebSocketClient.h"
 #include "RiskMapManager.h"
 #include "WebSocketsModule.h"
 #include "Modules/ModuleManager.h"
@@ -58,7 +58,7 @@ void AAGVWebSocketClient::ConnectToServer()
             ReconnectTimerHandle);
     }
 
-    // ±âÁ¸ ¿¬°á Á¤¸®
+    // ê¸°ì¡´ ì—°ê²° ì •ë¦¬
     if (Socket.IsValid())
     {
         Socket->OnConnected().Clear();
@@ -146,7 +146,7 @@ void AAGVWebSocketClient::ScheduleReconnect()
     FTimerManager& TimerManager =
         GetWorld()->GetTimerManager();
 
-    // ÀÌ¹Ì Àç¿¬°áÀÌ ¿¹¾àµÇ¾î ÀÖ´Ù¸é Áßº¹ ¿¹¾à ¹æÁö
+    // ì´ë¯¸ ì¬ì—°ê²°ì´ ì˜ˆì•½ë˜ì–´ ìˆë‹¤ë©´ ì¤‘ë³µ ì˜ˆì•½ ë°©ì§€
     if (TimerManager.IsTimerActive(ReconnectTimerHandle))
     {
         return;
@@ -185,7 +185,7 @@ void AAGVWebSocketClient::AttemptReconnect()
 
 void AAGVWebSocketClient::DisconnectFromServer()
 {
-    // ¼öµ¿ ¿¬°á Á¾·á ½Ã ÀÚµ¿ Àç¿¬°áÇÏÁö ¾ÊÀ½
+    // ìˆ˜ë™ ì—°ê²° ì¢…ë£Œ ì‹œ ìë™ ì¬ì—°ê²°í•˜ì§€ ì•ŠìŒ
     bManualDisconnect = true;
 
     if (GetWorld())
@@ -242,7 +242,7 @@ void AAGVWebSocketClient::HandleMessage(
         return;
     }
 
-    // À§Çèµµ Áöµµ µ¥ÀÌÅÍ Ã³¸®
+    // ìœ„í—˜ë„ ì§€ë„ ë°ì´í„° ì²˜ë¦¬
     if (MessageType == TEXT("robot.risk"))
     {
         const TSharedPtr<FJsonObject>* DataObject = nullptr;
@@ -270,7 +270,7 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // ÃøÁ¤ ½ÇÆĞ ½Ã ±âÁ¸ À§Çèµµ À¯Áö
+        // ì¸¡ì • ì‹¤íŒ¨ ì‹œ ê¸°ì¡´ ìœ„í—˜ë„ ìœ ì§€
         if (Status == TEXT("UNKNOWN"))
         {
             return;
@@ -288,7 +288,7 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // µ¥ÀÌÅÍ À¯È¿¼º °Ë»ç
+        // ë°ì´í„° ìœ íš¨ì„± ê²€ì‚¬
         if (!FMath::IsFinite(X) ||
             !FMath::IsFinite(Y) ||
             !FMath::IsFinite(DistanceCm) ||
@@ -305,14 +305,14 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // µî·ÏµÈ AGVÀÎÁö È®ÀÎ
+        // ë“±ë¡ëœ AGVì¸ì§€ í™•ì¸
         if (!GetWorld() ||
             !IsValid(FindRobotById(AGVId)))
         {
             return;
         }
 
-        // ·¹º§¿¡ ¹èÄ¡µÈ RiskMapManager °Ë»ö
+        // ë ˆë²¨ì— ë°°ì¹˜ëœ RiskMapManager ê²€ìƒ‰
         ARiskMapManager* Manager = nullptr;
 
         for (TActorIterator<ARiskMapManager>
@@ -342,7 +342,7 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // ÇØ´ç ÁÂÇ¥ÀÇ À§Çèµµ °»½Å
+        // í•´ë‹¹ ì¢Œí‘œì˜ ìœ„í—˜ë„ ê°±ì‹ 
         const bool bUpdated = Manager->UpdateRisk(
             static_cast<float>(X),
             static_cast<float>(Y),
@@ -394,7 +394,7 @@ void AAGVWebSocketClient::HandleMessage(
             *CurrentNode,
             Battery);
 
-        // AGV ID°¡ ¾ø´Â ¸Ş½ÃÁö´Â Ã³¸®ÇÏÁö ¾ÊÀ½
+        // AGV IDê°€ ì—†ëŠ” ë©”ì‹œì§€ëŠ” ì²˜ë¦¬í•˜ì§€ ì•ŠìŒ
         if (AGVId.IsEmpty())
         {
             UE_LOG(LogTemp, Warning,
@@ -402,7 +402,7 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // ÇØ´ç IDÀÇ AGV °Ë»ö
+        // í•´ë‹¹ IDì˜ AGV ê²€ìƒ‰
         AAGVRobot* Robot = FindRobotById(AGVId);
 
         if (!IsValid(Robot))
@@ -413,14 +413,14 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // ÇØ´ç AGVÀÇ ¼­¹ö »óÅÂ °»½Å
+        // í•´ë‹¹ AGVì˜ ì„œë²„ ìƒíƒœ ê°±ì‹ 
         Robot->UpdateServerState(
             Status,
             CurrentNode,
             static_cast<float>(Battery)
         );
 
-        // ¼­¹ö ÁÂÇ¥ È®ÀÎ
+        // ì„œë²„ ì¢Œí‘œ í™•ì¸
         double X = 0.0;
         double Y = 0.0;
         double Yaw = 0.0;
@@ -434,13 +434,28 @@ void AAGVWebSocketClient::HandleMessage(
         const bool bHasYaw =
             (*DataObject)->TryGetNumberField(TEXT("yaw"), Yaw);
 
-        if (bHasX && bHasY && bHasYaw)
+        if (bHasX && bHasY && bHasYaw &&
+            FMath::IsFinite(X) && FMath::IsFinite(Y) && FMath::IsFinite(Yaw))
         {
             Robot->UpdateExternalPose(
                 static_cast<float>(X),
                 static_cast<float>(Y),
                 static_cast<float>(Yaw)
             );
+
+            if (GetWorld())
+            {
+                ARiskMapManager* Manager = nullptr;
+                for (TActorIterator<ARiskMapManager> It(GetWorld()); It; ++It)
+                {
+                    if (!IsValid(*It)) continue;
+                    if (Manager) { Manager = nullptr; break; }
+                    Manager = *It;
+                }
+                if (IsValid(Manager))
+                    Manager->UpdateRobotPose(AGVId, static_cast<float>(X),
+                        static_cast<float>(Y), static_cast<float>(Yaw));
+            }
         }
         else if (!CurrentNode.IsEmpty())
         {
@@ -450,7 +465,7 @@ void AAGVWebSocketClient::HandleMessage(
         return;
     }
 
-    // ½ÇÁ¦ AGVÀÇ Áı±â / ³õ±â °á°ú Ã³¸®
+    // ì‹¤ì œ AGVì˜ ì§‘ê¸° / ë†“ê¸° ê²°ê³¼ ì²˜ë¦¬
     if (MessageType == TEXT("robot.action"))
     {
         const TSharedPtr<FJsonObject>* DataObject = nullptr;
@@ -478,7 +493,7 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
-        // ½ÇÁ¦ AGV¿¡¼­ ¼º°øÇÑ ÀÛ¾÷¸¸ ¹İ¿µ
+        // ì‹¤ì œ AGVì—ì„œ ì„±ê³µí•œ ì‘ì—…ë§Œ ë°˜ì˜
         if (Result != TEXT("success"))
         {
             UE_LOG(LogTemp, Log,
@@ -585,7 +600,7 @@ void AAGVWebSocketClient::HandleMessage(
 
             AAGVDisplayShelf* TargetShelf = nullptr;
 
-            // ShelfId·Î ÀûÀç ´ë»ó °Ë»ö
+            // ShelfIdë¡œ ì ì¬ ëŒ€ìƒ ê²€ìƒ‰
             for (TActorIterator<AAGVDisplayShelf> It(GetWorld()); It; ++It)
             {
                 AAGVDisplayShelf* Shelf = *It;
@@ -595,7 +610,7 @@ void AAGVWebSocketClient::HandleMessage(
                     continue;
                 }
 
-                // µ¿ÀÏÇÑ ShelfId°¡ µÎ °³ ÀÌ»ó ÀÖÀ¸¸é Ã³¸® Áß´Ü
+                // ë™ì¼í•œ ShelfIdê°€ ë‘ ê°œ ì´ìƒ ìˆìœ¼ë©´ ì²˜ë¦¬ ì¤‘ë‹¨
                 if (TargetShelf)
                 {
                     UE_LOG(LogTemp, Error,

@@ -293,3 +293,11 @@ void ARiskMapManager::ResetRiskMap()
         GridWidth * GridHeight
     );
 }
+
+void ARiskMapManager::UpdateRobotPose(const FString& Id, float X, float Y, float Yaw)
+{
+    if (Id.IsEmpty() || !FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Yaw)) return;
+    FRiskMapRobotPose& Pose = RobotPoses.FindOrAdd(Id);
+    Pose.Position = FVector2D(X, Y);
+    Pose.Yaw = FMath::UnwindDegrees(Yaw);
+}

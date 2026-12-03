@@ -25,6 +25,14 @@ struct FRiskMapCell
     float LastUpdated = -1.0f;
 };
 
+USTRUCT()
+struct FRiskMapRobotPose
+{
+    GENERATED_BODY()
+    FVector2D Position = FVector2D::ZeroVector;
+    float Yaw = 0.0f;
+};
+
 UCLASS()
 class AGVSIMULATION_API ARiskMapManager : public AActor
 {
@@ -50,6 +58,9 @@ public:
 
     UPROPERTY(BlueprintReadOnly, Category = "Risk Map")
     TArray<FRiskMapCell> Cells;
+
+    TMap<FString, FRiskMapRobotPose> RobotPoses;
+    void UpdateRobotPose(const FString& Id, float X, float Y, float Yaw);
 
     UFUNCTION(BlueprintCallable, Category = "Risk Map")
     bool InitializeRiskMap();

@@ -5,6 +5,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
+#include "Fonts/SlateFontInfo.h"
 
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -228,7 +229,8 @@ int32 URiskMapWidget::NativePaint(
     const FVector2D WidgetSize =
         AllottedGeometry.GetLocalSize();
 
-    constexpr double MapPadding = 20.0;
+    constexpr double MapPadding = 8.0;
+    constexpr double HeatRadius = 0.18;
 
     const double AvailableWidth =
         WidgetSize.X - MapPadding * 2.0;
@@ -242,9 +244,10 @@ int32 URiskMapWidget::NativePaint(
         return BaseLayer;
     }
 
+    if (RiskMapManager->CellSizeMeters <= 0.0f) return BaseLayer;
     const double CellPixels = FMath::Min(
-        AvailableWidth / GridWidth,
-        AvailableHeight / GridHeight
+        AvailableWidth / (GridWidth + 2.0 * HeatRadius / RiskMapManager->CellSizeMeters),
+        AvailableHeight / (GridHeight + 2.0 * HeatRadius / RiskMapManager->CellSizeMeters)
     );
 
     const double DrawWidth =
@@ -265,173 +268,170 @@ int32 URiskMapWidget::NativePaint(
     const int32 RiskLayer = BaseLayer + 2;
     const int32 PathLayer = BaseLayer + 3;
 
-    // Unmeasured background color
-    const FLinearColor BackgroundColor(
-        0.065f,
-        0.4225f,
-        0.13f,
-        1.0f
-    );
-
-    // Draw the entire background as a single rectangle
-    FSlateDrawElement::MakeBox(
-        OutDrawElements,
-        BackgroundLayer,
-        AllottedGeometry.ToPaintGeometry(
-            FVector2f(
-                DrawWidth,
-                DrawHeight
-            ),
-            FSlateLayoutTransform(
-                FVector2f(Origin)
-            )
-        ),
-        Brush,
-        ESlateDrawEffect::None,
-        BackgroundColor
-    );
-
-    // Draw only measured risk cells
-    for (int32 Y = 0; Y < GridHeight; ++Y)
+    const double CellSize = RiskMapManager->CellSizeMeters;
+    if (CellSize <= 0.0) return BaseLayer;
+    const double PixelsPerMeter = CellPixels / CellSize;
+    const FVector2D MapMin = RiskMapManager->MapMin;
+    const auto ToScreen = [&](const FVector2D& P)
     {
-        for (int32 X = 0; X < GridWidth; ++X)
+        return Origin + (P - MapMin) * PixelsPerMeter;
+    };
+    const FLinearColor BackgroundColor = FLinearColor::FromSRGBColor(FColor(222, 228, 225));
+    const auto DrawBox = [&](int32 Layer, FVector2D Pos, FVector2D Size, FLinearColor Color)
+    {
+        FSlateDrawElement::MakeBox(OutDrawElements, Layer,
+            AllottedGeometry.ToPaintGeometry(FVector2f(Size),
+                FSlateLayoutTransform(FVector2f(Pos))),
+            Brush, ESlateDrawEffect::None, Color);
+    };
+    const double MarginPixels = FMath::CeilToInt(HeatRadius / (CellSize / 6.0)) * (CellPixels / 6.0);
+    DrawBox(BackgroundLayer, Origin - FVector2D(MarginPixels, MarginPixels),
+        FVector2D(DrawWidth + 2.0 * MarginPixels, DrawHeight + 2.0 * MarginPixels), BackgroundColor);
+
+    // Visualization-only radial falloff; never modify the measured cells.
+    
+    constexpr int32 Subdivisions = 6;
+    const double Step = CellSize / Subdivisions;
+    const int32 Border = FMath::CeilToInt(HeatRadius / Step);
+    const int32 HeatWidth = GridWidth * Subdivisions + 2 * Border;
+    const int32 HeatHeight = GridHeight * Subdivisions + 2 * Border;
+    const double TilePixels = CellPixels / Subdivisions;
+    // Guard against excessive paint work if a much larger map is loaded.
+    if (static_cast<int64>(HeatWidth) * HeatHeight <= 150000)
+    {
+        TArray<float> Heat;
+        Heat.Init(0.0f, HeatWidth * HeatHeight);
+        const int32 Reach = FMath::CeilToInt(HeatRadius / Step);
+        for (int32 Index = 0; Index < RiskMapManager->Cells.Num(); ++Index)
         {
-            const int32 Index =
-                Y * GridWidth + X;
-
-            if (!RiskMapManager->Cells.IsValidIndex(Index))
+            const FRiskMapCell& Cell = RiskMapManager->Cells[Index];
+            if (!Cell.bMeasured || Cell.Risk <= 0) continue;
+            const double CX = (Index % GridWidth + 0.5) * CellSize + Border * Step;
+            const double CY = (Index / GridWidth + 0.5) * CellSize + Border * Step;
+            const int32 HX = FMath::FloorToInt(CX / Step);
+            const int32 HY = FMath::FloorToInt(CY / Step);
+            for (int32 Y = FMath::Max(0, HY - Reach); Y <= FMath::Min(HeatHeight - 1, HY + Reach); ++Y)
             {
-                continue;
+                for (int32 X = FMath::Max(0, HX - Reach); X <= FMath::Min(HeatWidth - 1, HX + Reach); ++X)
+                {
+                    const double DX = (X + 0.5) * Step - CX;
+                    const double DY = (Y + 0.5) * Step - CY;
+                    const double T = FMath::Clamp(1.0 - FMath::Sqrt(DX*DX + DY*DY) / HeatRadius, 0.0, 1.0);
+                    const float Value = static_cast<float>(Cell.Risk * T * T * (3.0 - 2.0*T));
+                    float& Target = Heat[Y * HeatWidth + X];
+                    Target = FMath::Max(Target, Value);
+                }
             }
-
-            const FRiskMapCell& Cell =
-                RiskMapManager->Cells[Index];
-
-            // Unmeasured cells are covered by the background
-            if (!Cell.bMeasured)
+        }
+        const auto HeatColor = [](int32 Band)
+        {
+            const float V = Band / 40.0f;
+            const FLinearColor Yellow = FLinearColor::FromSRGBColor(FColor(255, 225, 45));
+            const FLinearColor Orange = FLinearColor::FromSRGBColor(FColor(255, 145, 30));
+            const FLinearColor Red = FLinearColor::FromSRGBColor(FColor(235, 45, 45));
+            FLinearColor C = V <= 0.5f ? FMath::Lerp(Yellow, Orange, V * 2.0f)
+                : FMath::Lerp(Orange, Red, (V - 0.5f) * 2.0f);
+            C.A = FMath::Pow(V, 0.65f) * 0.95f;
+            return C;
+        };
+        // Merge adjacent equal-color tiles into horizontal runs.
+        for (int32 Y = 0; Y < HeatHeight; ++Y)
+        {
+            int32 X = 0;
+            while (X < HeatWidth)
             {
-                continue;
+                const int32 Band = FMath::Clamp(FMath::RoundToInt(Heat[Y * HeatWidth + X] / 2.5f), 0, 40);
+                int32 End = X + 1;
+                while (End < HeatWidth && FMath::Clamp(FMath::RoundToInt(Heat[Y * HeatWidth + End] / 2.5f), 0, 40) == Band) ++End;
+                if (Band > 0)
+                {
+                    DrawBox(RiskLayer, Origin + FVector2D((X - Border) * TilePixels, (Y - Border) * TilePixels),
+                        FVector2D((End-X)*TilePixels, TilePixels), HeatColor(Band));
+                }
+                X = End;
             }
-
-            const FLinearColor Color =
-                RiskMapManager->GetCellColor(Index);
-
-            // Use the original JSON Y-axis direction
-            const FVector2D Position(
-                Origin.X + X * CellPixels,
-                Origin.Y + Y * CellPixels
-            );
-
-            // Draw without grid gaps
-            FSlateDrawElement::MakeBox(
-                OutDrawElements,
-                RiskLayer,
-                AllottedGeometry.ToPaintGeometry(
-                    FVector2f(
-                        CellPixels,
-                        CellPixels
-                    ),
-                    FSlateLayoutTransform(
-                        FVector2f(Position)
-                    )
-                ),
-                Brush,
-                ESlateDrawEffect::None,
-                Color
-            );
         }
     }
 
-    // Convert physical map coordinates to widget coordinates
-    const double CellSize =
-        RiskMapManager->CellSizeMeters;
-
-    if (CellSize <= 0.0)
+    // Draw a continuous dark outline, then color short road segments.
+    const float Thickness = static_cast<float>(FMath::Max(2.0, PixelsPerMeter * 0.026));
+    const FLinearColor UnknownColor = FLinearColor::FromSRGBColor(FColor(145, 155, 150));
+    const FLinearColor OutlineColor = FLinearColor::FromSRGBColor(FColor(65, 75, 72));
+    const auto DrawSegment = [&](int32 Layer, FVector2D A, FVector2D B, float Width, FLinearColor Color)
     {
-        return RiskLayer;
-    }
-
-    const double PixelsPerMeter =
-        CellPixels / CellSize;
-
-    const FVector2D MapMin =
-        RiskMapManager->MapMin;
-
-    // Keep the same direction as the original warehouse map
-    const auto ToScreen =
-        [&](const FVector2D& Point) -> FVector2D
-        {
-            return FVector2D(
-                Origin.X
-                + (Point.X - MapMin.X) * PixelsPerMeter,
-
-                Origin.Y
-                + (Point.Y - MapMin.Y) * PixelsPerMeter
-            );
-        };
-
-    // Draw warehouse paths
-    const FLinearColor PathColor(
-        0.025f,
-        0.025f,
-        0.025f,
-        1.0f
-    );
-
-    const float Thickness = static_cast<float>(
-        FMath::Max(
-            1.5,
-            PixelsPerMeter * 0.02
-        )
-        );
-
-    const double Overlap = Thickness * 0.5;
-
+        const FVector2D Direction = (B-A).GetSafeNormal();
+        if (Direction.IsNearlyZero()) return;
+        TArray<FVector2D> Points;
+        Points.Add(A - Direction * (Width * 0.30));
+        Points.Add(B + Direction * (Width * 0.30));
+        FSlateDrawElement::MakeLines(OutDrawElements, Layer,
+            AllottedGeometry.ToPaintGeometry(), Points, ESlateDrawEffect::None,
+            Color, false, Width);
+    };
     for (const TArray<FVector2D>& Path : MapPaths)
     {
-        if (Path.Num() < 2)
+        for (int32 I = 0; I + 1 < Path.Num(); ++I)
         {
-            continue;
-        }
-
-        for (int32 i = 0; i < Path.Num() - 1; ++i)
-        {
-            const FVector2D Start = ToScreen(Path[i]);
-            const FVector2D End = ToScreen(Path[i + 1]);
-
-            const FVector2D Delta = End - Start;
-
-            if (Delta.SizeSquared() < 0.000001)
-            {
-                continue;
-            }
-
-            const FVector2D Direction =
-                Delta.GetSafeNormal();
-
-            const FVector2D ExtendedStart =
-                Start - Direction * Overlap;
-
-            const FVector2D ExtendedEnd =
-                End + Direction * Overlap;
-
-            TArray<FVector2D> SegmentPoints;
-
-            SegmentPoints.Add(ExtendedStart);
-            SegmentPoints.Add(ExtendedEnd);
-
-            FSlateDrawElement::MakeLines(
-                OutDrawElements,
-                PathLayer,
-                AllottedGeometry.ToPaintGeometry(),
-                SegmentPoints,
-                ESlateDrawEffect::None,
-                PathColor,
-                false,
-                Thickness
-            );
+            DrawSegment(PathLayer, ToScreen(Path[I]), ToScreen(Path[I+1]), Thickness + 0.8f, OutlineColor);
         }
     }
-
-    return PathLayer;
+    // Paint higher risk last so joins cannot hide a dangerous segment.
+    for (int32 Pass = -1; Pass <= 4; ++Pass)
+    {
+        for (const TArray<FVector2D>& Path : MapPaths)
+        {
+            for (int32 I = 0; I + 1 < Path.Num(); ++I)
+            {
+                const FVector2D A = Path[I];
+                const FVector2D B = Path[I+1];
+                const double Length = (B-A).Size();
+                if (Length < 0.000001) continue;
+                const int32 Count = FMath::Max(1, FMath::CeilToInt(Length / (CellSize * 0.5)));
+                for (int32 J = 0; J < Count; ++J)
+                {
+                    const FVector2D Start = FMath::Lerp(A, B, static_cast<double>(J)/Count);
+                    const FVector2D End = FMath::Lerp(A, B, static_cast<double>(J+1)/Count);
+                    const FVector2D Mid = (Start+End)*0.5;
+                    const int32 Index = RiskMapManager->GetCellIndex(Mid.X, Mid.Y);
+                    const bool bMeasured = RiskMapManager->Cells.IsValidIndex(Index) && RiskMapManager->Cells[Index].bMeasured;
+                    const int32 Band = bMeasured ? FMath::Clamp(FMath::CeilToInt(RiskMapManager->Cells[Index].Risk / 25.0f), 0, 4) : -1;
+                    if (Band != Pass) continue;
+                    DrawSegment(PathLayer + 1 + Pass + 1, ToScreen(Start), ToScreen(End), Thickness,
+                        bMeasured ? RiskMapManager->GetCellColor(Index) : UnknownColor);
+                }
+            }
+        }
+    }
+    // Robot markers are independent of risk measurements.
+    const int32 RobotLayer = PathLayer + 8;
+    for (const auto& Pair : RiskMapManager->RobotPoses)
+    {
+        const FRiskMapRobotPose& Pose = Pair.Value;
+        if (RiskMapManager->GetCellIndex(Pose.Position.X, Pose.Position.Y) == INDEX_NONE) continue;
+        const FVector2D Center = ToScreen(Pose.Position);
+        const double Angle = FMath::DegreesToRadians(static_cast<double>(Pose.Yaw));
+        const FVector2D Forward(FMath::Cos(Angle), FMath::Sin(Angle));
+        const FVector2D Side(-Forward.Y, Forward.X);
+        const FLinearColor Color = Pair.Key == TEXT("AGV_01")
+            ? FLinearColor::FromSRGBColor(FColor(35, 100, 210))
+            : FLinearColor::FromSRGBColor(FColor(120, 65, 200));
+        const float MarkerWidth = 13.5f;
+        DrawSegment(RobotLayer, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth + 4.5f, FLinearColor::White);
+        DrawSegment(RobotLayer + 1, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth, Color);
+        TArray<FVector2D> Arrow;
+        Arrow.Add(Center + Forward * 1.5 + Side * 4.5);
+        Arrow.Add(Center + Forward * 7.5);
+        Arrow.Add(Center + Forward * 1.5 - Side * 4.5);
+        FSlateDrawElement::MakeLines(OutDrawElements, RobotLayer + 2,
+            AllottedGeometry.ToPaintGeometry(), Arrow, ESlateDrawEffect::None,
+            FLinearColor::White, true, 2.25f);
+        const FVector2D LabelPos = Center + FVector2D(-36.0, -37.5);
+        DrawBox(RobotLayer + 2, LabelPos, FVector2D(72.0, 21.0), Color);
+        FSlateDrawElement::MakeText(OutDrawElements, RobotLayer + 3,
+            AllottedGeometry.ToPaintGeometry(FVector2f(72.0f, 21.0f),
+                FSlateLayoutTransform(FVector2f(LabelPos + FVector2D(3.0, 0.0)))),
+            Pair.Key, FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 14),
+            ESlateDrawEffect::None, FLinearColor::White);
+    }
+    return RobotLayer + 3;
 }
