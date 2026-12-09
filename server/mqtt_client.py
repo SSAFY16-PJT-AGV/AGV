@@ -8,6 +8,7 @@ import copy
 import json
 import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
 from server.mqtt_security import configure_mqtt_client, read_mqtt_security
+from server.ultrasonic_risk import DistanceFilter
 
 # Temporary defensive limits; agree on operational limits with the team.
 MAX_PAYLOAD_BYTES = 256 * 1024
@@ -94,6 +96,10 @@ class MqttService:
         self._robots = {}
         self._twin_revisions = {}
         self._twin_received_at = {}
+        self._risk_enabled = os.getenv('AGV_RISK_SENSOR') == '1'
+        self._risk = {}
+        self._risk_filters = {}
+        self._risk_sequence = 0
         if clock is not None and not callable(clock):
             raise ValueError('clock must be callable')
         self._clock = clock or time.monotonic
@@ -174,6 +180,8 @@ class MqttService:
             self._connected = False
             self._ready = False
             self._pending_mid = None
+            self._risk.clear()
+            self._risk_filters.clear()
             for observation in self._robots.values():
                 observation['state_received_live'] = False
                 observation['connection_received_live'] = False
@@ -188,7 +196,10 @@ class MqttService:
                 return
             self._connected = True
             try:
-                result, mid = client.subscribe([('agv/+/state', 0), ('agv/+/conn', 1)])
+                topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
+                if self._risk_enabled:
+                    topics.append(('agv/+/risk_sensor', 0))
+                result, mid = client.subscribe(topics)
             except OSError:
                 self._mark_disconnected()
                 print('[MQTT] subscription request failed', flush=True)
@@ -203,11 +214,14 @@ class MqttService:
             if not self._connected or mid != self._pending_mid:
                 return
             self._pending_mid = None
-            self._ready = len(reason_codes) == 2 and all(not code.is_failure for code in reason_codes)
+            self._ready = len(reason_codes) == (3 if self._risk_enabled else 2) and all(not code.is_failure for code in reason_codes)
             if not self._ready:
                 print('[MQTT] subscription rejected', flush=True)
 
     def _on_message(self, client, userdata, message):
+        if self._risk_enabled and isinstance(message.topic, str) and message.topic.endswith('/risk_sensor'):
+            self._on_risk(message)
+            return
         if not isinstance(message.topic, str):
             self._diagnostic_drop('invalid_topic')
             return
@@ -266,6 +280,38 @@ class MqttService:
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         self._mark_disconnected()
+
+    def risk_observation(self, robot_id):
+        with self._lock:
+            return copy.deepcopy(self._risk.get(robot_id))
+
+    def _on_risk(self, message):
+        parts = message.topic.split('/')
+        if (len(parts) != 3 or parts[0] != 'agv' or
+                re.fullmatch(r'sim-[A-Za-z0-9_-]{1,60}', parts[1], flags=re.ASCII) is None or
+                message.retain or len(message.payload) > 512):
+            return
+        try:
+            data = json.loads(message.payload.decode('utf-8'), object_pairs_hook=_unique_pairs,
+                              parse_constant=_invalid_constant, parse_float=_finite_float)
+            if not isinstance(data, dict) or set(data) != {'distance_cm'}:
+                raise ValueError('invalid sensor payload')
+            raw = data['distance_cm']
+        except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
+            raw = 'UNKNOWN'
+        with self._lock:
+            if not self._connected or not self._ready:
+                return
+            if parts[1] not in self._risk_filters and len(self._risk_filters) >= MAX_ROBOTS:
+                return
+            filt = self._risk_filters.setdefault(parts[1], DistanceFilter())
+            previous = self._risk.get(parts[1])
+            if previous is not None and time.monotonic() - previous['received_at'] > 1:
+                filt.values.clear()
+            distance = filt.add(raw)
+            self._risk_sequence += 1
+            self._risk[parts[1]] = {'revision': self._risk_sequence,
+                                    'received_at': time.monotonic(), 'distance': distance}
 
 
 def start_mqtt():

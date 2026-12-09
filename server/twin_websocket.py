@@ -10,6 +10,7 @@ import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from server.order_demo_actions import DemoActionSession
+from server.ultrasonic_risk import risk_message
 
 router = APIRouter()
 POLL_SECONDS = 0.1
@@ -184,6 +185,8 @@ async def digital_twin(websocket: WebSocket):
             claimed = await _attach_action(actions, websocket, trusted)
         revisions = {robot_id: service.twin_observation(robot_id)['revision']
                      for robot_id in mapping}
+        risk_revisions = {robot_id: (service.risk_observation(robot_id) or {}).get('revision', 0)
+                          for robot_id in mapping} if hasattr(service, 'risk_observation') else {}
         while True:
             try:
                 event = await asyncio.wait_for(websocket.receive(), timeout=POLL_SECONDS)
@@ -200,6 +203,19 @@ async def digital_twin(websocket: WebSocket):
                 pass
             for robot_id, twin_id in mapping.items():
                 snapshot = service.twin_observation(robot_id)
+                risk = service.risk_observation(robot_id) if robot_id in risk_revisions else None
+                if risk and risk['revision'] != risk_revisions[robot_id]:
+                    risk_revisions[robot_id] = risk['revision']
+                    now = time.monotonic()
+                    received_at = snapshot['received_at']
+                    if (snapshot['connected'] and snapshot['ready'] and risk['distance'] is not None
+                            and 0 <= now - risk['received_at'] <= MAX_OBSERVATION_AGE_SECONDS
+                            and received_at is not None
+                            and 0 <= now - received_at <= MAX_OBSERVATION_AGE_SECONDS):
+                        located = _message(robot_id, snapshot['observation'],
+                            field_mapping=getattr(websocket.app.state, 'field_twin_mapping', None))
+                        if located is not None and all(k in located['data'] for k in ('x', 'y', 'yaw')):
+                            await websocket.send_json(risk_message(twin_id, risk['distance'], located['data']))
                 current_revision = snapshot['revision']
                 if current_revision == revisions[robot_id]:
                     continue
