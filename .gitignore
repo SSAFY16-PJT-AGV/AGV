@@ -33,3 +33,9 @@ agv_test_progress.json
 # OS
 Thumbs.db
 .DS_Store
+
+# AGV Operation Log - SQLite runtime data
+operation_logs.db
+operation_logs.db-journal
+operation_logs.db-wal
+operation_logs.db-shm

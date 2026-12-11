@@ -17,7 +17,8 @@ public class agvSimulation : ModuleRules
 		    "Json",
 		    "JsonUtilities",
             "WebSockets",
-			"UMG"
+			"UMG",
+			"HTTP"
         });
 
 		PrivateDependencyModuleNames.AddRange(new string[] { 
