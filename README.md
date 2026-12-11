@@ -4,7 +4,9 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 
 창고 환경과 AGV의 이동 경로를 3D로 시각화하고, 중앙 서버에서 전달하는 위치 및 작업 이벤트를 바탕으로 가상 AGV의 움직임과 상품 집기·적재 작업을 동기화합니다. 또한 AGV의 위치와 거리 기반 위험도 데이터를 결합하여 창고 내 위험도를 실시간 2D 지도로 시각화합니다.
 
-현재는 Python FastAPI 테스트 서버를 이용해 AGV 2대의 이동, 물류 작업 및 위험도 지도 시각화를 검증하고 있습니다. ESP32와 초음파 센서의 거리 측정 및 PC 기반 위험도 계산은 별도로 검증했으며, 실제 Waveshare JETANK AGV와의 통합 연동은 예정 단계입니다.
+또한 별도의 작업 로그 화면에서 AGV별 이동·행동·출발·도착·집기·적재 이력을 조회하고, 작업 성공 횟수와 서버 연결 상태를 확인할 수 있습니다.
+
+현재는 Python FastAPI 테스트 서버를 이용해 AGV 2대의 이동, 물류 작업, 위험도 지도 시각화 및 작업 로그 조회를 검증하고 있습니다. ESP32와 초음파 센서의 거리 측정 및 PC 기반 위험도 계산은 별도로 검증했으며, 실제 Waveshare JETANK AGV와의 통합 연동은 예정 단계입니다.
 
 ## 시스템 아키텍처
 
@@ -31,12 +33,30 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
               ├── AGV별 상태 관리
               ├── 상품 집기 및 적재 시각화
               ├── 선반 슬롯 상태 관리
-              └── 실시간 위험도 지도 및 AGV 위치 표시
+              ├── 실시간 위험도 지도 및 AGV 위치 표시
+              └── 작업 로그 UI (HTTP REST API로 별도 조회)
 ```
 
 현재 개발 단계에서는 실제 AGV 대신 **Python FastAPI 테스트 서버**가 가상의 AGV 위치, 작업 이벤트 및 위험도 데이터를 생성하여 Unreal Engine으로 전달합니다.
 
 실제 AGV 연동 시에는 MQTT를 통해 수집한 AGV 상태, 작업 결과 및 위험도 데이터를 중앙 서버에서 처리하고 Unreal Engine에 전달하는 구조를 목표로 합니다.
+
+작업 로그는 기존 WebSocket 통신과 분리하여 다음 구조로 관리합니다.
+
+```text
+[FastAPI 작업 이벤트 생성 / 수집]
+              │
+              ▼
+[SQLite: data/operation_logs.db]
+              │
+              ▼
+[HTTP REST API: GET /logs]
+              │
+              ▼
+[AGVLogManager → AGVLogWidget → 작업 로그 화면]
+```
+
+현재 작업 로그 서버는 별도 테스트 코드이며, 팀 중앙 서버에 통합하기 전 단계입니다.
 
 ## 주요 구현 기능
 
@@ -149,6 +169,43 @@ HC-SR04의 거리 측정값을 ESP32에서 USB Serial(115200 baud)로 전송하�
 
 위 기준은 개발 및 테스트용이며 실제 AGV의 속도, 제동 거리 및 센서 특성을 고려한 안전 기준 검증이 필요합니다. 위험도 지도는 충돌 방지 제어 또는 안전 인증 기능을 대체하지 않습니다.
 
+### 9. AGV 작업 로그 및 이력 관리
+
+- 위험도 지도와 분리된 작업 로그 화면 및 열기·닫기 버튼 구현
+- SQLite 기반 작업 이벤트 영구 저장 및 서버 재시작 후 이력 조회
+- HTTP REST API를 이용한 로그 조회 및 1초 주기 갱신
+- 로그 ID 기반 증분 조회 및 중복 기록 방지
+- AGV별, 이벤트 유형별 필터링 및 최신 로그 우선 표시
+- 전체 로그 수, 집기 성공 횟수, 적재 성공 횟수 집계
+- UTC 타임스탬프를 한국 시간(KST)으로 변환하여 표시
+- 서버 연결 정상·끊김 상태 및 이벤트별 행 색상 표시
+- 작업 로그 화면을 닫아도 기존 AGV WebSocket 통신과 서버 측 로그 기록 유지
+
+| 이벤트 코드 | 화면 표시 | 색상 |
+|---|---|---|
+| `MOVE` | 이동 | 파랑 |
+| `ACTION` | 행동 | 노랑 |
+| `DEPARTURE` | 출발 | 보라 |
+| `ARRIVAL` | 도착 | 청록 |
+| `PICK_SUCCESS` | 집기 성공 | 초록 |
+| `PLACE_SUCCESS` | 적재 성공 | 초록 |
+| `PICK_FAILED` | 집기 실패 | 빨강 |
+| `PLACE_FAILED` | 적재 실패 | 빨강 |
+
+실패 이벤트는 UI에서 표시할 수 있으며, 현재 테스트 서버는 빈 슬롯이 없는 경우 적재 실패를 기록합니다. 실제 AGV의 집기·적재 성공 및 실패 응답 연동은 향후 작업입니다.
+
+| 구성 요소 | 역할 |
+|---|---|
+| `AGVLogTypes` | 로그 데이터 구조 정의 |
+| `AGVLogManager` | HTTP 요청, 로그 수신 및 관리 |
+| `AGVLogWidget` | 필터링, 통계 집계 및 시간 변환 |
+| `WBP_OperationLog` | 작업 로그 화면 |
+| `WBP_OperationLogRow` | 개별 로그 행 및 이벤트 색상 표시 |
+| `WBP_RiskMapButton` | 위험도 지도 및 작업 로그 열기 버튼 |
+| `operation_log.py` | 테스트 서버 작업 이벤트 기록 |
+| `operation_log_store.py` | SQLite 저장 및 조회 |
+| `operation_log_api.py` | 로그 조회 REST API |
+
 ## AGV 작업 시나리오
 
 현재 테스트 서버에서는 두 AGV가 각각 다른 상품을 운반하는 시나리오를 사용합니다.
@@ -180,6 +237,19 @@ D05 (SHELF_BLUE에 적재)
 이동 경로는 `warehouse_map.json`에 정의된 간선을 사용하며, 테스트 서버의 `AGV_ROUTES`에서 설정합니다.
 
 현재 경로는 미리 지정된 경로를 따르며, 자동 최단 경로 탐색은 아직 적용되지 않았습니다.
+
+### 작업 로그 테스트 서버의 별도 시나리오
+
+위 Red / Blue 시나리오는 기존 테스트 설명입니다. 작업 로그 테스트에서는 다음 네 상품의 집기·적재 이벤트를 사용합니다.
+
+| AGV | 집기 위치 | 상품 | 적재 위치 | 선반 ID |
+|---|---|---|---|---|
+| AGV_01 | D01 | Milk | D02 | `SHELF_MILK` |
+| AGV_01 | D01 | Tissue | D03 | `SHELF_TISSUE` |
+| AGV_02 | D06 | Egg | D04 | `SHELF_EGG` |
+| AGV_02 | D06 | Juice | D05 | `SHELF_JUICE` |
+
+AGV_01은 D07, AGV_02는 D08에서 출발하여 작업 후 각 충전 위치로 복귀합니다. 한 번의 전체 시나리오에서 집기 성공 4건 및 적재 성공 4건의 API 응답을 확인했습니다. 작업 로그 테스트 시에는 위 상품 및 선반 ID에 맞춰 Unreal 레벨을 구성합니다.
 
 ## WebSocket 메시지 구조
 
@@ -268,6 +338,33 @@ D05 (SHELF_BLUE에 적재)
 
 실제 중앙 서버와의 메시지 규격 및 측정 시점의 위치 결합 방식은 통합 단계에서 확인할 예정입니다.
 
+## 작업 로그 REST API
+
+기본 조회 주소는 `http://127.0.0.1:8000/logs`입니다.
+
+| 요청 예시 | 설명 |
+|---|---|
+| `GET /logs` | 전체 로그 조회 (페이지 단위) |
+| `GET /logs?agv_id=AGV_01` | AGV_01 로그 조회 |
+| `GET /logs?event_type=PICK_SUCCESS` | 집기 성공 이력 조회 |
+| `GET /logs?event_type=PLACE_SUCCESS` | 적재 성공 이력 조회 |
+| `GET /logs?after_id=100&limit=200` | ID 100 이후 로그 증분 조회 |
+| `GET /logs?run_id=<run_id>` | 특정 시뮬레이션 실행 이력 조회 |
+
+응답 구조 예시 (빈 로그):
+
+```json
+{
+  "logs": [],
+  "next_after_id": 0,
+  "has_more": false
+}
+```
+
+각 로그에는 `id`, `event_id`, `timestamp`, `run_id`, `agv_id`, `event_type`, `current_node`, `target_node`, `product_type`, `shelf_id`, `source`, `message`, `elapsed` 필드가 포함됩니다. 서버는 UTC 시간을 저장하고 Unreal에서 KST로 표시합니다. `source`를 통해 시뮬레이션 로그를 구분합니다.
+
+SQLite DB 및 관련 임시 파일은 실행 시 생성되며 Git 관리 대상에서 제외합니다. 현재 테스트 서버의 성공 이벤트는 시뮬레이션 결과이며 실제 AGV 또는 Unreal의 작업 성공 응답을 확인한 결과가 아닙니다.
+
 ## 실행 및 테스트
 
 ### 1. Unreal Engine 실행
@@ -278,6 +375,8 @@ D05 (SHELF_BLUE에 적재)
 4. 선반 Actor의 `Shelf Id`를 각각 `SHELF_RED`, `SHELF_BLUE`로 설정합니다.
 5. 상품과 선반의 위치 및 상품 유형을 확인합니다.
 6. 레벨에 `RiskMapManager` Actor가 배치되어 있는지 확인합니다.
+7. 레벨에 `AGVLogManager` Actor가 배치되어 있는지 확인합니다.
+8. `AGVLogManager`의 Server URL을 `http://127.0.0.1:8000/logs`, Refresh Interval을 `1.0`으로 설정합니다.
 
 ### 2. Python 테스트 서버 실행
 
@@ -327,6 +426,22 @@ ws://127.0.0.1:8000/ws/digital-twin
 
 테스트 서버의 `RESET_PROGRESS_ON_START`가 `True`이면 서버 재시작 시 이동 진행 상태를 초기화합니다.
 
+### 5. 작업 로그 동작 확인
+
+별도로 준비한 `agv_operation_log` 테스트 서버 폴더에서 실행합니다. 서버 코드는 현재 Unreal 저장소에 포함되지 않았습니다.
+
+```powershell
+python test_ws_server_with_logs.py
+```
+
+1. 브라우저에서 `http://127.0.0.1:8000/logs`에 접속하여 JSON 응답을 확인합니다.
+2. Unreal에서 Play를 시작하고 작업 로그 버튼을 클릭합니다.
+3. AGV 이동에 따라 로그가 추가되고 전체 로그 수가 갱신되는지 확인합니다.
+4. AGV 및 이벤트 필터, 집기·적재 성공 집계, KST 시간 및 이벤트별 색상을 확인합니다.
+5. 작업 로그 화면의 닫기 및 재열기 동작을 확인합니다.
+
+작업 로그 테스트 서버와 위험도 테스트 서버는 별도 스크립트입니다. 동일한 8000 포트를 사용하므로 동시에 실행하지 않습니다. 두 기능의 중앙 서버 통합 검증은 향후 진행합니다.
+
 ## 개발 환경
 
 | 구분 | 기술 |
@@ -335,6 +450,8 @@ ws://127.0.0.1:8000/ws/digital-twin
 | Unreal 개발 언어 | C++ / Blueprint |
 | 중앙 서버 테스트 | Python / FastAPI |
 | 실시간 통신 | WebSocket |
+| 작업 로그 조회 | HTTP REST API / Unreal HTTP Module |
+| 작업 로그 저장 | SQLite |
 | 창고 맵 데이터 | JSON |
 | AGV 하드웨어 | Waveshare JETANK (연동 예정) |
 | AGV–서버 통신 | MQTT (연동 예정) |
@@ -370,7 +487,17 @@ ws://127.0.0.1:8000/ws/digital-twin
 - [x] Python 거리 필터링 및 위험도 계산 테스트
 - [x] MQTT 단독 송수신 테스트
 
+- [x] 작업 로그 SQLite 저장 및 REST API 조회 테스트
+- [x] 작업 로그 화면 및 AGV·이벤트 필터링
+- [x] 전체 로그 및 집기·적재 성공 횟수 집계
+- [x] 한국 시간 변환 및 이벤트별 색상 표시
+- [x] 작업 로그 화면 열기·닫기 및 실시간 로그 갱신
+
 ### 향후 개발 예정
+
+- [ ] 작업 로그 테스트 서버 코드 공유 및 팀 FastAPI 서버 통합
+- [ ] 실제 AGV 작업 결과 기반 성공·실패 로그 기록
+- [ ] 실제 AGV 2대의 위치·작업·위험도·로그 통합 검증
 
 - [ ] Unreal에서 선반의 빈 슬롯 자동 선택
 - [ ] Unreal → 중앙 서버 적재 결과 회신
@@ -392,4 +519,4 @@ ws://127.0.0.1:8000/ws/digital-twin
 
 본 프로젝트의 최종 목표는 실제 AGV의 이동 및 작업 정보를 중앙 서버에서 수집하고, Unreal Engine에서 창고 환경과 AGV의 상태 및 주행 위치별 위험도를 실시간으로 시각화하는 **AGV 디지털 트윈 시스템**을 구축하는 것입니다.
 
-현재는 Python 테스트 서버를 이용해 이동·집기·적재 시나리오와 위험도 지도 시각화를 검증하고 있으며, 실제 AGV의 센서 및 위치 데이터를 연동하는 시스템으로 확장할 계획입니다.
+현재는 Python 테스트 서버를 이용해 이동·집기·적재 시나리오, 위험도 지도 시각화 및 작업 로그 조회를 검증하고 있으며, 실제 AGV의 센서 및 위치 데이터와 작업 결과를 연동하는 시스템으로 확장할 계획입니다.
