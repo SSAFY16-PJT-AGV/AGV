@@ -18,12 +18,17 @@
     "lock_exposure": true
   },
   "arm": {
-    "_note": "카메라 자세(팔 서보 각도, 도). python3 -m agv.tools.camtool arm --view 로 화면을 보며 맞추고 p로 저장한다. 저장해 두면 탐색·사진 찍기 때 자동으로 이 자세로 맞춘다. 1=팔 좌우, 2=팔 아래 관절, 3=팔 가운데 관절, 5=카메라 상하. null이면 아직 안 정함(팔을 건드리지 않음).",
+    "_note": "카메라 자세(팔 서보 각도, 도). python3 -m agv.tools.camtool arm --view 로 화면을 보며 맞추고 p로 저장한다. 저장해 두면 탐색·사진 찍기 때 자동으로 이 자세로 맞춘다. 1=받침 좌우(팔·카메라 같이 돎), 2=팔 아래 관절, 3=팔 가운데 관절, 5=카메라 상하. 카메라는 받침에 달려 있어 시야는 1·5번만 정한다(2·3번은 팔이 화면을 가리지 않게 두는 자리). null이면 아직 안 정함(팔을 건드리지 않음).",
     "servo_angles": null
   },
   "patch": {
     "_length_note": "색 패치의 진행 방향 길이(mm, 자로 한 번 잼). 넣으면 패치를 지날 때마다 실제 속도를 다시 재서 이동거리를 보정한다(배터리·바닥 차이). null이면 끔.",
-    "length_mm": null
+    "length_mm": null,
+    "_length_by_color_note": "길이가 다른 패치만 색별로(mm). 새 매트(ssafy_v3)의 충전 패치 N07 분홍·N08 하늘은 14.9cm 정사각형.",
+    "length_mm_by_color": {
+      "pink": 149.0,
+      "skyblue": 149.0
+    }
   },
   "follow": {
     "base_speed": 0.3,

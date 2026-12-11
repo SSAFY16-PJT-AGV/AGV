@@ -7,15 +7,21 @@
      rejected에 이유를 싣는다(서버가 이벤트 토픽에 다른 종류를 받으면 오류로 봐서 이벤트로는 안 보냄).
   2. 해제 노드에 서면 rear_clear 이벤트를 한 번 보낸다(서버 브랜치 제안 형식). 마지막 노드면 작업 끝.
   3. 상태를 state_hz로(바뀌면 바로) 보낸다: 마지막 노드, 엣지, 진행률, 자세(mm, 도), 상태, 배터리.
+  3-1. 마지막 노드에 섰고 주문에 선반 작업(action_at_end: load 집기 | unload 놓기 | observe 보기)이 있으면
+     tasks(agv.task.TaskExecutor)로 그 작업을 한다. 하는 동안 상태는 WORKING이고, 끝나면 선반 관측
+     (작업 전·후)과 작업 결과를 보낸 뒤 작업을 끝낸다. 메시지 형식은 task_msgs.py 한 곳에 있다.
+     tasks가 없으면 끝 동작은 지금처럼 무시한다.
   4. 브로커 연결이 link_loss_s 넘게 끊기면 그 자리에 선다(설계 7.3절 5번). 다시 붙어도 저절로 가지
      않는다(resume_after_reconnect를 켜면 남은 해제 구간을 이어 감) - 재동기화 규약이 정해지면 바꾼다.
 
 처음에는 서 있다(state IDLE, last_node = 놓인 노드). 로봇은 시작 노드 조금 앞(라인 위)에 놓고,
 첫 주문의 첫 노드는 그 시작 노드여야 한다. 그다음 새 작업은 이전 작업의 마지막 노드에서 시작해야 한다.
 
-상태 값: IDLE(주문 없음·작업 끝) | MOVING | WAITING(해제 노드에서 다음 해제를 기다림) | ERROR(error에 이유).
+상태 값: IDLE(주문 없음·작업 끝) | MOVING | WAITING(해제 노드에서 다음 해제를 기다림) | WORKING(선반 작업 중)
+| ERROR(error에 이유).
 표준 라이브러리만 쓴다. Python 3.6 호환.
 """
+import copy
 import json
 import math
 import time
@@ -24,6 +30,7 @@ import uuid
 from .geometry import MapGeometry
 from .orders import OrderBook, OrderRejected
 from .segments import SegmentRules
+from .task_msgs import TaskRejected, decode_action, encode_result, encode_shelf, state_fields
 
 NAV_ERRORS = ("nav_off_route", "nav_spur_missed", "nav_gave_up")
 
@@ -34,7 +41,8 @@ def map_ref_of(navmap):
 
 class LinkController(object):
     def __init__(self, link, nav, raw_map, start_node=None, waiting="zones", state_hz=5.0,
-                 link_loss_s=1.0, resume_after_reconnect=False, battery=None, log=None, clock=time.time):
+                 link_loss_s=1.0, resume_after_reconnect=False, battery=None, log=None, clock=time.time,
+                 tasks=None):
         self.link = link
         self.nav = nav
         self.book = OrderBook(map_ref_of(nav.m))
@@ -57,6 +65,24 @@ class LinkController(object):
         self._last_status = None
         self.n_orders = 0
         self._anchor = None             # (노드, 경로 순번, odo): 마지막으로 선 해제 노드
+        self.tasks = tasks              # 선반 작업 실행기(agv.task.TaskExecutor). 없으면 끝 동작 무시
+        self._order_task = {}           # order_id -> Task(끝 동작)
+        self._task = None               # 진행 중인 선반 작업 {"order": 주문, "task": Task}
+        self._msg_n = 0
+        get_generation = getattr(link, "disconnect_generation", None)
+        self._seen_disconnect_generation = get_generation() if get_generation is not None else None
+        self._strict_disconnect_latched = False
+        self._reconcile_event = None
+        self._reconcile = None
+        if getattr(link, 'reconcile_key', None) is not None:
+            from .reconcile import ReconcileRobot
+            self._reconcile = ReconcileRobot(link.robot_id, link.reconcile_key)
+
+    def _holds_for(self, release):
+        """해제 노드에 섰나. 합류점이 패치에 겹친 자리(J03·J07)는 그 패치에 선 것도 해제 노드로 본다
+        (Navigator.holds_for). holds_for가 없는 nav(테스트용 가짜)는 at_node만 본다."""
+        f = getattr(self.nav, "holds_for", None)
+        return f(release) if f is not None else self.nav.at_node == release
 
     # ---------- 연결 ----------
     def attach(self, runner):
@@ -69,15 +95,64 @@ class LinkController(object):
         if self._log is not None:
             self._log(msg, **kw)
 
+    def _consume_disconnect(self):
+        get_generation = getattr(self.link, "disconnect_generation", None)
+        if get_generation is None:
+            return
+        current = get_generation()
+        previous = self._seen_disconnect_generation
+        self._seen_disconnect_generation = current
+        pending = getattr(self.link, "disconnect_pending", lambda: False)()
+        if not pending and (previous is None or previous == current):
+            return
+        self._strict_disconnect_latched = True
+        if self.error is None:
+            self.error = "link_lost"
+            self._note("link_lost", state=None if self.runner is None else self.runner.state)
+        runner = self.runner
+        if runner is not None and runner.state != "hold" and runner.hold("link_lost"):
+            self._note("link_lost_hold")
+
+    def _handle_fenced(self, payload):
+        # Called while MqttLink holds its re-entrant connection lock.
+        self._consume_disconnect()
+        self._handle(payload)
+
+    def _watch_stop_fenced(self):
+        self._consume_disconnect()
+        self._watch_stop()
+
     # ---------- 한 스텝 ----------
-    def step(self, now=None):
+    def step(self, now=None, frame=None):
+        """frame: 지금 카메라 프레임(선반 작업이 칸을 볼 때 씀)."""
         now = self.clock() if now is None else now
+        self._now = now
         for msg, kw in getattr(self.link, "pop_notes", lambda: [])():
             self._note(msg, **kw)
-        for payload in self.link.poll():
-            self._handle(payload)
+        self._consume_disconnect()
         self._watch_link(now)
-        self._watch_stop()
+        poll_reconcile = getattr(self.link, 'poll_reconcile', None)
+        process_reconcile = getattr(self.link, 'process_reconcile', None)
+        if self._reconcile is not None and poll_reconcile is not None and process_reconcile is not None:
+            for generation, signal, kind, payload in poll_reconcile():
+                process_reconcile(generation, signal, kind, payload, self._handle_reconcile)
+        poll_tagged = getattr(self.link, "poll_with_generation", None)
+        process = getattr(self.link, "process_if_current", None)
+        if poll_tagged is not None and process is not None:
+            for generation, payload in poll_tagged():
+                if not process(generation, payload, self._handle_fenced):
+                    self._note("link_stale_order_discarded")
+        else:
+            for payload in self.link.poll():
+                self._handle_fenced(payload)
+        self._consume_disconnect()
+        self._watch_link(now)
+        fence = getattr(self.link, "run_with_disconnect_fence", None)
+        if fence is None:
+            self._watch_stop_fenced()
+        else:
+            fence(self._watch_stop_fenced)
+        self._step_task(now, frame)
         st = self.state(now)
         if (self._last_pub is None or now - self._last_pub >= self.state_period - 1e-6
                 or st["status"] != self._last_status):
@@ -95,6 +170,46 @@ class LinkController(object):
             return self.nav.at_node
         if r.hold_reason == "wait_order" and self.book.current is None:
             return self.start_node
+        return None
+
+    def _reconcile_snapshot(self):
+        r, o = self.runner, self.book.current
+        if (r is None or r.finished or r.state != 'hold' or r.hold_reason != 'nav_hold'
+                or o is None or not self._holds_for(o['released_until'])
+                or o.get('action_at_end') != {'type': 'none'}
+                or self.error not in (None, 'link_lost', 'event_unconfirmed')
+                or self.rejected is not None or self._reconcile_event is None
+                or not (self._strict_disconnect_latched
+                        or getattr(self.link, 'disconnect_pending', lambda: False)()
+                        or self.error == 'event_unconfirmed')):
+            return None
+        if getattr(self.nav, '_strict_repeat', False):
+            index = self.book.release_i
+            route = self.nav.route
+            if (type(index) is not int or not isinstance(route, list) or route != o['nodes']
+                    or not 0 <= index < len(route) or route[index] != o['released_until']
+                    or type(self.nav._target_i) is not int or self.nav._target_i != index
+                    or type(self.nav._route_pos) is not int or self.nav._route_pos != index
+                    or self.nav.target != o['released_until']):
+                return None
+        return {'robot_session': self.session, 'map_id': self.book.map_ref,
+                'order_id': o['order_id'], 'seq': o['seq'], 'order_digest': self.book.current_digest,
+                'release_index': self.book.release_i, 'stopped_at': self.nav.at_node,
+                'event': copy.deepcopy(self._reconcile_event), 'safe_hold': True,
+                'error_reason': self.error, 'book_finished': self.book.finished,
+                'disconnect_pending': getattr(self.link, 'disconnect_pending', lambda: False)()}
+
+    def _handle_reconcile(self, kind, payload, generation):
+        from .reconcile import decode_message
+        try:
+            request = decode_message(payload)
+            snapshot = self._reconcile_snapshot()
+            if kind == 'request':
+                return self._reconcile.probe(request, snapshot, generation)
+            if kind == 'commit':
+                return self._reconcile.commit(request, snapshot, generation)
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            return None
         return None
 
     def _reject(self, payload_order, reason):
@@ -120,12 +235,36 @@ class LinkController(object):
         if d.kind == "duplicate":
             self._note("link_order_duplicate", order_id=o["order_id"], seq=o["seq"])
             return
+        if getattr(self.link, "disconnect_pending", lambda: False)():
+            self._strict_disconnect_latched = True
+            self.error = "link_lost"
+            self._reject(o, "order requires explicit recovery after disconnect")
+            return
+        # A previously queued first order must not start after link loss.
+        # Reconnect races are additionally fenced by MqttLink's queue lock.
+        if not self.link.connected:
+            self._reject(o, "order requires a connected link")
+            return
         if r is None or r.finished:
             self._reject(o, "robot stopped (%s)" % (r.finish_reason if r is not None else "not ready"))
             return
         if self.error is not None:
             self._reject(o, "robot in error: %s" % self.error)
             return
+        if self._task is not None:
+            self._reject(o, "robot is busy with a shelf task")
+            return
+        task = None
+        if d.kind == "new":
+            try:
+                task = decode_action(o["action_at_end"], o["nodes"], self.nav.m,
+                                     slot_of=getattr(self.tasks, "slot_of", None))
+            except TaskRejected as e:
+                self._reject(o, e.args[0])
+                return
+            if task is not None and self.tasks is None:
+                self._note("link_action_ignored", order_id=o["order_id"], action=task.action)
+                task = None
         try:
             if d.kind == "new":
                 here = self.here()
@@ -134,24 +273,92 @@ class LinkController(object):
                 self.nav.hold_at_end = True       # 마지막 노드에 닿아도 끝내지 않고 다음 작업을 기다림
                 self.nav.set_route(o["nodes"], o["released_until"])
             else:
+                if getattr(self.nav, "_strict_repeat", False):
+                    previous = self.book.current
+                    key = (previous["order_id"], previous["seq"])
+                    if (not self.link.connected or r.state != "hold" or r.hold_reason != "nav_hold"
+                            or not self._holds_for(previous["released_until"])
+                            or key not in self._stopped):
+                        raise OrderRejected("repeated route requires stop before extend")
                 self.nav.extend(o["released_until"])
         except (OrderRejected, ValueError) as e:
             self._reject(o, e.args[0] if e.args else str(e))
             return
-        self.book.commit(d)
+        strict = getattr(self.nav, "_strict_repeat", False)
+        pending = getattr(self.link, "disconnect_pending", lambda: False)
+        def cancel(reason):
+            self.error = reason
+            if reason == "link_lost":
+                self._strict_disconnect_latched = True
+            cancel_start = getattr(r, "cancel_unstarted_motion", None)
+            if cancel_start is not None:
+                cancel_start(reason)
+            else:
+                r.hold(reason)
+            self._reject(o, "route start is uncertain")
+        if not self.link.connected or pending():
+            cancel("link_lost")
+            return
+        if strict:
+            if r.state != "hold" or r.hold_reason not in ("wait_order", "nav_hold"):
+                cancel("order_unconfirmed")
+                return
+            snapshot = copy.deepcopy(self.book.__dict__)
+            try:
+                arm = getattr(r, "arm_unstarted_disconnect_guard", None)
+                if arm is not None:
+                    arm(pending)
+                if r.resume() is False or r.state == "hold":
+                    raise RuntimeError("runner could not resume")
+                if pending():
+                    self.book.__dict__.clear(); self.book.__dict__.update(snapshot)
+                    cancel("link_lost")
+                    return
+                self.book.commit(d)
+                if (self.book.current != o or self.book.current_digest != d.digest
+                        or self.book.seen.get((o["order_id"], o["seq"])) != d.digest):
+                    raise RuntimeError("order commit did not match decision")
+                if pending():
+                    self.book.__dict__.clear(); self.book.__dict__.update(snapshot)
+                    cancel("link_lost")
+                    return
+            except Exception:
+                self.book.__dict__.clear(); self.book.__dict__.update(snapshot)
+                cancel("link_lost" if pending() else "order_unconfirmed")
+                return
+        else:
+            self.book.commit(d)
+        if d.kind == "new":
+            # 이전 작업에서 선 노드의 순번은 새 경로에서 의미가 없다. 새 경로의 첫 노드에 서 있다.
+            self._anchor = (o["nodes"][0], 0, r.odo)
+            self._order_task = {o["order_id"]: task} if task is not None else {}
         self.n_orders += 1
+        if self._reconcile is not None:
+            self._reconcile_event = None
         self.rejected = None
         self._note("link_order", kind=d.kind, order_id=o["order_id"], seq=o["seq"],
                    release=o["released_until"], nodes=o["nodes"])
-        if r.state == "hold" and r.hold_reason in ("wait_order", "nav_hold"):
-            r.resume()
-        else:
-            r.policy_changed()
+        if not strict:
+            if not self.link.connected or pending():
+                cancel("link_lost")
+                return
+            if r.state == "hold" and r.hold_reason in ("wait_order", "nav_hold"):
+                arm = getattr(r, "arm_unstarted_disconnect_guard", None)
+                if arm is not None:
+                    arm(pending)
+                r.resume()
+            else:
+                r.policy_changed()
 
     # ---------- 정지·끊김 ----------
     def _watch_stop(self):
         r, b = self.runner, self.book
         if r is None or b.current is None:
+            return
+        if ((getattr(self.nav, "_strict_repeat", False) or self._reconcile is not None)
+                and self.error is not None
+                and not (self._reconcile is not None and self.error == 'link_lost'
+                         and self._reconcile_event is None)):
             return
         o = b.current
         key = (o["order_id"], o["seq"])
@@ -160,8 +367,31 @@ class LinkController(object):
             self.error = r.hold_reason
             self._note("link_error", reason=self.error)
         if key in self._stopped or r.state != "hold" or r.hold_reason != "nav_hold" \
-                or self.nav.at_node != release:
+                or not self._holds_for(release):
             return
+        if not self.link.connected or getattr(self.link, "disconnect_pending", lambda: False)():
+            if self._reconcile is not None and self._reconcile_event is None:
+                # Keep a stable, local-only stop observation. It has not been
+                # published and does not prove that the physical rear cleared.
+                self._event_n += 1
+                self._reconcile_event = {
+                    'type': 'rear_clear', 'event_id': '%s-%d' % (self.session, self._event_n),
+                    'robot_session': self.session, 'order_id': o['order_id'], 'seq': o['seq'],
+                    'map_id': o['map_id'], 'stopped_at': release,
+                    'cleared_resources': self.rules.cleared(o['nodes'], b.segment_start_i, b.release_i)}
+            self.error = "event_unconfirmed"
+            self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
+            return
+        if getattr(self.nav, "_strict_repeat", False) and not self.link.connected:
+            self.error = "event_unconfirmed"
+            self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
+            return
+        if (getattr(self.nav, "_strict_repeat", False)
+                and getattr(self.link, "disconnect_pending", lambda: False)()):
+            self.error = "event_unconfirmed"
+            self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
+            return
+        previous_anchor = self._anchor
         self._stopped.add(key)
         self._anchor = (release, b.release_i, r.odo)
         self._event_n += 1
@@ -169,11 +399,68 @@ class LinkController(object):
               "robot_session": self.session, "order_id": o["order_id"], "seq": o["seq"],
               "map_id": o["map_id"], "stopped_at": release,
               "cleared_resources": self.rules.cleared(o["nodes"], b.segment_start_i, b.release_i)}
-        self.link.publish_event(ev)
+        if self._reconcile is not None:
+            self._reconcile_event = copy.deepcopy(ev)
+        try:
+            if getattr(self.nav, "_strict_repeat", False) or self._reconcile is not None:
+                one_shot = getattr(self.link, "publish_event_once", None)
+                accepted = one_shot(ev) if one_shot is not None else False
+            else:
+                accepted = self.link.publish_event(ev)
+        except Exception:
+            if not getattr(self.nav, "_strict_repeat", False) and self._reconcile is None:
+                raise
+            self._stopped.discard(key)
+            self._anchor = previous_anchor
+            self.error = "event_unconfirmed"
+            self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
+            return
+        if ((getattr(self.nav, "_strict_repeat", False) or self._reconcile is not None)
+                and (accepted is not True or getattr(self.link, "disconnect_pending", lambda: False)())):
+            self._stopped.discard(key)
+            self._anchor = previous_anchor
+            self.error = "event_unconfirmed"
+            self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
+            return
         final = b.at_final_release
-        if final:
+        task = self._order_task.pop(o["order_id"], None) if final else None
+        if task is not None:
+            self._task = {"order": o, "task": task}
+            self.tasks.start(task, getattr(self, "_now", None) or self.clock())
+            self._note("link_task_start", order_id=o["order_id"], action=task.action, shelf=task.shelf,
+                       slot=task.slot)
+        elif final:
             b.mark_finished()
         self._note("link_stopped", order_id=o["order_id"], seq=o["seq"], node=release, final=final)
+
+    # ---------- 선반 작업 ----------
+    def _ctx(self, now, o, shelf=None):
+        self._msg_n += 1
+        ids = self.tasks.slot_ids(shelf) if (shelf and hasattr(self.tasks, "slot_ids")) else None
+        return {"session": self.session, "event_id": "%s-t%d" % (self.session, self._msg_n),
+                "ts": round(now, 3), "order_id": o["order_id"], "map_id": o["map_id"], "slot_ids": ids}
+
+    def _publish(self, kind, msg):
+        f = getattr(self.link, "publish_" + kind, None)
+        if f is None:
+            self._note("link_publish_missing", kind=kind)
+            return False
+        return f(msg)
+
+    def _step_task(self, now, frame):
+        if self._task is None:
+            return
+        out = self.tasks.step(now, frame)
+        if out is None:
+            return
+        o = self._task["order"]
+        for phase, view in (("before", out.before), ("after", out.after)):
+            if view is not None:
+                self._publish("shelf", encode_shelf(view, phase, self._ctx(now, o, view.shelf)))
+        self._publish("task", encode_result(out, self._ctx(now, o, out.task.shelf)))
+        self._note("link_task_done", order_id=o["order_id"], ok=out.ok, reason=out.reason, carrying=out.carrying)
+        self._task = None
+        self.book.mark_finished()
 
     def _watch_link(self, now):
         r, L = self.runner, self.link
@@ -194,9 +481,16 @@ class LinkController(object):
             return
         if self.error != "link_lost":
             return
+        if self._strict_disconnect_latched or getattr(self.nav, "_strict_repeat", False):
+            # Keep the disconnect latched even if the link returns during a
+            # pivot/reverse/park action that cannot stop immediately. As soon
+            # as the runner can hold, stop it and require manual recovery.
+            if r.state != "hold" and r.hold("link_lost"):
+                self._note("link_lost_hold")
+            return
         if r.state == "hold" and r.hold_reason == "link_lost":
             # 구간 가운데에 섰음: 남은 구간을 이어 갈지는 재동기화 규약이 정할 일(기본: 그대로 섬)
-            if self.resume_after_reconnect:
+            if self.resume_after_reconnect and not getattr(self.nav, "_strict_repeat", False):
                 self.error = None
                 self._note("link_restored", resumed=True)
                 r.resume()
@@ -211,6 +505,8 @@ class LinkController(object):
             return "IDLE"
         if r.finished or self.error is not None:
             return "ERROR"
+        if self._task is not None:
+            return "WORKING"
         if r.state == "hold":
             if r.hold_reason == "wait_order":
                 return "IDLE"
@@ -299,7 +595,21 @@ class LinkController(object):
             p = self.geom.node_pose(sp["node"])
             if p is not None:
                 pose, src = p, "node"
-        elif sp is not None and sp.get("state") in ("entering", "exiting"):
+        elif sp is not None and sp.get("state") == "exiting" and not sp.get("exit_hyps"):
+            # 스퍼 안에서 후진 중: 스퍼 끝을 떠나 갈림 지점(부모 패치)으로 가는 중
+            last, nxt = sp["node"], sp["parent"]
+            p = self.geom.node_pose(sp["node"])
+            if p is not None:
+                pose, src = p, "spur"
+        elif sp is not None and sp.get("state") == "exiting":
+            # 후진을 마치고 갈림 지점에서 본선 쪽으로 도는 중: 다음은 고른 본선 엣지의 끝
+            last, nxt = sp["parent"], nav.m.edges[sp["exit_hyps"][0].edge]["to"]
+            p = self.geom.node_pose(sp["parent"])
+            if p is not None:
+                pose, src = p, "spur"
+        elif sp is not None and (sp.get("state") == "entering" or (
+                sp.get("state") == "armed" and (w.get("last_node") == sp["parent"] or self.here() == sp["parent"]))):
+            # 스퍼로 들어가는 중(갈림 지점을 지나 돌기 전에 다음 본선 엣지로 넘어간 것처럼 보이는 동안 포함)
             last, nxt = sp["parent"], sp["node"]
             p = self.geom.node_pose(sp["parent"])
             if p is not None:
@@ -331,12 +641,12 @@ class LinkController(object):
                 "x": round(pose[0], 1), "y": round(pose[1], 1),
                 "th": None if pose[2] is None else round(pose[2], 1), "src": src},
             "status": self.status(),
-            "carrying": None,
             "battery": self.battery() if self.battery is not None else None,
             "order_id": None, "seq": None, "released_until": None,
             "error": self.error or (r.finish_reason if r is not None and r.finished else None),
             "rejected": self.rejected,
         }
+        out.update(state_fields(self.tasks))
         if self.book.current is not None:
             o = self.book.current
             out.update({"order_id": o["order_id"], "seq": o["seq"], "released_until": o["released_until"]})
