@@ -36,6 +36,7 @@ try:
     if not SERVER:
         raise ImportError
     from server.routing import MapGraph  # noqa: E402
+    from server.field_map_planner import plan_field_route  # noqa: E402
     from server.segments import plan_segment  # noqa: E402
 except Exception:
     MapGraph = plan_segment = None
@@ -138,14 +139,31 @@ class TestGeometryAndSegments(unittest.TestCase):
     def test_matches_server_rules(self):
         raw = unify(load(MAT_MAP))
         MapGraph(raw)
-        g = MapGraph(raw)
+        # Exercise segment accounting for all 42 V2 pairs, including spur
+        # parents that are deliberately ineligible for real dispatch.
+        def fixture_path(start, end):
+            paths = [[start]]
+            seen = {start}
+            for path in paths:
+                for edge in raw["edges"]:
+                    src, dst = edge["from"], edge["to"]
+                    if edge["bidirectional"] and dst == path[-1]:
+                        src, dst = dst, src
+                    if src != path[-1] or dst in seen:
+                        continue
+                    if dst == end:
+                        return path + [dst]
+                    seen.add(dst)
+                    paths.append(path + [dst])
+            self.fail("disconnected fixture")
         rules = SegmentRules(raw, "zones")
         ends = [n["id"] for n in raw["nodes"] if n["id"].startswith("D_")]
         for a in ends:
             for b in ends:
                 if a == b:
                     continue
-                path = list(g.shortest_path(a, b).nodes)
+                path = fixture_path(a, b)
+                self.assertEqual((a, b), (path[0], path[-1]))
                 seg = plan_segment(raw, path)
                 cur = set(seg.resources)
                 i = path.index(seg.released_until)
@@ -181,8 +199,11 @@ class TestUnifyMap(unittest.TestCase):
 
     @unittest.skipIf(MapGraph is None, "AGV_SERVER_REPO 없음")
     def test_server_accepts_mat_map(self):
-        g = MapGraph(load(MAT_MAP))
-        self.assertIn("V_E15", g.shortest_path("P_purple", "P_green").nodes)
+        raw = load(MAT_MAP)
+        MapGraph(raw)
+        route = plan_field_route(raw, map_ref="mat_ssafy_v2@v0", incoming_edge="E3", goal="P_green")
+        self.assertEqual("P_purple", route.nodes[0])
+        self.assertIn("V_E15", route.nodes)
 
 
 class TestNavigatorVia(unittest.TestCase):
