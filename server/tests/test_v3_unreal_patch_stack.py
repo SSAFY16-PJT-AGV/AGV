@@ -6,6 +6,7 @@ neither the user's Unreal project nor its Git working tree is touched.
 """
 import hashlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -39,11 +40,11 @@ def source_digest(path):
 
 class UnrealV3PatchStackTest(unittest.TestCase):
     def test_stack_applies_to_latest_team_commit_in_an_isolated_copy(self):
-        available = subprocess.run(['git', 'cat-file', '-e', TEAM_COMMIT + '^{commit}'], cwd=ROOT,
+        available = subprocess.run(['git', 'cat-file', '-e', TEAM_COMMIT + '^{commit}'], cwd=ROOT, env=os.environ.copy(),
                                    capture_output=True)
         if available.returncode:
             self.skipTest('fetch feature/digital-twin to obtain team commit ' + TEAM_COMMIT)
-        archive = subprocess.run(['git', 'archive', TEAM_COMMIT, 'Source'], cwd=ROOT,
+        archive = subprocess.run(['git', 'archive', TEAM_COMMIT, 'Source'], cwd=ROOT, env=os.environ.copy(),
                                  capture_output=True, check=True).stdout
         with tempfile.TemporaryDirectory(prefix='v3-unreal-patches-', dir=ROOT.parent) as folder:
             target = Path(folder)
@@ -64,14 +65,14 @@ class UnrealV3PatchStackTest(unittest.TestCase):
                         command = ['git', 'apply', *flags]
                         if mode:
                             command.append(mode)
-                        result = subprocess.run(command + [str(patch)], cwd=target,
+                        result = subprocess.run(command + [str(patch)], cwd=target, env=os.environ.copy(),
                                                 capture_output=True, text=True,
                                                 encoding='utf-8', errors='replace')
                         self.assertEqual(result.returncode, 0, name + ': ' + result.stderr)
                     self.assertNotEqual(source_digest(target), before,
                                         'patch reported success without changing source: ' + name)
                     reverse = subprocess.run(['git', 'apply', *flags, '--reverse', '--check', str(patch)],
-                                             cwd=target, capture_output=True, text=True,
+                                             cwd=target, env=os.environ.copy(), capture_output=True, text=True,
                                              encoding='utf-8', errors='replace')
                     self.assertEqual(reverse.returncode, 0, name + ': ' + reverse.stderr)
             robot = (target / 'Source/agvSimulation/AGVRobot.cpp').read_text(encoding='utf-8', errors='replace')

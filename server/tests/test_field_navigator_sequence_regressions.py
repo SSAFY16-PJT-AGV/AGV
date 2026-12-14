@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from server.tests.field_patch_fixture import copy_patch_fixture
+
 
 ROOT = Path(__file__).resolve().parents[2]
 TEAM = os.getenv("AGV_FIELD_REPO")
@@ -23,9 +25,7 @@ class TeamNavigatorSequenceRegressions(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.target = Path(cls.temp.name)
         source = Path(TEAM).resolve()
-        for name in ("agv", "maps", "sim", "mapping"):
-            shutil.copytree(source / name, cls.target / name,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        copy_patch_fixture(source, cls.target, mat=True)
         env = os.environ.copy()
         env["GIT_CEILING_DIRECTORIES"] = str(cls.target.parent)
         applied = subprocess.run(["git", "apply", str(PATCH)], cwd=cls.target,

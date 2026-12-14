@@ -7,11 +7,12 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from server.tests.field_patch_fixture import copy_patch_fixture
 
 from server.tests.test_twin_broker_integration import free_port, stop, wait_for_owned_broker
 from server.tools.twin_multi_test import isolated_environment
@@ -92,8 +93,7 @@ class FieldRobotAclBehaviorTest(unittest.TestCase):
             root = Path(temp)
             target = root / 'team'
             target.mkdir()
-            shutil.copytree(source / 'agv', target / 'agv',
-                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            copy_patch_fixture(source, target)
             apply_env = os.environ.copy()
             apply_env['GIT_CEILING_DIRECTORIES'] = str(root)
             applied = subprocess.run(['git', 'apply', str(PATCH)], cwd=target, env=apply_env,

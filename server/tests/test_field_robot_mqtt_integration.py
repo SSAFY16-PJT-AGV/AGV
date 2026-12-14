@@ -89,6 +89,8 @@ class FieldRobotMqttIntegration(unittest.TestCase):
                                  PYTHONUTF8='1', TEMP=str(run), TMP=str(run))
                 robot = subprocess.Popen(
                     [python, '-u', str(field / 'sim/link_demo.py'), '--host', '127.0.0.1',
+                     '--map', str(field / 'maps/mat_ssafy_v2.json'),
+                     '--mat', str(field / 'sim/mat/mats/ssafy_v2.json'), '--start', 'P_orange',
                      '--port', str(port), '--robot-id', 'sim-r1', '--waiting', 'zones', '--fast',
                      '--battery', '-1', '--max-time', '1200', '--out', str(run / 'robot')], cwd=field,
                     env=robot_env, stdout=rlog, stderr=rlog)

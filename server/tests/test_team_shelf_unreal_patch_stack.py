@@ -1,5 +1,6 @@
 """The four-product extension applies to an independently rebuilt v3 stack."""
 import io
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -12,9 +13,9 @@ from server.tests.test_v3_unreal_patch_stack import PATCHES, ROOT, TEAM_COMMIT
 class TeamShelfUnrealPatchStackTest(unittest.TestCase):
     def test_four_product_stack_applies_to_pinned_team_source(self):
         if subprocess.run(['git', 'cat-file', '-e', TEAM_COMMIT + '^{commit}'],
-                          cwd=ROOT, capture_output=True).returncode:
+                          cwd=ROOT, env=os.environ.copy(), capture_output=True).returncode:
             self.skipTest('team commit missing: ' + TEAM_COMMIT)
-        archive = subprocess.run(['git', 'archive', TEAM_COMMIT, 'Source'], cwd=ROOT,
+        archive = subprocess.run(['git', 'archive', TEAM_COMMIT, 'Source'], cwd=ROOT, env=os.environ.copy(),
                                  capture_output=True, check=True).stdout
         patches = PATCHES + (('unreal_team_slot_milk_pilot.patch', ()),
                              ('unreal_team_shelf_four_product.patch', ()))
@@ -33,7 +34,7 @@ class TeamShelfUnrealPatchStackTest(unittest.TestCase):
                     if mode:
                         command.append(mode)
                     result = subprocess.run(command + [str(ROOT / 'server/docs' / name)],
-                                            cwd=target, capture_output=True)
+                                            cwd=target, env=os.environ.copy(), capture_output=True)
                     self.assertEqual(result.returncode, 0, name + ': ' +
                                      result.stderr.decode('utf-8', errors='replace'))
             robot = (target / 'Source/agvSimulation/AGVRobot.cpp').read_bytes()

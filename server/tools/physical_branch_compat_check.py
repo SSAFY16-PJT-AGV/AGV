@@ -53,7 +53,7 @@ def extract_snapshot(raw, target):
 
 
 def _archive(commit):
-    result = subprocess.run(['git', 'archive', '--format=tar', commit], cwd=ROOT,
+    result = subprocess.run(['git', 'archive', '--format=tar', commit], cwd=ROOT, env=os.environ.copy(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     return result.stdout
 
@@ -62,7 +62,7 @@ def ensure_reviewed_refs(repo, refs):
     """A moved or absent local tracking ref requires a fresh review."""
     for ref, expected in refs.items():
         result = subprocess.run(['git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
-                                cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=repo, env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', errors='replace')
         if result.returncode or result.stdout.strip() != expected:
             raise ValueError('reviewed Git ref is missing or changed: ' + ref)
