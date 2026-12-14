@@ -42,10 +42,14 @@ class OnboardCommandCycle(object):
             if op == 'pick' and self._search:
                 stages = ('search_target',) + stages
             current = sample
+            cancelled = sample.get('cancelled', lambda: False)
             for index, name in enumerate(stages):
                 if index:
                     deadline = self._clock() + self._frame_timeout
                     while True:
+                        if cancelled():
+                            self.state = 'unknown'
+                            return False, 'arm_state_unknown'
                         newer = latest()
                         if (isinstance(newer, dict) and type(newer.get('sequence')) is int and
                                 newer['sequence'] > current['sequence']):
@@ -56,8 +60,14 @@ class OnboardCommandCycle(object):
                             self.state = 'unknown'
                             return False, 'arm_state_unknown'
                         self._sleep(.02)
+                if cancelled():
+                    self.state = 'unknown'
+                    return False, 'arm_state_unknown'
                 self.last_stage = name
                 result = self._run(name, dict(cmd), dict(current))
+                if cancelled():
+                    self.state = 'unknown'
+                    return False, 'arm_state_unknown'
                 if ('shelf' in cmd and name in ('verify_lift', 'verify_release') and
                         (not isinstance(result, dict) or result.get('independently_confirmed') is not True)):
                     self.state = 'unknown'

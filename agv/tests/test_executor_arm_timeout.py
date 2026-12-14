@@ -28,6 +28,36 @@ class Slot(object):
 
 
 class ExecutorTimeoutTests(unittest.TestCase):
+    def test_late_stage_cannot_consume_frames_after_timeout(self):
+        from threading import Event
+        from agv.task.onboard_arm_factory import make_onboard_arm
+        from agv.tests.test_onboard_arm_factory import Controller, Frame
+        entered, release = Event(), Event()
+        controller = Controller()
+        calls = []
+        def stage(name, cmd, sample):
+            calls.append(name)
+            entered.set()
+            release.wait(1)
+            return {'status': 'observed'}
+        controller.run_stage = stage
+        executor, _ = self.make_executor()
+        arm = executor.arm = make_onboard_arm(controller, controller.read_pose())
+        executor._enter('act', 0)
+        executor._plan = ('pick', Slot())
+        executor._before = type('Before', (), {'pose': None})()
+        executor.step(0, Frame())
+        self.assertTrue(entered.wait(1))
+        executor.step(.2, Frame())
+        executor.step(2, Frame())
+        executor.step(3, Frame())
+        release.set()
+        arm._th.join(1.5)
+        self.assertFalse(arm._th.is_alive())
+        self.assertEqual(['verify_empty'], calls)
+        self.assertIsNone(arm.grip_fn.latest_frame())
+        self.assertEqual(executor.phase, 'arm_timeout')
+
     def make_executor(self):
         arm = PendingArm()
         executor = TaskExecutor({}, None, None, arm, {'1': 0}, {'1': 20},

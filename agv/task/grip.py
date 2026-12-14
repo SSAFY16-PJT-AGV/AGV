@@ -20,10 +20,16 @@ class OnboardGrip(object):
         self._lock = threading.Lock()
         self._sample = None
         self._sequence = 0
+        self._cancelled = threading.Event()
+
+    def cancel_pending(self):
+        self._cancelled.set()
+        with self._lock:
+            self._sample = None
 
     def offer_frame(self, frame):
         with self._lock:
-            if frame is None:
+            if frame is None or self._cancelled.is_set():
                 self._sample = None
                 return
             self._sequence += 1
@@ -44,6 +50,7 @@ class OnboardGrip(object):
         if self._backend is None:
             return False, 'calibration_required'
         sample['latest_frame'] = self.latest_frame
+        sample['cancelled'] = self._cancelled.is_set
         try:
             return self._backend(dict(cmd), sample)
         except Exception:

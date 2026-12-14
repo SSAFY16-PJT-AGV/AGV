@@ -32,6 +32,23 @@ class FakeController:
 
 
 class ServerOwnerTest(unittest.TestCase):
+    def test_failed_owner_is_unavailable_even_if_port_close_raises(self):
+        for broken_close in (False, True):
+            port = FakePort()
+            if broken_close:
+                def fail_close():
+                    raise OSError('failed close')
+                port.close = fail_close
+            owner = OnboardServerOwner(lambda: port, lambda p, s: FakeController(s, ready=False))
+            with self.assertRaises((ValueError, OSError)):
+                owner.__enter__()
+            with self.assertRaises(RuntimeError):
+                owner.read_pose()
+            with self.assertRaises(RuntimeError):
+                owner.run_stage('verify_empty', {}, {})
+            with self.assertRaises(RuntimeError):
+                owner.__enter__()
+
     def test_sdk_transactions_from_different_threads_do_not_overlap(self):
         entered, release, second_entered = threading.Event(), threading.Event(), threading.Event()
         class RawSDK:

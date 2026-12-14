@@ -52,16 +52,21 @@ class OnboardServerOwner:
         self._closing = False
 
     def __enter__(self):
-        if self._port is not None or self._closing:
-            raise RuntimeError('owner already used')
-        self._port = self._open_port()
-        try:
-            self._controller = self._build_controller(self._port, self.stop)
-            self._controller._stationary()
-        except BaseException:
-            self._port.close()
-            self._port = None
-            raise
+        with self._condition:
+            if self._port is not None or self._closing:
+                raise RuntimeError('owner already used')
+            try:
+                self._port = self._open_port()
+                controller = self._build_controller(self._port, self.stop)
+                controller._stationary()
+                self._controller = controller
+            except BaseException:
+                self._closing = True
+                self.stop.set()
+                if self._port is not None:
+                    self._port.close()
+                    self._port = None
+                raise
         return self
 
     def _call(self, name, *args):

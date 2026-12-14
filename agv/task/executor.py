@@ -86,6 +86,10 @@ class TaskExecutor(object):
 
     def _enter(self, phase, now):
         self.phase = phase
+        if phase in ("arm_timeout", "arm_state_unknown"):
+            cancel = getattr(self.arm, "cancel_pending", None)
+            if cancel is not None:
+                cancel()
         self._t0 = now
         self._views, self._frames = [], 0
         self._arm_sent = False
@@ -131,10 +135,10 @@ class TaskExecutor(object):
 
     def step(self, now, frame=None):
         """반환: 끝났으면 TaskOutcome, 아니면 None."""
-        if not self.busy:
+        if not self.busy or self.phase in ("arm_timeout", "arm_state_unknown"):
             return None
         offer = getattr(self.arm, "offer_frame", None)
-        if offer is not None:
+        if offer is not None and not (self._arm_sent and now - self._t0 > self.arm_timeout_s):
             offer(frame)
         t = self.task
         if self.phase == "observe_pose":

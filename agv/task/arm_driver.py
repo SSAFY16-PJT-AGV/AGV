@@ -71,6 +71,11 @@ class ThreadedArm(ArmDriver):
         if offer is not None:
             offer(frame)
 
+    def cancel_pending(self):
+        cancel = getattr(self.grip_fn, 'cancel_pending', None)
+        if cancel is not None:
+            cancel()
+
     def start(self, cmd):
         if self._th is not None and self._th.is_alive():
             raise RuntimeError("arm busy")
