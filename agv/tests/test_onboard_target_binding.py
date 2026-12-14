@@ -40,3 +40,19 @@ class TargetTests(unittest.TestCase):
                                          ('milk', 'milk', False), ('empty', 'juice', False)]:
             self.assertEqual(allowed, validate_target(place, dict(self.obs, state=state,
                                                                   carrying=carrying), self.cal))
+
+    def test_later_frame_is_rechecked_before_use(self):
+        import time
+        seen = []
+        def observe(sample):
+            seen.append(sample['sequence'])
+            return self.obs if len(seen) == 1 else dict(self.obs, sequence=8, slot=2, slot_id=6)
+        stage = OnboardServoStages(Mock(), threading.Event(), calibration=self.cal, observe_target=observe)
+        def use_next(name, cmd, sample):
+            sample['latest_frame']()
+            return {'status': 'observed'}
+        stage._run_lab_stage = use_next
+        sample = dict(sequence=7, received_at=time.monotonic(),
+                      latest_frame=lambda: dict(sequence=8, received_at=time.monotonic()))
+        self.assertEqual('unknown', stage.run_stage('align', self.cmd, sample)['status'])
+        self.assertEqual([7, 8], seen)

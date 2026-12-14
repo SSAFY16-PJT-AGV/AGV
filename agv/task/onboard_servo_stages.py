@@ -416,7 +416,19 @@ class OnboardServoStages(object):
             if (not validate_target(cmd, observation, calibration) or
                     not 0 <= self.clock() - sample['received_at'] <= .5):
                 return {'status': 'unknown', 'reason': 'unconfirmed_target'}
-            return self._run_lab_stage(name, cmd, sample)
+            latest = sample.get('latest_frame')
+            def checked_frame():
+                newer = latest()
+                if newer is None:
+                    return None
+                if newer['sequence'] <= self._sequence:
+                    return None
+                expected = dict(self.calibration, sequence=newer['sequence'])
+                if (not validate_target(cmd, self.observe_target(newer), expected) or
+                        not 0 <= self.clock() - newer['received_at'] <= .5):
+                    raise ValueError('target changed within stage')
+                return newer
+            return self._run_lab_stage(name, cmd, dict(sample, latest_frame=checked_frame))
         except Exception:
             return {'status': 'unknown', 'reason': 'observation_failed'}
 
