@@ -28,8 +28,12 @@ def verify_run(before, restored, actions, reroute_rows, phase):
     slots = before['slots']
     if [s[0] for s in slots] != list(range(1, 25)):
         raise ValueError('invalid slot set')
-    if not any(task.endswith(phase) and steps >= (2 if phase == 'pickup' else 1)
-               for task, steps in reroute_rows):
+    requests = set(before['keys'].values())
+    if (len(requests) != 2 or requests != {a['request_id'] for a in actions} or
+            not all(requests)):
+        raise ValueError('actions do not belong to the two submitted requests')
+    if not any(task.endswith(phase) and steps >= (2 if phase == 'pickup' else 1) and request in requests
+               for task, steps, request in reroute_rows):
         raise ValueError('missing completed reroute in requested phase')
     if (len(actions) != 4 or len({a['action_id'] for a in actions}) != 4 or
             any(not a['action_id'] or a['world_id'] != before['world_id'] for a in actions) or
@@ -125,9 +129,16 @@ def exercise(args, children, folder, restart, result):
     if before['keys'] != keys:
         raise ValueError('lost original request key')
     with closing(sqlite3.connect((folder / 'state/simulation.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
-        rows = db.execute('SELECT f.task_id, COUNT(s.seq) FROM sim_reroute_finishes f '
+        finishes = db.execute('SELECT f.task_id, COUNT(s.seq) FROM sim_reroute_finishes f '
                           'LEFT JOIN sim_reroute_multi_steps s ON s.task_id=f.task_id GROUP BY f.task_id').fetchall()
     initial = actions()
+    slot_db, = folder.rglob('team-slots.sqlite3')
+    with closing(sqlite3.connect(slot_db.as_uri() + '?mode=ro', uri=True)) as db:
+        bindings = {task: (request, action) for task, request, action in db.execute(
+            'SELECT b.engine_order_id,a.request_id,a.action_id FROM action_bindings b '
+            'JOIN actions a ON b.slot_action_id=a.action_id')}
+    rows = [(task, steps, bindings[task][0]) for task, steps in finishes if task in bindings
+            and any((a['request_id'], a['action_id']) == bindings[task] for a in initial)]
     result.update(before=before, actions=initial, reroutes=rows)
     verify_run(before, before, initial, rows, args.phase)
     restart()
