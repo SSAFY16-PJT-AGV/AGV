@@ -60,6 +60,30 @@ class OrderMetricsTest(unittest.TestCase):
         self.assertEqual(data['inventory']['freshness'], 'unknown')
         self.assertEqual(data['inventory']['change'], None)
 
+    def test_team_journal_reports_orders_without_inventing_slot_observations(self):
+        from server.team_shelf_order_slots import TeamShelfOrderSlots
+        from server.team_shelf_persistent_orders import TeamShelfPersistentOrders
+        from server.order_metrics import order_metrics
+        root = Path(self.temp.name)
+        slots = TeamShelfOrderSlots.create_new(root / 'slots.db')
+        products = [dict(id='milk', product_type='milk', pickup_node='D01',
+                         destination_node='D02', shelf_id='N02', slot_count=4)]
+        journal = TeamShelfPersistentOrders(root / 'team.db', 'v3', products, slots)
+        journal.submit_approved('milk', 'approval', threshold=1)
+        before = journal.list_orders()
+        result = order_metrics(journal)
+        self.assertEqual(result['orders_by_state']['queued'], 1)
+        self.assertEqual(result['inventory'], dict(empty=0, occupied=0, unknown=24,
+                                                   freshness='unknown', change=None))
+        self.assertEqual(journal.list_orders(), before)
+
+    def test_unrecognized_journal_subclass_is_rejected(self):
+        from server.order_metrics import order_metrics
+        class OtherJournal(PersistentOrderStore):
+            pass
+        with self.assertRaisesRegex(ValueError, 'isolated persistent'):
+            order_metrics(object.__new__(OtherJournal))
+
     def test_missing_or_reversed_events_never_generate_fake_durations(self):
         request_id = self.completed_order()
         with closing(sqlite3.connect(self.path)) as db, db:
