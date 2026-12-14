@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -80,7 +81,8 @@ def _strings_are_utf8(value):
 class MqttService:
     """Background MQTT receiver; snapshots are copies protected by a lock."""
 
-    def __init__(self, host, port, client=None, *, clock=None):
+    def __init__(self, host, port, client=None, *, clock=None, inbox=None):
+        self.inbox = inbox
         self.host = host
         self.port = port
         self.client = client if client is not None else mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -130,6 +132,8 @@ class MqttService:
             self.client.disconnect()
         finally:
             self.client.loop_stop()
+            if self.inbox is not None:
+                self.inbox.close()
 
     def snapshot(self):
         with self._lock:
@@ -177,6 +181,8 @@ class MqttService:
 
     def _mark_disconnected(self):
         with self._lock:
+            if self.inbox is not None and self._connected:
+                self.inbox.disconnect()
             self._connected = False
             self._ready = False
             self._pending_mid = None
@@ -199,6 +205,9 @@ class MqttService:
                 topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
                 if self._risk_enabled:
                     topics.append(('agv/+/risk_sensor', 0))
+                if self.inbox is not None:
+                    topics.extend((topic, 1) for topic in self.inbox.topics)
+                self._subscription_count = len(topics)
                 result, mid = client.subscribe(topics)
             except OSError:
                 self._mark_disconnected()
@@ -214,11 +223,21 @@ class MqttService:
             if not self._connected or mid != self._pending_mid:
                 return
             self._pending_mid = None
-            self._ready = len(reason_codes) == (3 if self._risk_enabled else 2) and all(not code.is_failure for code in reason_codes)
+            self._ready = len(reason_codes) == self._subscription_count and all(not code.is_failure for code in reason_codes)
             if not self._ready:
                 print('[MQTT] subscription rejected', flush=True)
 
     def _on_message(self, client, userdata, message):
+        if self.inbox is not None and message.topic in self.inbox.topics:
+            with self._lock:
+                if self._connected and not self._stopped:
+                    try:
+                        self.inbox.ingest(message.topic, message.payload, retained=message.retain,
+                                          received_at=time.time())
+                    except sqlite3.Error:
+                        self.inbox.disconnect()
+                        self._diagnostic_drop('invalid_payload')
+            return
         if self._risk_enabled and isinstance(message.topic, str) and message.topic.endswith('/risk_sensor'):
             self._on_risk(message)
             return
@@ -327,7 +346,24 @@ def start_mqtt():
         raise RuntimeError('MQTT_PORT must be a valid port number') from error
     if not 1 <= port <= 65535:
         raise RuntimeError('MQTT_PORT must be a valid port number')
-    service = MqttService(host, port)
+    if os.getenv('AGV_PHYSICAL_OBSERVE') == '1':
+        from server.physical_task_inbox import PhysicalTaskInbox
+        path = os.getenv('AGV_PHYSICAL_DB')
+        if not path:
+            raise ValueError('AGV_PHYSICAL_DB is required for observation')
+        inbox = PhysicalTaskInbox(path)
+        try:
+            bindings = json.loads(os.getenv('AGV_PHYSICAL_BINDINGS', '{}'), object_pairs_hook=_unique_pairs)
+            for robot, pair in bindings.items():
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise ValueError('expected session and order')
+                inbox.bind(robot, *pair)
+        except Exception:
+            inbox.close()
+            raise
+        service = MqttService(host, port, inbox=inbox)
+    else:
+        service = MqttService(host, port)
     configure_mqtt_client(service.client, *read_mqtt_security())
     return service.start()
 
