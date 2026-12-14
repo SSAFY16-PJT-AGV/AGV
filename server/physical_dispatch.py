@@ -8,6 +8,7 @@ from agv.link.orders import OrderBook
 from server.field_map_planner import plan_field_route
 from server.field_robot_contract import validate_field_robot_order
 from server.physical_task_inbox import MAP, ROBOTS
+from server.physical_mqtt_transport import PhysicalMqttTransport
 from server.route_occurrence import plan_occurrence_segment
 
 DEST = {'milk': 2, 'tissue': 3, 'egg': 4, 'juice': 5}
@@ -18,7 +19,18 @@ class PhysicalDispatch:
         self.store, self.enabled, self.clock = store, enabled, clock
         self._leases = {}
         self.outbox = []
+        self._transport = PhysicalMqttTransport(store.inbox, self._mock_proof, self._record, enabled=enabled)
         self._map = json.loads((Path(__file__).parent / 'examples/mat_ssafy_v3.json').read_bytes())
+
+    def _mock_proof(self, robot, oid):
+        lease = self._leases.get(robot)
+        if not lease or not 0 <= self.clock() - lease[4] <= 1:
+            return None
+        return (lease[1], 1, True, True, self.store.status(oid) == 'pending')
+
+    def _record(self, robot, order, generation):
+        self.outbox.append((robot, order))
+        return True
 
     def authorize(self, robot, session, request, *, authenticated, executor_ready,
                   measured_wait, occupied, incoming, received, map_id):
@@ -74,11 +86,13 @@ class PhysicalDispatch:
                 return 'blocked'
             if not self.store.reserve(robot_id, session, proof[2], order, resources):
                 return 'blocked'
-            del self._leases[robot_id]
             try:
                 self.store.inbox.bind(robot_id, session, order['order_id'])
-                self.outbox.append((robot_id, order))
+                result = self._transport.send_once(robot_id, session, order)
             except Exception:
+                result = 'uncertain'
+            self._leases.pop(robot_id, None)
+            if result != 'pending':
                 self.disconnect(robot_id)
                 return 'uncertain'
             return 'pending'
