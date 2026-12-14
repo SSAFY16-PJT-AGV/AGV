@@ -2,6 +2,12 @@
 
 AGV 주행, 재고 인식, 관제 서버와 디지털 트윈을 함께 개발하는 팀 저장소입니다.
 
+## V3 통합 검증 · 2026-12-14
+
+검증한 AGV 코드 `ffdff3c`과 별도 Unreal 소스 `ab7151e`의 범위와 재현 방법은 [시연 검증 기록](docs/integration/demo-evidence.md)에 정리했습니다. [V3 규격](docs/integration/v3-contract.md)과 [Unreal 사본 준비](docs/integration/twin-baseline.md)를 함께 확인하세요.
+
+현재 확인한 범위는 격리된 가상 주문과 모의 통신입니다. UE 5.7 빌드와 화면 리허설, [실물 전환 검증](docs/integration/physical-acceptance.md)이 남아 있습니다. 실물 실행은 기본으로 꺼져 있습니다.
+
 ## 구성
 
 [설계 문서 v0.3](docs/design.md)의 아키텍처를 따라 구성요소별로 최상위 폴더를 둡니다. 폴더는 해당 작업을 시작할 때 만듭니다.

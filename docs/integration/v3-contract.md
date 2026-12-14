@@ -11,4 +11,4 @@
 | 주문 | 최상위 필드는 `order_id, seq, map_id, nodes, released_until, action_at_end` 6개. 로봇의 `load/unload`와 서버의 `pick/place`를 경계에서 변환 |
 
 
-server.tests.test_v3_integration_contract와 기존 주문·선반 매핑 시험 16개 통과. 방향별 비용 336건은 0.000001 mm 이내, 정지점 간 경로 56건을 차량에서 수용했다. 실제 지도 지문과 좌표, 다른 월드, 순번 재사용 및 칸 충돌은 각각 거부한다. 최초 순번은 1, 노드 2~256개, ID 128자 및 MQTT 주문 64 KiB 이내다.
+server.tests.test_v3_integration_contract와 기존 주문·선반 매핑 시험 16개 통과. 방향별 비용 336건의 차이는 0.000001 mm 이내였고 정지점 간 경로 56건을 차량에서 수용했다. 지도 지문 불일치, 좌표 단위 오류, 다른 월드, 순번 재사용 및 칸 충돌은 각각 거부한다. 최초 순번은 1, 노드 2~256개, ID 128자 및 MQTT 주문 64 KiB 이내다.
