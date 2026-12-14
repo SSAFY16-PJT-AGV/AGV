@@ -6,6 +6,17 @@ import unittest
 from server.order_demo_ui import HTML_PAGE
 
 
+STORAGE = r"""const entries = new Map();
+context.localStorage = {
+  get length() {return entries.size},
+  key(i) {return [...entries.keys()][i] ?? null},
+  getItem(k) {return entries.get(k) ?? null},
+  setItem(k, v) {entries.set(k, String(v))},
+  removeItem(k) {entries.delete(k)}
+};
+"""
+
+
 class OrderSubmissionTimeoutTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'requires Node for browser JavaScript')
     def test_fleet_lookup_failures_block_new_orders_until_each_is_resolved(self):
@@ -35,6 +46,7 @@ const context={document:{getElementById:el,createElement:()=>node(),createElemen
    return {status:404,ok:false};}
  if(url.endsWith('/map'))throw Error('offline');throw Error(url);
  }};
+''' + STORAGE + r'''
 vm.runInNewContext(source,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const submit=()=>el('product-form').handlers.submit({preventDefault(){}});
@@ -87,6 +99,7 @@ const context={Date:class extends Date{static now(){return now}},
  if(url.endsWith('/orders'))return {status:404,ok:false};
  if(url.endsWith('/map'))throw Error('offline'); throw Error(url);
  }};
+''' + STORAGE + r'''
 vm.runInNewContext(source,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{await flush();await flush();el('product').value='red';
