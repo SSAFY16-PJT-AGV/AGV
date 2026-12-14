@@ -10,7 +10,7 @@
   3-1. 마지막 노드에 섰고 주문에 선반 작업(action_at_end: load 집기 | unload 놓기 | observe 보기)이 있으면
      tasks(agv.task.TaskExecutor)로 그 작업을 한다. 하는 동안 상태는 WORKING이고, 끝나면 선반 관측
      (작업 전·후)과 작업 결과를 보낸 뒤 작업을 끝낸다. 메시지 형식은 task_msgs.py 한 곳에 있다.
-     tasks가 없으면 끝 동작은 지금처럼 무시한다.
+     실물 차량에서 실행기가 없는 선반 작업은 경로를 시작하기 전에 거부한다.
   4. 브로커 연결이 link_loss_s 넘게 끊기면 그 자리에 선다(설계 7.3절 5번). 다시 붙어도 저절로 가지
      않는다(resume_after_reconnect를 켜면 남은 해제 구간을 이어 감) - 재동기화 규약이 정해지면 바꾼다.
 
@@ -256,6 +256,11 @@ class LinkController(object):
             return
         task = None
         if d.kind == "new":
+            action = o["action_at_end"]
+            if str(getattr(self.link, "robot_id", "")).startswith("physical-") and action != {"type": "none"}:
+                if self.tasks is None or action.get("type") not in ("pick", "place", "load", "unload", "observe"):
+                    self._reject(o, "unsupported physical task or missing executor")
+                    return
             try:
                 task = decode_action(o["action_at_end"], o["nodes"], self.nav.m,
                                      slot_of=getattr(self.tasks, "slot_of", None))

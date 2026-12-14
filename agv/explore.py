@@ -212,10 +212,8 @@ def _status_rows(a, runner, elapsed, left, right, fps, nav=None):
     ]
 
 
-def _make_tasks(a, cfg, rid, note):
-    """serve --tasks: 선반 작업 실행기. 카메라는 주행 프레임을 그대로 쓰고(카메라 모델은 프레임 크기에 맞춤),
-    1·5번은 agv.arm으로 움직인다. 집기·놓기 팔 동작은 agv/task/grip.py의 grip(cmd)(팔 담당)이고, 그 파일이
-    없으면 load/unload는 arm_unavailable로 실패하고 observe(보기만)는 된다."""
+def _make_tasks(a, cfg, rid, note, controller=None):
+    """주행 영상을 공유한다. 명시적으로 주입된 제어기가 없으면 관측만 가능하다."""
     from . import arm as arm_mod
     from .perception.shelf import ShelfLayout, camera_from_config, load_config
     from .task import TaskExecutor, ThreadedArm
@@ -223,18 +221,19 @@ def _make_tasks(a, cfg, rid, note):
     drive = arm_mod.saved_pose(cfg)
     observe = dict(drive or {})
     observe.update(dict((str(k), float(v)) for k, v in pcfg["observe_pose"]["servo_angles"].items()))
-    try:
-        from .task.grip import grip as grip_fn       # 팔 담당: grip(cmd) -> (ok, reason). cmd는 arm_driver.py 설명
-    except ImportError:
-        grip_fn = None
-    arm = ThreadedArm(lambda ang: arm_mod.move(ang, settle_s=1.0), grip_fn=grip_fn,
-                      read_fn=lambda: arm_mod.read_pose(("1", "5")), servo_angles=drive)
+    if controller is None:
+        arm = ThreadedArm(lambda ang: arm_mod.move(ang, settle_s=1.0), grip_fn=None,
+                          read_fn=lambda: arm_mod.read_pose(("1", "5")), servo_angles=drive)
+    else:
+        from .task.onboard_arm_factory import make_onboard_arm
+        arm = make_onboard_arm(controller, controller.read_pose())
     print(u"선반 작업 켬: 관측 자세 %s, 주행 자세 %s, 집기·놓기 %s" % (
-        arm_mod.fmt(observe), arm_mod.fmt(drive), u"agv/task/grip.py" if grip_fn else u"팔 동작 없음(보기만 됨)"))
-    return TaskExecutor(pcfg, camera_from_config(pcfg, rid), ShelfLayout(pcfg), arm, observe, drive, log=note)
+        arm_mod.fmt(observe), arm_mod.fmt(drive), u"주입된 제어기" if controller is not None else u"팔 동작 없음(보기만 됨)"))
+    return TaskExecutor(pcfg, camera_from_config(pcfg, rid), ShelfLayout(pcfg), arm, observe, drive,
+                        log=note, arm_timeout_s=240.0 if controller is not None else 30.0)
 
 
-def _start_link(a, cfg, nav, nmap, runner, logger):
+def _start_link(a, cfg, nav, nmap, runner, logger, controller=None):
     """serve: MQTT 연결과 주문 처리기. 실패하면 (None, None)."""
     from .link import LinkController, LinkUnavailable, MqttLink, settings_from
     from .link.battery import make_battery
@@ -249,13 +248,13 @@ def _start_link(a, cfg, nav, nmap, runner, logger):
 
     def note(msg, **kw):
         logger.log("note", runner._odo(), msg=msg, **kw)
+    tasks = _make_tasks(a, cfg, rid, note, controller=controller) if getattr(a, "tasks", False) else None
     try:
         link = MqttLink(rid, st["host"], st["port"], st["username"], st["password"], st["tls_ca"],
                         st["keepalive"]).start()
     except (LinkUnavailable, ValueError) as e:
         print(u"MQTT 연결을 못 만들었어요: %s" % e)
         return None, None
-    tasks = _make_tasks(a, cfg, rid, note) if getattr(a, "tasks", False) else None
     ctl = LinkController(link, nav, nmap.raw, start_node=a.start, waiting=lc.get("waiting", "zones"),
                          state_hz=lc.get("state_hz", 5.0), link_loss_s=lc.get("link_loss_s", 1.0),
                          resume_after_reconnect=bool(lc.get("resume_after_reconnect", False)),
@@ -268,7 +267,7 @@ def _start_link(a, cfg, nav, nmap, runner, logger):
     return ctl, link
 
 
-def main(argv=None):
+def main(argv=None, task_controller=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", choices=["passive", "ask", "drive", "lap", "goto", "serve"], default="passive",
                     help="lap: 색 보정 전 첫 바퀴(갈림길은 늘 --lap-side 쪽, 한 바퀴 돌면 멈춤). serve: 서버 주문(MQTT)대로 이동")
@@ -373,7 +372,7 @@ def main(argv=None):
         f.write(json.dumps(used, ensure_ascii=False, indent=1))
 
     arm_res = None
-    if not video_mode and not a.no_arm:
+    if task_controller is None and not video_mode and not a.no_arm:
         from .arm import apply_saved
         arm_res = apply_saved(cfg)
 
@@ -425,7 +424,7 @@ def main(argv=None):
     _note_camera_calib(cfg, logger, runner, res.calib_path)
     ctl = link = None
     if a.mode == "serve":
-        ctl, link = _start_link(a, cfg, nav, nmap, runner, logger)
+        ctl, link = _start_link(a, cfg, nav, nmap, runner, logger, controller=task_controller)
         if ctl is None:
             runner.stop("link_unavailable")
     if arm_res is not None:
