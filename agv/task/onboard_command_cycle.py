@@ -58,6 +58,10 @@ class OnboardCommandCycle(object):
                         self._sleep(.02)
                 self.last_stage = name
                 result = self._run(name, dict(cmd), dict(current))
+                if ('shelf' in cmd and name in ('verify_lift', 'verify_release') and
+                        (not isinstance(result, dict) or result.get('independently_confirmed') is not True)):
+                    self.state = 'unknown'
+                    return False, 'arm_state_unknown'
                 if not isinstance(result, dict) or result.get('status') != 'observed':
                     self.state = 'unknown'
                     return False, 'arm_state_unknown'

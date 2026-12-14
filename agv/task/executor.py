@@ -167,7 +167,10 @@ class TaskExecutor(object):
                     self._enter("act", now)
         elif self.phase == "act":
             what, s = self._plan
+            ids = self.slot_ids(t.shelf) if self.layout is not None else []
             cmd = {"op": what, "slot": t.slot, "center_mm": list(s.center_mm), "yaw_deg": s.yaw_deg,
+                   "shelf": t.shelf, "slot_id": ids[t.slot - 1] if 0 < t.slot <= len(ids) else None,
+                   "item": t.item or (s.state if what == "pick" else self.carrying),
                    "shelf_yaw_deg": self._before.pose["yaw_deg"] if self._before.pose else None}
             r = self._arm(cmd, now)
             if r is not None:

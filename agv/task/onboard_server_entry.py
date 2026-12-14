@@ -58,7 +58,7 @@ def open_physical_port(scs, device='/dev/ttyTHS1'):
 def _uncommissioned_owner():
     """Construct one controller; torque remains unchanged and is checked."""
     from SCSCtrl import scservo_sdk as scs
-    from physical_supervision_input_20261202.servo_init_controller import SDKAdapter
+    from .servo_init_controller import SDKAdapter
     from .onboard_servo_stages import OnboardServoStages
 
     def build(port, stop):
