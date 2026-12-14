@@ -33,6 +33,9 @@ class PhysicalTaskInbox:
             received REAL, digest TEXT, body TEXT, conflict INTEGER DEFAULT 0,
             PRIMARY KEY(robot,session,event))""")
         self.db.execute('CREATE INDEX IF NOT EXISTS receipt_order ON receipts(robot,session,oid)')
+        self.db.execute("""CREATE TABLE IF NOT EXISTS conflicting_reports(
+            robot TEXT, session TEXT, oid TEXT, event TEXT, digest TEXT,
+            PRIMARY KEY(robot,session,oid,event,digest))""")
 
     def close(self):
         with self.lock:
@@ -47,6 +50,14 @@ class PhysicalTaskInbox:
     def disconnect(self):
         with self.lock:
             self.active.clear()
+
+    def observe_live(self, robot, kind, value):
+        """Network observations may revoke a binding but can never establish it."""
+        with self.lock:
+            current = self.active.get(robot)
+            if current and ((kind == 'conn' and value == 'offline') or
+                            (kind == 'state' and value.get('robot_session') != current[0])):
+                self.active.pop(robot, None)
 
     def ingest(self, topic, payload, *, retained, received_at):
         if (retained is not False or topic not in TOPICS or not isinstance(payload, bytes)
@@ -79,6 +90,8 @@ class PhysicalTaskInbox:
                 if row == (topic, digest, 0):
                     return 'duplicate'
                 self.db.execute('UPDATE receipts SET conflict=1 WHERE robot=? AND session=? AND event=?', key)
+                self.db.execute('INSERT OR IGNORE INTO conflicting_reports VALUES (?,?,?,?,?)',
+                                (robot, session, oid, eid, digest))
                 return 'conflict'
             self.db.execute('INSERT INTO receipts VALUES (?,?,?,?,?,?,?,?,?,0)',
                             (*key, topic, MAP, oid, received_at, digest, body))
@@ -88,6 +101,9 @@ class PhysicalTaskInbox:
         """Require exactly one result and an independent matching after message."""
         with self.lock:
             if self.active.get(robot) != (session, oid):
+                return None
+            if self.db.execute('SELECT 1 FROM conflicting_reports WHERE robot=? AND session=? AND oid=?',
+                               (robot, session, oid)).fetchone():
                 return None
             found = {}
             for body, conflict in self.db.execute(

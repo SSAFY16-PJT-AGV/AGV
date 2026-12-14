@@ -276,6 +276,8 @@ class MqttService:
             if not self._connected:
                 self._diagnostic_drop('disconnected')
                 return
+            if self.inbox is not None and not message.retain:
+                self.inbox.observe_live(parts[1], parts[2], value)
             if parts[1] not in self._robots and len(self._robots) >= MAX_ROBOTS:
                 self._diagnostic_drop('robot_limit')
                 return

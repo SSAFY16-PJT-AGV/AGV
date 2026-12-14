@@ -53,6 +53,12 @@ class PhysicalTaskStore:
                     return False
                 if self._value('SELECT 1 FROM receipts WHERE oid=?', oid):
                     return False
+                previous = self.db.execute("SELECT session,stop,request,op FROM jobs WHERE robot=? "
+                                           "ORDER BY rowid DESC LIMIT 1", (robot,)).fetchone()
+                if previous and previous[:2] != (session, order['nodes'][0]):
+                    return False
+                if op == 'unload' and (not previous or previous[2:] != (request, 'load')):
+                    return False
                 carried = self.db.execute('SELECT request,session,item FROM cargo WHERE robot=?', (robot,)).fetchone()
                 if op == 'load':
                     if carried or self.item(sid) != item:

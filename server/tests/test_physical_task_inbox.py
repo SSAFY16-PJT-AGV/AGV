@@ -51,6 +51,26 @@ class InboxTests(unittest.TestCase):
         send(self.box, dict(self.after, phase='before', event_id='before'))
         self.assertIsNone(self.box.pair('physical-1', 's1', 'pick-1'))
 
+    def test_conflict_taints_both_orders(self):
+        send(self.box, self.task)
+        self.box.bind('physical-1', 's1', 'next')
+        task, after = reports('next')
+        self.assertEqual('conflict', send(self.box, dict(task, event_id=self.task['event_id'])))
+        send(self.box, task)
+        send(self.box, after)
+        self.assertIsNone(self.box.pair('physical-1', 's1', 'next'))
+
+    def test_live_loss_or_changed_session_invalidates_binding(self):
+        client = Mock()
+        client.subscribe.return_value = (0, 7)
+        service = MqttService('unused', 1883, client=client, inbox=self.box)
+        service._on_connect(client, None, None, SimpleNamespace(is_failure=False), None)
+        for suffix, payload in [('conn', b'offline'), ('state', b'{"robot_session":"s2"}')]:
+            self.box.bind('physical-1', 's1', 'pick-1')
+            service._on_message(client, None, SimpleNamespace(topic='agv/physical-1/' + suffix,
+                                                              payload=payload, retain=False))
+            self.assertEqual('rejected', send(self.box, self.task))
+
     def test_reverse_order_and_mqtt_subscription(self):
         client = Mock()
         client.subscribe.return_value = (0, 7)
