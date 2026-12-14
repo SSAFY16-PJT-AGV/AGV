@@ -8,7 +8,10 @@
   act           팔 집기·놓기(pick/place)
   look_after    다시 보기(동작 확인, 바뀐 선반 상태)
   drive_pose    주행 자세로(라인 보는 1·5번)
-끝나면 step()이 TaskOutcome을 한 번 돌려준다. 실패해도 주행 자세로는 돌아간다.
+끝나면 step()이 TaskOutcome을 한 번 돌려준다. 완료된 일반 실패는 주행 자세로 돌아간다.
+팔 시간 초과는 진행 중인 동작을 정지시키지 못한다. 이 경우 arm_timeout 상태에 남아
+후속 팔 명령이나 작업 완료를 내지 않으며, 별도의 현장 복구가 필요하다.
+팔 실행 예외도 실제 정지 여부를 알 수 없어 arm_state_unknown 상태로 남는다.
 
 막히지 않는다(팔은 start/poll). 프레임은 step(frame=)으로 받거나, grab()을 주면 그걸 부른다(시뮬레이션).
 """
@@ -94,9 +97,18 @@ class TaskExecutor(object):
             self.arm.start(cmd)
             self._arm_sent = True
             return None
+        if now - self._t0 > self.arm_timeout_s:
+            self._fail = "timeout"
+            self._note("task_arm_timeout", phase=self.phase, op=cmd.get("op"))
+            self._enter("arm_timeout", now)
+            return None
         r = self.arm.poll()
-        if r is None and now - self._t0 > self.arm_timeout_s:
-            return {"ok": False, "reason": "timeout"}
+        if r is not None and not r.get("ok") and r.get("reason") in ("timeout", "arm_state_unknown"):
+            reason = r.get("reason")
+            self._fail = reason
+            self._note("task_arm_unconfirmed", phase=self.phase, op=cmd.get("op"), reason=reason)
+            self._enter("arm_timeout" if reason == "timeout" else "arm_state_unknown", now)
+            return None
         return r
 
     def _look(self, now, frame):
@@ -121,6 +133,9 @@ class TaskExecutor(object):
         """반환: 끝났으면 TaskOutcome, 아니면 None."""
         if not self.busy:
             return None
+        offer = getattr(self.arm, "offer_frame", None)
+        if offer is not None:
+            offer(frame)
         t = self.task
         if self.phase == "observe_pose":
             r = self._arm({"op": "observe", "servo_angles": self.observe_angles}, now)
