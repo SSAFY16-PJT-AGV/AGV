@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+agv_test_progress.json
+.venv/
+venv/
