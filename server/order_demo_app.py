@@ -1218,7 +1218,17 @@ def nodes(request: Request):
 
 @app.get('/order-demo/api/status')
 def status(request: Request):
-    return _demo(request).snapshot()
+    demo = _demo(request)
+    current = demo.snapshot()
+    # A team-shelf tick briefly owns the lock while recording a fresh report.
+    # Retry one observation within 50 ms. Never promote the stale copy.
+    if (current.get('team_shelf_mode') and current.get('stale')
+            and demo.lock.acquire(timeout=.05)):
+        try:
+            return demo.snapshot()
+        finally:
+            demo.lock.release()
+    return current
 
 
 @app.get('/order-demo/api/map')
@@ -1311,6 +1321,33 @@ def order_history(request: Request):
             return {'scope': team['scope'], 'orders': team['orders']}
         raise HTTPException(404, '영속 저장이 활성화되지 않았습니다')
     return {'orders': [_safe_order(demo, row) for row in journal.list_orders()]}
+
+
+@app.get('/order-demo/api/activity')
+def activity(request: Request):
+    """A local, read-only view of the last 50 simulated shelf orders."""
+    demo = _demo(request)
+    if not getattr(demo, 'team_shelves', False) or not getattr(demo, 'journal', None):
+        raise HTTPException(404, '가상 선반 주문 기록이 필요합니다')
+    try:
+        from server.order_activity import history
+        def verified():
+            # Let a short control tick finish. Never wait behind a stalled client.
+            if not demo.lock.acquire(timeout=.05):
+                return False
+            try:
+                status = demo.snapshot()
+            finally:
+                demo.lock.release()
+            return (not _team_recovery_unverified(demo) and status.get('stale') is False
+                    and status.get('connected') is True and status.get('unreal_connected') is True
+                    and not status.get('recovery_required'))
+        data = history(demo, verified())
+        if data['verified'] and not verified():
+            data = history(demo, False)
+        return JSONResponse(data, headers={'Cache-Control':'no-store'})
+    except Exception:
+        raise HTTPException(503, '가상 선반과 주문 기록 대조 필요') from None
 
 
 @app.get('/order-demo/api/metrics')

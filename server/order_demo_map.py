@@ -132,6 +132,15 @@ def _verify_occupancy(db, runtime, store, progress, robots, task_owners):
         if finished and stop != path[-1]:
             raise ValueError('finished simulated task is not at final node')
         expected = {('node',path[-1])} if finished else set(segment.resources)
+        if runtime._field_simulation and initial[1] != 'pending':
+            # A completed detour keeps the parent stop unchanged. Validate its
+            # event chain before accepting the final node instead of that segment.
+            from server.sim_reroute_finish import finished_resources
+            terminal = finished_resources(db, progress, task, robot, path, set(segment.resources))
+            if terminal is not None:
+                if finished or terminal != {('node',path[-1])}:
+                    raise ValueError('conflicting terminal simulation evidence')
+                expected = terminal
         held = set(db.execute('SELECT kind,resource_id FROM allocation_occupancy WHERE task_id=?',(task,)).fetchall())
         if held != expected:
             raise ValueError('simulated occupancy differs from current segment')

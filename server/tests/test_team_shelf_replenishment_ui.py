@@ -28,12 +28,16 @@ function el(id){if(!els.has(id))els.set(id,node());return els.get(id)}
 const storage={get length(){return values.size},key(i){return [...values.keys()][i]??null},
  getItem(k){return values.has(k)?values.get(k):null},setItem(k,v){values.set(k,String(v))},removeItem(k){values.delete(k)}};
 const response=value=>({ok:true,status:200,json:async()=>value});
+let statusPoll, now=10, status={team_shelf_mode:true,state_persistence:'durable',mode:'fleet',
+ accepting_orders:true,connected:true,unreal_connected:true,stale:false,robots:[]};
 const context={localStorage:storage,document:{getElementById:el,createElement:node,createElementNS:node,querySelector:()=>node()},
- crypto:{randomUUID:()=> 'approval-key'},setInterval(){},fetch:async(url,opts={})=>{
+ performance:{now:()=>now},crypto:{randomUUID:()=> 'approval-key'},
+ setInterval(fn,ms){if(ms===800)statusPoll=fn},fetch:async(url,opts={})=>{
   calls.push([url,opts]);
   if(url.endsWith('/nodes'))return response({nodes:[]});
   if(url.endsWith('/products'))return response({products:[{id:'milk',label:'우유',pickup_node:'D01',destination_node:'D02',shelf_id:'N02'}]});
-  if(url.endsWith('/status'))return response({team_shelf_mode:true,mode:'fleet',accepting_orders:true,connected:true,unreal_connected:true,stale:false,robots:[]});
+  if(url.endsWith('/status'))return response(status);
+  if(url.endsWith('/activity'))return response({verified:true,orders:[]});
   if(url.endsWith('/synthetic-shortages'))return response({source:'synthetic_from_unreal_snapshot',products:{milk:{status:'shortage'}}});
   if(url.endsWith('/synthetic-replenishment')){
    assert(values.has('agv-demo-submission-v1:approval-key'));
@@ -52,10 +56,28 @@ const flush=()=>new Promise(r=>setImmediate(r));
 (async()=>{await flush();await flush();await flush();
  el('product').value='milk';el('product').handlers.change();
  assert.strictEqual(el('synthetic-approve').disabled,true);
+ assert(el('activity-counts').textContent.includes('아직 접수된'));
+ for(const flag of ['connected','unreal_connected','recovery_required','stale']){
+   await el('synthetic-capture').handlers.click();
+   assert(!el('synthetic-approve').disabled);
+   status[flag]=!status[flag];await statusPoll();
+   assert(el('activity-rows').hidden);
+   assert(el('activity-counts').textContent.includes('확인 필요'));
+   assert(el('dashboard-health').textContent.includes('확인 필요'));
+   status[flag]=!status[flag];await statusPoll();
+   assert(el('synthetic-approve').disabled);
+   assert(el('synthetic-result').textContent.includes('다시'));
+   await el('synthetic-approve').handlers.click();
+ }
+ await el('synthetic-capture').handlers.click();
+ now+=4501;await statusPoll();
+ assert(el('synthetic-result').textContent.includes('만료'));
+ assert(el('synthetic-approve').disabled);
+ assert(!calls.some(([url])=>url.endsWith('/synthetic-replenishment')));
  await el('synthetic-capture').handlers.click();
  assert(el('synthetic-result').textContent.includes('우유: 부족'));
  assert.strictEqual(el('synthetic-approve').disabled,false);
- await el('synthetic-approve').handlers.click();
+ await Promise.all([el('synthetic-approve').handlers.click(),el('synthetic-approve').handlers.click()]);
  assert.strictEqual(calls.filter(([url])=>url.endsWith('/synthetic-replenishment')).length,1);
  assert(!values.has('agv-demo-submission-v1:approval-key'));
 })().catch(e=>{console.error(e);process.exitCode=1});

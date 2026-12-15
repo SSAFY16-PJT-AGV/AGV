@@ -65,6 +65,7 @@ def serve():
     apply = TeamShelfSimInventory.apply_snapshot
     tick = ProductControlEngine.tick_recoverable
     start = None
+    at_junction = None
 
     def capture(self, owner, data):
         accepted = apply(self, owner, data)
@@ -74,8 +75,15 @@ def serve():
         return accepted
 
     def contend(self, dt):
-        nonlocal start
+        nonlocal start, at_junction
         state = self.snapshot()
+        if (phase == 'pickup' and os.getenv('TEST_EDITOR_PICKUP') == '1' and self.ROBOT == 'sim-r1'
+                and self._current_leg == 'delivery' and state.get('current_node') == 'J03'):
+            # Give HTTP approval a reproducible window after the pickup spur clears.
+            if at_junction is None:
+                at_junction = time.monotonic()
+            if time.monotonic() - at_junction < .85:
+                return state
         if self._current_leg == 'delivery' and state.get('current_node') == 'N04':
             if start is None:
                 start = time.monotonic()
@@ -91,7 +99,7 @@ def serve():
         return tick(self, dt)
 
     TeamShelfSimInventory.apply_snapshot = capture
-    if phase in PAIRS:
+    if phase in PAIRS and not (phase == 'delivery' and os.getenv('TEST_EDITOR_DELIVERY') == '1'):
         ProductControlEngine.tick_recoverable = contend
     uvicorn.run('server.order_demo_app:app', host='127.0.0.1', port=8000, workers=1, proxy_headers=False)
 
