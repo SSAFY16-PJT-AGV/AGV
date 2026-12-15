@@ -6,7 +6,7 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 
 또한 별도의 작업 로그 화면에서 AGV별 이동·행동·출발·도착·집기·적재 이력을 조회하고, 작업 성공 횟수와 서버 연결 상태를 확인할 수 있습니다.
 
-현재는 Python FastAPI 테스트 서버를 이용해 AGV 2대의 이동, 물류 작업, 위험도 지도 시각화 및 작업 로그 조회를 검증하고 있습니다. ESP32와 초음파 센서의 거리 측정 및 PC 기반 위험도 계산은 별도로 검증했으며, 실제 Waveshare JETANK AGV와의 통합 연동은 예정 단계입니다.
+현재는 Python FastAPI 테스트 서버를 이용해 AGV 2대의 역할 분담 물류 작업, 위험도 지도 시각화 및 작업 로그 조회를 검증했습니다. 미정렬 공간에서 정렬 공간을 거쳐 상품별 최종 선반으로 운반하는 시뮬레이션을 구현했습니다. ESP32와 초음파 센서의 거리 측정 및 PC 기반 위험도 계산은 별도로 검증했으며, 실제 Waveshare JETANK AGV와의 통합 연동은 예정 단계입니다.
 
 ## 시스템 아키텍처
 
@@ -69,6 +69,10 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 - 노드 간 주행 경로 생성 및 시각화
 - 경유점을 이용한 곡선 경로 표현
 - Static Mesh 기반 3D 창고 환경 구성
+- 창고 배경, 벽, 진열대, 상품 모델 및 Material·Texture 개선
+- AGV 충전 구역 디자인 및 로고 Decal 적용
+- Text3D 플러그인을 활용할 수 있도록 프로젝트 설정 변경
+- D06 정렬 공간에 상품별 선반 4개 배치
 
 ### 2. AGV 이동 및 상태 동기화
 
@@ -106,7 +110,7 @@ AGV가 지정된 작업 노드에 도착하면 집기 또는 적재 이벤트를
 
 ### 5. 상품 집기 및 선반 적재
 
-- Red / Blue 상품 유형 구분
+- Milk / Tissue / Egg / Juice 상품 유형 구분
 - AGV별 상품 집기 동작
 - 상품 유형에 맞는 선반 검색
 - AGV의 상품 운반 상태 시각화
@@ -114,7 +118,7 @@ AGV가 지정된 작업 노드에 도착하면 집기 또는 적재 이벤트를
 - 선반 슬롯 점유 여부 확인
 - 상품 유형 불일치 및 슬롯 점유 시 적재 제한
 
-현재 테스트 서버는 자체적으로 빈 슬롯을 검색해 적재 이벤트에 슬롯 번호를 포함합니다.
+현재 테스트 서버는 0번부터 슬롯 점유 상태를 검사하여 가장 작은 빈 슬롯 인덱스를 적재 이벤트에 포함합니다. 초기 점유 상태는 Unreal과 서버에 각각 설정하며 자동 동기화되지는 않습니다.
 
 Unreal의 실제 적재 결과를 중앙 서버에 회신하여 슬롯 점유 상태를 동기화하는 기능은 향후 구현할 예정입니다.
 
@@ -206,50 +210,61 @@ HC-SR04의 거리 측정값을 ESP32에서 USB Serial(115200 baud)로 전송하�
 | `operation_log_store.py` | SQLite 저장 및 조회 |
 | `operation_log_api.py` | 로그 조회 REST API |
 
+### 10. 정렬 공간 및 역할 분담 물류 시뮬레이션
+
+- D01 미정렬 공간에서 상품 4종 집기
+- D06 정렬 공간에 상품별 전용 선반 4개 구성
+- 기존 선반 적재 로직을 재사용하고 고유 Shelf ID로 대상 선반 구분
+- 정렬 선반별 4개 슬롯 중 0번, 1번에 초기 상품 생성
+- AGV_01과 AGV_02의 역할 분담 및 병행 작업
+- 테스트용 대기 시간으로 공유 작업 구역의 접근 시점 조정
+- 작업 종료 후 각 충전소 복귀 및 방향 전환
+
 ## AGV 작업 시나리오
 
-현재 테스트 서버에서는 두 AGV가 각각 다른 상품을 운반하는 시나리오를 사용합니다.
-
-### AGV_01 — Red 상품 운반
-
 ```text
-D01 (출발 및 Red 상품 집기)
-    ↓
-N01 → J02 → J03 → N04
-    ↓
-D04 (SHELF_RED에 적재)
+D01 미정렬 공간
+    │ AGV_01: 상품별 집기 및 운반
+    ▼
+D06 정렬 공간 (Milk / Tissue / Egg / Juice)
+    │ AGV_02: 상품별 집기 및 운반
+    ▼
+D02 우유 / D03 휴지 / D04 계란 / D05 주스
 ```
 
-### AGV_02 — Blue 상품 운반
+| 상품 | D06 정렬 선반 ID | 최종 적재 위치 | 최종 선반 ID |
+|---|---|---|---|
+| Milk (우유) | `SHELF_SORTED_MILK` | D02 | `SHELF_MILK` |
+| Tissue (휴지) | `SHELF_SORTED_TISSUE` | D03 | `SHELF_TISSUE` |
+| Egg (계란) | `SHELF_SORTED_EGG` | D04 | `SHELF_EGG` |
+| Juice (주스) | `SHELF_SORTED_JUICE` | D05 | `SHELF_JUICE` |
 
-```text
-D03 (출발)
-    ↓
-N03 → J07 → J06 → N06
-    ↓
-D06 (Blue 상품 집기)
-    ↓
-N06 → J05 → N08 → J04 → N05
-    ↓
-D05 (SHELF_BLUE에 적재)
-```
+AGV_01은 D07에서 출발하여 D01에서 각 상품을 1개씩 집고 D06에 적재합니다. AGV_02는 D08에서 출발하여 D06의 상품을 종류별로 1개씩 집어 최종 선반에 적재합니다. 작업 종료 후 각 충전소로 복귀하도록 구성했습니다.
 
-이동 경로는 `warehouse_map.json`에 정의된 간선을 사용하며, 테스트 서버의 `AGV_ROUTES`에서 설정합니다.
+정렬 공간에는 상품별 초기 재고가 2개씩 있으므로 AGV_02가 집는 상품이 AGV_01이 방금 적재한 개별 상품과 반드시 동일한 것은 아닙니다.
 
-현재 경로는 미리 지정된 경로를 따르며, 자동 최단 경로 탐색은 아직 적용되지 않았습니다.
+### 초기 슬롯 및 예상 최종 재고
 
-### 작업 로그 테스트 서버의 별도 시나리오
+| 구역 | 초기 상태 (상품별) | 예상 최종 상태 (상품별) |
+|---|---|---|
+| D01 | 운반할 상품 1개 이상 | 1개 감소 |
+| D06 | 슬롯 0, 1 점유 (2개) | 2개 유지 |
+| D02~D05 | 빈 선반 | 1개 적재 |
 
-위 Red / Blue 시나리오는 기존 테스트 설명입니다. 작업 로그 테스트에서는 다음 네 상품의 집기·적재 이벤트를 사용합니다.
+### 시뮬레이션 테스트 결과
 
-| AGV | 집기 위치 | 상품 | 적재 위치 | 선반 ID |
-|---|---|---|---|---|
-| AGV_01 | D01 | Milk | D02 | `SHELF_MILK` |
-| AGV_01 | D01 | Tissue | D03 | `SHELF_TISSUE` |
-| AGV_02 | D06 | Egg | D04 | `SHELF_EGG` |
-| AGV_02 | D06 | Juice | D05 | `SHELF_JUICE` |
+| 항목 | 결과 |
+|---|---|
+| AGV_01 D01 → D06 | 상품 4종 적재 테스트 성공 |
+| AGV_02 D06 → 최종 선반 | 상품 4종 적재 테스트 성공 |
+| 작업 로그 집기 성공 | 8건 |
+| 작업 로그 적재 성공 | 8건 |
 
-AGV_01은 D07, AGV_02는 D08에서 출발하여 작업 후 각 충전 위치로 복귀합니다. 한 번의 전체 시나리오에서 집기 성공 4건 및 적재 성공 4건의 API 응답을 확인했습니다. 작업 로그 테스트 시에는 위 상품 및 선반 ID에 맞춰 Unreal 레벨을 구성합니다.
+Unreal 에디터에서 두 AGV의 병행 작업을 확인했습니다. 로그 성공 횟수는 테스트 서버가 생성한 이벤트 기준이며 실제 AGV의 물리적 작업 결과나 Unreal의 성공 응답을 수집한 결과는 아닙니다.
+
+이동 경로는 `warehouse_map.json`의 간선을 사용하며 `AGV_ROUTES`, `AGV_TASKS`로 설정합니다. 대기 시간은 테스트용 사전 계산 방식이며 실시간 충돌 회피 및 자동 최단 경로 탐색은 아직 적용되지 않았습니다.
+
+기존 Red / Blue 및 분리 운반 시나리오는 초기 개발용 테스트이며, 위 역할 분담 시나리오가 최신 테스트 구성입니다.
 
 ## WebSocket 메시지 구조
 
@@ -284,7 +299,7 @@ AGV_01은 D07, AGV_02는 D08에서 출발하여 작업 후 각 충전 위치로 
     "agv_id": "AGV_02",
     "action": "grab",
     "result": "success",
-    "product_type": "Blue"
+    "product_type": "Milk"
   }
 }
 ```
@@ -299,7 +314,7 @@ AGV_01은 D07, AGV_02는 D08에서 출발하여 작업 후 각 충전 위치로 
     "agv_id": "AGV_02",
     "action": "place",
     "result": "success",
-    "shelf_id": "SHELF_BLUE",
+    "shelf_id": "SHELF_MILK",
     "slot_index": 0
   }
 }
@@ -372,7 +387,7 @@ SQLite DB 및 관련 임시 파일은 실행 시 생성되며 Git 관리 대상�
 1. Unreal 프로젝트의 `.uproject` 파일을 엽니다.
 2. AGV 및 창고 맵이 구성된 `Content/AGV/NewMap.umap` 레벨을 실행합니다.
 3. AGV_01과 AGV_02의 이동 모드를 `External`로 설정합니다.
-4. 선반 Actor의 `Shelf Id`를 각각 `SHELF_RED`, `SHELF_BLUE`로 설정합니다.
+4. 선반 Actor의 `Shelf Id`를 위 상품별 선반 ID 표와 일치시킵니다. D06의 `Initial Occupied Slots`는 모두 0, 1로 설정하고 최종 선반은 비워 둡니다.
 5. 상품과 선반의 위치 및 상품 유형을 확인합니다.
 6. 레벨에 `RiskMapManager` Actor가 배치되어 있는지 확인합니다.
 7. 레벨에 `AGVLogManager` Actor가 배치되어 있는지 확인합니다.
@@ -386,10 +401,10 @@ SQLite DB 및 관련 임시 파일은 실행 시 생성되며 Git 관리 대상�
 pip install fastapi "uvicorn[standard]"
 ```
 
-테스트 서버 파일이 있는 디렉터리에서 실행합니다.
+최신 역할 분담 테스트는 별도로 준비한 `agv_operation_log` 폴더에서 실행합니다. `test_ws_server_dual.py`, `warehouse_map.json`, `operation_log.py`, `operation_log_store.py`, `operation_log_api.py`가 필요합니다. 서버 파일은 현재 Unreal 저장소에 포함되지 않았습니다.
 
 ```bash
-python test_ws_server.py
+python test_ws_server_dual.py
 ```
 
 위험도 지도 테스트에는 별도로 개발한 위험도 테스트 서버를 사용합니다. 해당 파일과 최신 `warehouse_map.json` 등 서버에 필요한 파일을 준비한 후 실행합니다.
@@ -431,7 +446,7 @@ ws://127.0.0.1:8000/ws/digital-twin
 별도로 준비한 `agv_operation_log` 테스트 서버 폴더에서 실행합니다. 서버 코드는 현재 Unreal 저장소에 포함되지 않았습니다.
 
 ```powershell
-python test_ws_server_with_logs.py
+python test_ws_server_dual.py
 ```
 
 1. 브라우저에서 `http://127.0.0.1:8000/logs`에 접속하여 JSON 응답을 확인합니다.
@@ -440,7 +455,7 @@ python test_ws_server_with_logs.py
 4. AGV 및 이벤트 필터, 집기·적재 성공 집계, KST 시간 및 이벤트별 색상을 확인합니다.
 5. 작업 로그 화면의 닫기 및 재열기 동작을 확인합니다.
 
-작업 로그 테스트 서버와 위험도 테스트 서버는 별도 스크립트입니다. 동일한 8000 포트를 사용하므로 동시에 실행하지 않습니다. 두 기능의 중앙 서버 통합 검증은 향후 진행합니다.
+기존 `test_ws_server_with_logs.py`는 분리 운반 테스트용이며 `test_ws_server_sorted.py`는 AGV_01의 정렬 공간 적재 단독 테스트용입니다. 최신 병행 작업은 `test_ws_server_dual.py`를 사용합니다. 작업 로그 테스트 서버와 위험도 테스트 서버는 별도 스크립트입니다. 동일한 8000 포트를 사용하므로 동시에 실행하지 않습니다. 두 기능의 중앙 서버 통합 검증은 향후 진행합니다.
 
 ## 개발 환경
 
@@ -448,6 +463,7 @@ python test_ws_server_with_logs.py
 |---|---|
 | 게임 엔진 | Unreal Engine 5.7 |
 | Unreal 개발 언어 | C++ / Blueprint |
+| 3D 환경 | Static Mesh / Material / Texture / Text3D |
 | 중앙 서버 테스트 | Python / FastAPI |
 | 실시간 통신 | WebSocket |
 | 작업 로그 조회 | HTTP REST API / Unreal HTTP Module |
@@ -472,7 +488,11 @@ python test_ws_server_with_logs.py
 - [x] AGV 2대 동시 이동
 - [x] AGV별 독립적인 이동 경로 관리
 - [x] 노드 도착 기반 작업 이벤트 생성
-- [x] Red / Blue 상품 집기 및 적재 시뮬레이션
+- [x] 초기 Red / Blue 상품 집기 및 적재 시뮬레이션
+- [x] 우유·휴지·계란·주스 4종 상품 집기 및 적재
+- [x] 창고 맵 디자인 개선 및 충전 구역 구성
+- [x] D06 상품별 정렬 선반 4개 구성
+- [x] AGV 2대 역할 분담 시뮬레이션 (집기 8건, 적재 8건 로그 확인)
 - [x] 상품 유형별 선반 구분
 - [x] 선반 슬롯 점유 검사
 - [x] WebSocket 자동 재연결 및 타임아웃 감지
@@ -501,7 +521,7 @@ python test_ws_server_with_logs.py
 
 - [ ] Unreal에서 선반의 빈 슬롯 자동 선택
 - [ ] Unreal → 중앙 서버 적재 결과 회신
-- [ ] 중앙 서버의 선반 적재 상태 동기화
+- [ ] 중앙 서버의 선반 초기 재고 및 적재 상태 동기화
 - [ ] 작업 이벤트별 성공·실패 응답 및 확인 처리
 - [ ] 실제 Waveshare JETANK AGV 연동
 - [ ] MQTT 기반 AGV 상태 및 작업 결과 수신
@@ -519,4 +539,4 @@ python test_ws_server_with_logs.py
 
 본 프로젝트의 최종 목표는 실제 AGV의 이동 및 작업 정보를 중앙 서버에서 수집하고, Unreal Engine에서 창고 환경과 AGV의 상태 및 주행 위치별 위험도를 실시간으로 시각화하는 **AGV 디지털 트윈 시스템**을 구축하는 것입니다.
 
-현재는 Python 테스트 서버를 이용해 이동·집기·적재 시나리오, 위험도 지도 시각화 및 작업 로그 조회를 검증하고 있으며, 실제 AGV의 센서 및 위치 데이터와 작업 결과를 연동하는 시스템으로 확장할 계획입니다.
+현재는 Python 테스트 서버를 이용해 미정렬 공간 → 정렬 공간 → 최종 선반의 역할 분담 물류 시나리오, 위험도 지도 시각화 및 작업 로그 조회를 검증했으며, 실제 AGV의 센서 및 위치 데이터와 작업 결과를 연동하는 시스템으로 확장할 계획입니다.
