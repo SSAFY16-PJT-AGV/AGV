@@ -162,7 +162,7 @@ def _candidates(gray, p):
 
 
 def _read_bits(gray, quad, p, n=4):
-    """사각형을 펴서 (n+2)x(n+2) 칸을 읽는다. 흰색=1. 한 색뿐이면 (None, 0).
+    """사각형을 펴서 비트와 바깥 여백, 테두리 바로 옆 네 변의 흰색 비율을 읽는다.
 
     바깥 한 칸 폭(흰 여백 자리)도 같이 펴서, 그중 흰색으로 읽힌 비율을 같이 돌려준다. 진짜 마커는
     테두리 바깥에 흰 여백이 있어서 이 비율이 높고, 배경 무늬로 생긴 가짜 사각형은 낮다.
@@ -177,7 +177,7 @@ def _read_bits(gray, quad, p, n=4):
     big = cv2.warpPerspective(gray, M, (full, full), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     warped = big[cp:cp + size, cp:cp + size]
     if float(warped.std()) < p["min_otsu_std"]:
-        return None, 0.0
+        return None, 0.0, None
     thr, bw = cv2.threshold(warped, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
     m = int(round(cp * p["cell_margin"]))
     out = np.zeros((cells, cells), np.uint8)
@@ -192,7 +192,15 @@ def _read_bits(gray, quad, p, n=4):
     ring[:2, :] = ring[-2:, :] = False
     ring[:, :2] = ring[:, -2:] = False
     quiet = float((big[ring] > thr).mean())
-    return out, quiet
+    # 어두운 상자에 붙인 좁은 라벨은 바깥 띠가 검게 보인다. 꼭짓점과 경계를
+    # 제외하고 검은 테두리에서 0.1~0.3칸 떨어진 네 변을 따로 확인한다.
+    lo = max(0, cp - max(2, int(round(cp * 0.3))))
+    hi = max(lo + 1, cp - max(1, int(round(cp * 0.1))))
+    span = slice(cp + h, full - cp - h)
+    near = tuple(float((strip > thr).mean()) for strip in (
+        big[lo:hi, span], big[full-hi:full-lo, span],
+        big[span, lo:hi], big[span, full-hi:full-lo]))
+    return out, quiet, near
 
 
 def detect(img, dictionary=DICT, params=None):
@@ -204,14 +212,21 @@ def detect(img, dictionary=DICT, params=None):
     n = dictionary.n
     found = []
     for quad in _candidates(gray, p):
-        cells, quiet = _read_bits(gray, quad, p, n)
-        if cells is None or quiet < p["min_quiet_white"]:
+        cells, quiet, near = _read_bits(gray, quad, p, n)
+        # 테두리 안쪽의 작은 사각형은 멀리 흰 띠가 보여도 바로 옆은 검다.
+        if cells is None or max(near) < 0.25:
+            continue
+        # 좁은 흰 여백은 네 변이 모두 보이고 테두리와 비트가 온전할 때만 허용한다.
+        narrow = quiet < p["min_quiet_white"]
+        if narrow and (min(near) < 0.30 or sum(near) / 4 < max(0.75, p["min_quiet_white"])):
             continue
         border = np.concatenate([cells[0], cells[-1], cells[1:-1, 0], cells[1:-1, -1]])
-        if int(border.sum()) > p["max_border_err"]:
+        border_errors = int(border.sum())
+        if border_errors > p["max_border_err"] or (narrow and border_errors):
             continue
         mid, ham, k = dictionary.match(cells[1:-1, 1:-1])
-        if mid is None or ham > p["max_bit_err"]:
+        # 배경 무늬를 ID로 오인하지 않도록 깨진 테두리와 코드 오류를 동시에 보정하지 않는다.
+        if mid is None or ham > p["max_bit_err"] or (ham and (narrow or border_errors)):
             continue
         # 읽은 비트 = 정방향을 rot90(k)번(반시계) 돌린 모양 -> 정방향 왼쪽 위 꼭짓점은 지금 k번째 꼭짓점
         corners = np.roll(quad, k, axis=0)

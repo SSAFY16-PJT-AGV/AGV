@@ -47,6 +47,39 @@ def warped_case(rng, size=(640, 480)):
 
 
 class TestDetector(unittest.TestCase):
+    @staticmethod
+    def _narrow_label(cell, margin, damaged=None):
+        # Individually cut label on a black block. No field photos in fixtures.
+        bits = scene.marker_cells(30).copy()
+        if damaged is not None:
+            bits[damaged] ^= 1
+        square = np.kron(bits, np.ones((cell, cell), np.uint8)) * 190 + 20
+        sticker = np.pad(square, margin, mode="constant", constant_values=220)
+        return np.pad(sticker, 40, mode="constant", constant_values=18)
+
+    def test_narrow_white_margin_preserves_outer_marker_corners(self):
+        for cell, margin in ((15, 6), (10, 4), (8, 3), (5, 2)):
+            with self.subTest(cell=cell):
+                found = aruco.detect(self._narrow_label(cell, margin))
+                self.assertEqual([(m.id, m.hamming) for m in found], [(30, 0)])
+                self.assertAlmostEqual(found[0].side_px, cell * 6, delta=1.5)
+
+    def test_narrow_margin_cannot_also_correct_bits_or_missing_border(self):
+        for damaged in ((2, 1), (0, 3)):
+            for cell, margin in ((15, 6), (10, 4)):
+                with self.subTest(cell=cell, damaged=damaged):
+                    self.assertEqual(aruco.detect(self._narrow_label(cell, margin, damaged)), [])
+        self.assertEqual(aruco.detect(self._narrow_label(10, 0)), [])
+
+    def test_correct_one_bit_only_with_clean_border(self):
+        bits = scene.marker_cells(37).copy()
+        bits[2, 1] ^= 1
+        label = np.kron(bits, np.ones((10, 10), np.uint8)) * 190 + 20
+        image = np.pad(label, 40, mode="constant", constant_values=220)
+        self.assertEqual([(m.id, m.hamming) for m in aruco.detect(image)], [(37, 1)])
+        image[42:50, 60:70] = 210
+        self.assertEqual(aruco.detect(image), [])
+
     def test_random_warps(self):
         rng = np.random.RandomState(0)
         errs = []
