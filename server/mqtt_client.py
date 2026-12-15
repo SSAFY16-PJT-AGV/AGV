@@ -83,6 +83,11 @@ class MqttService:
 
     def __init__(self, host, port, client=None, *, clock=None, inbox=None):
         self.inbox = inbox
+        self._physical = {}
+        if inbox is not None:
+            from server.physical_evidence_observer import PhysicalObservation
+            from server.physical_task_inbox import ROBOTS
+            self._physical = {rid: PhysicalObservation() for rid in ROBOTS}
         self.host = host
         self.port = port
         self.client = client if client is not None else mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -140,6 +145,13 @@ class MqttService:
             return copy.deepcopy({'connected': self._connected, 'ready': self._ready,
                                   'robots': self._robots})
 
+    def physical_observations(self):
+        with self._lock:
+            now = self._clock()
+            return {'connected': self._connected, 'ready': self._ready,
+                    'enabled': bool(self._physical),
+                    'robots': {rid: stream.snapshot(now) for rid, stream in self._physical.items()}}
+
     def observation_diagnostics(self):
         """Return bounded receipt ages and drop counts, never message contents."""
         def receipt(meta, kind, now):
@@ -188,6 +200,8 @@ class MqttService:
             self._pending_mid = None
             self._risk.clear()
             self._risk_filters.clear()
+            for stream in self._physical.values():
+                stream.disconnect()
             for observation in self._robots.values():
                 observation['state_received_live'] = False
                 observation['connection_received_live'] = False
@@ -207,7 +221,8 @@ class MqttService:
                     topics.append(('agv/+/risk_sensor', 0))
                 if self.inbox is not None:
                     topics.extend((topic, 1) for topic in self.inbox.topics)
-                self._subscription_count = len(topics)
+                    topics.extend(('agv/' + rid + '/event', 1) for rid in self._physical)
+                self._subscription_qos = tuple(qos for _, qos in topics)
                 result, mid = client.subscribe(topics)
             except OSError:
                 self._mark_disconnected()
@@ -223,7 +238,9 @@ class MqttService:
             if not self._connected or mid != self._pending_mid:
                 return
             self._pending_mid = None
-            self._ready = len(reason_codes) == self._subscription_count and all(not code.is_failure for code in reason_codes)
+            self._ready = len(reason_codes) == len(self._subscription_qos) and all(
+                not code.is_failure and (not self._physical or getattr(code, 'value', None) == qos)
+                for code, qos in zip(reason_codes, self._subscription_qos))
             if not self._ready:
                 print('[MQTT] subscription rejected', flush=True)
 
@@ -245,6 +262,12 @@ class MqttService:
             self._diagnostic_drop('invalid_topic')
             return
         parts = message.topic.split('/')
+        if (len(parts) == 3 and parts[0] == 'agv' and parts[1] in self._physical
+                and parts[2] == 'event'):
+            with self._lock:
+                if self._connected and self._ready and not self._stopped:
+                    self._physical[parts[1]].observe_event(message, self._clock())
+            return
         if len(parts) != 3 or parts[0] != 'agv' or not parts[1] or parts[2] not in ('state', 'conn'):
             self._diagnostic_drop('invalid_topic')
             return
@@ -278,6 +301,18 @@ class MqttService:
                 return
             if self.inbox is not None and not message.retain:
                 self.inbox.observe_live(parts[1], parts[2], value)
+            stream = self._physical.get(parts[1])
+            if stream is not None:
+                if message.retain is not False or not self._ready:
+                    return
+                if parts[2] == 'state':
+                    if not stream.observe(value, self._clock()):
+                        self._diagnostic_drop('invalid_payload')
+                        return
+                else:
+                    stream.connection(value == 'online')
+                    if parts[1] in self._robots:
+                        self._robots[parts[1]]['state_received_live'] = False
             if parts[1] not in self._robots and len(self._robots) >= MAX_ROBOTS:
                 self._diagnostic_drop('robot_limit')
                 return

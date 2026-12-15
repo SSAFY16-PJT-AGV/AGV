@@ -3,6 +3,7 @@
 This never controls real hardware and verifies actual delivery, not PUBACK.
 The team MqttLink also runs with an inert fake controller in a separate test.
 """
+import json
 import os
 import queue
 import secrets
@@ -30,6 +31,48 @@ class IsolatedTlsReconcileAclTest(IsolatedTlsRobotAclTest):
     test_plaintext_mqtt_cannot_establish_a_session = None
     test_bad_password_anonymous_and_wrong_ca_are_rejected = None
     test_tls_rejects_certificate_for_another_hostname = None
+
+    def test_physical_observation_receives_only_the_correct_robot_over_tls(self):
+        """Local fixture only. Neither peer is connected to a controller."""
+        from server.mqtt_client import MqttService
+        from server.physical_task_inbox import MAP, PhysicalTaskInbox
+
+        receiver = MqttService('127.0.0.1', self.port, inbox=PhysicalTaskInbox(':memory:'))
+        self.addCleanup(receiver.stop)
+        configure_mqtt_client(receiver.client, 'observer', self.passwords['observer'], str(self.cert))
+        receiver.start()
+
+        def wait_for(check):
+            end = time.monotonic() + 6
+            while time.monotonic() < end:
+                snapshot = receiver.physical_observations()
+                if check(snapshot):
+                    return snapshot['robots']
+                time.sleep(.02)
+            self.fail('no matching observation on the isolated broker')
+
+        wait_for(lambda data: data['ready'])
+        robot, reason = self.connect('robot-1')
+        self.assertFalse(reason.is_failure)
+        report = dict(map_id=MAP, robot_session='fixture-1', order_id='test-1', seq=1)
+        state = json.dumps(dict(report, ts=10., status='WAITING', last_node='D01', released_until='D01'))
+        event = json.dumps(dict(report, type='rear_clear', stopped_at='D01', event_id='fixture-1-1',
+                                cleared_resources=[['node', 'N01']]))
+        self.publish(robot, 'agv/physical-2/state', state)
+        self.publish(robot, 'agv/physical-1/conn', 'online')
+        self.publish(robot, 'agv/physical-1/state', state)
+        for _ in range(2):
+            self.publish(robot, 'agv/physical-1/event', event)
+        rows = wait_for(lambda data: data['robots']['physical-1']['counts']['duplicate'] == 1)
+        self.assertIsNone(rows['physical-2']['received_at'])
+        self.assertTrue(rows['physical-1']['fresh'])
+        self.assertEqual(rows['physical-1']['event']['event_id'], 'fixture-1-1')
+        self.assertEqual(rows['physical-1']['counts']['accepted'], 1)
+        self.assertFalse(rows['physical-1']['dispatch_enabled'])
+        self.publish(robot, 'agv/physical-1/conn', 'offline')
+        rows = wait_for(lambda data: data['robots']['physical-1']['connection_report'] == 'offline')
+        self.assertFalse(rows['physical-1']['fresh'])
+        self.assertIsNone(rows['physical-1']['event'])
 
     def test_reconcile_topics_reject_cross_robot_reads_and_writes(self):
         monitor, reason = self.connect('observer')

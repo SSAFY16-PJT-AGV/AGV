@@ -109,6 +109,14 @@ app.include_router(sim_router)
 app.include_router(twin_router)
 
 
+@app.get("/robots/physical-observations")
+def physical_observations(request: Request):
+    """Receipt age and reported events only. Never a motion permission."""
+    require_local_observation_access(request)
+    return JSONResponse(content=request.app.state.mqtt_service.physical_observations(),
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.get("/robots/physical-recovery")
 def physical_recovery_observations(request: Request):
     """Read explicitly bound isolated claims without enabling physical motion."""

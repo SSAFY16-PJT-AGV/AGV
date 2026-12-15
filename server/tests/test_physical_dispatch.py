@@ -74,3 +74,11 @@ class DispatchTests(Base):
         again = PhysicalTaskStore(self.box)
         self.assertEqual('unknown', again.status('pick-1'))
         self.assertTrue(again.claims())
+        restarted = PhysicalDispatch(again, enabled=True, clock=lambda: 10)
+        for session in ('s1', 'new-session'):
+            lease = restarted.authorize('physical-1', session, 'next-request', authenticated=True,
+                                        executor_ready=True, measured_wait=True, occupied=True,
+                                        incoming='E_D07', received=10, map_id=MAP)
+            result = restarted.submit('physical-1', session, order(oid='next-pick'), lease)
+            self.assertEqual('blocked', result)
+        self.assertEqual(restarted.outbox, [])

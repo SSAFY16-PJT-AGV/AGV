@@ -55,8 +55,13 @@ class PhysicalTaskInbox:
         """Network observations may revoke a binding but can never establish it."""
         with self.lock:
             current = self.active.get(robot)
-            if current and ((kind == 'conn' and value == 'offline') or
-                            (kind == 'state' and value.get('robot_session') != current[0])):
+            if not current:
+                return
+            if kind == 'state':
+                reported = (value.get('robot_session'), value.get('order_id'))
+                if value.get('map_id') != MAP or reported != current:
+                    self.active.pop(robot, None)
+            elif kind == 'conn' and value == 'offline':
                 self.active.pop(robot, None)
 
     def ingest(self, topic, payload, *, retained, received_at):
