@@ -5,6 +5,9 @@
 실물 한 대의 MQTT 연결과 마지막 상태 수신을 확인하려면
 [실물 통신 관측 가이드](docs/physical_observations.md)를 참고한다.
 
+빌드 없이 Unreal Editor에서 V3 차량을 관제하려면
+[에디터 관측 스트림과 두 대 재생](docs/editor_stream.md)을 참고한다.
+
 FastAPI와 MQTT 기반 관제 서버의 초기 구현이다. MQTT 상태 수신과 별도로
 경로 계산, 구간 예약 자료구조, 기록·재생 구성요소를 단계적으로 개발한다.
 
