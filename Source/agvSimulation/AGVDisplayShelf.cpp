@@ -105,7 +105,7 @@ void AAGVDisplayShelf::BeginPlay()
             Slots[SlotIndex]->GetComponentLocation();
 
         const FRotator SpawnRotation =
-            GetActorRotation();
+            Slots[SlotIndex]->GetComponentRotation();
 
         FActorSpawnParameters SpawnParams;
         SpawnParams.SpawnCollisionHandlingOverride =
@@ -246,7 +246,7 @@ bool AAGVDisplayShelf::PlaceProductAtSlot(
 
     Product->SetActorLocationAndRotation(
         Slots[SlotIndex]->GetComponentLocation(),
-        GetActorRotation(),
+        Slots[SlotIndex]->GetComponentRotation(),
         false,
         nullptr,
         ETeleportType::TeleportPhysics
