@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -36,6 +37,62 @@ class FakeTTL(object):
 
     def infoSingleGet(self, sid):
         return self.raw[sid]
+
+
+class SlowTTL(FakeTTL):
+    """읽을 때마다 목표 쪽으로 step 원시 단위만 가는 서보. short면 목표보다 그만큼(원시) 덜 가서 선다(무게)."""
+
+    def __init__(self, step=15, short=0, **kw):
+        FakeTTL.__init__(self, **kw)
+        self.goal = dict(self.raw)
+        self.step, self.short = step, short
+
+    def servoAngleCtrl(self, sid, ang, direction, speed):
+        if sid not in self.stuck:
+            self.goal[sid] = 512 + int((850.0 / 180) * ang * direction)
+
+    def infoSingleGet(self, sid):
+        g = self.goal[sid]
+        if self.short and g != self.raw[sid]:
+            g -= self.short if g > self.raw[sid] else -self.short
+        d = g - self.raw[sid]
+        self.raw[sid] += max(-self.step, min(self.step, d))
+        return self.raw[sid]
+
+
+class TestWait(unittest.TestCase):
+    """move는 서보가 실제로 멈출 때까지 기다린다(고정 시간만 기다리고 읽으면 덜 간 각도를 읽음)."""
+
+    def tearDown(self):
+        A._backend = None
+
+    def test_waits_until_reached(self):
+        A._backend = SlowTTL(step=15)
+        got = A.move({"5": -25.0, "1": 10.0}, settle_s=0)
+        self.assertLess(abs(got["5"] - (-25.0)), 2.0)
+        self.assertLess(abs(got["1"] - 10.0), 2.0)
+        self.assertLess(abs(A.read_pose(("5",))["5"] - (-25.0)), 2.0)
+
+    def test_stops_short_under_load(self):
+        A._backend = SlowTTL(step=15, short=12)          # 목표보다 약 2.5도 덜 가서 섬
+        t0 = time.time()
+        got = A.move({"5": -25.0}, settle_s=0)
+        self.assertLess(time.time() - t0, 2.0)           # 8초 타임아웃까지 안 기다림
+        self.assertLess(abs(got["5"] - (-25.0)), 4.0)
+
+    def test_stuck_returns_quickly(self):
+        A._backend = SlowTTL(stuck=(2,))
+        t0 = time.time()
+        got = A.move({"2": 40.0}, settle_s=0)
+        self.assertLess(time.time() - t0, 2.0)
+        self.assertGreater(abs(got["2"] - 40.0), 5.0)
+
+    def test_gripper_not_waited(self):
+        fake = SlowTTL(step=1)
+        A._backend = fake
+        t0 = time.time()
+        self.assertEqual(A.move({"4": -90.0}, settle_s=0), {})
+        self.assertLess(time.time() - t0, 0.5)
 
 
 class TestArm(unittest.TestCase):

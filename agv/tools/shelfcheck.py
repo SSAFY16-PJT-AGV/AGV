@@ -178,7 +178,7 @@ def main(argv=None):
             if arm_mod is not None:
                 pose = dict(drive or {})
                 pose.update(ang)
-                arm_mod.move(pose, settle_s=1.5)
+                arm_mod.move(pose, settle_s=0.5, say=print)     # 서보가 멈출 때까지 기다린 뒤 0.5초
                 now = arm_mod.read_pose(("1", "5"))
                 if all(now.get(k) is not None for k in ("1", "5")):
                     ang = now                       # 실제 각도로 판정(서보가 덜 갔을 수 있음)
@@ -195,7 +195,7 @@ def main(argv=None):
     finally:
         cam.close()
         if arm_mod is not None and drive and not a.stay:
-            arm_mod.move(drive, settle_s=0.5)
+            arm_mod.move(drive, settle_s=0.2)
     with io.open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         f.write(json.dumps(report, ensure_ascii=False, indent=1) + u"\n")
     if len(tilts) > 1 and best is not None:

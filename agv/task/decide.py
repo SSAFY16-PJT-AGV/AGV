@@ -75,15 +75,18 @@ def combine_views(a, b):
     return ShelfView(a.shelf, True, slots, a.pose, None)
 
 
-def pan_toward(view, slots, s1_axis_x_mm, pan_range):
-    """보이지 않은 칸들(slots) 가운데를 보게 하는 1번 각도(도, 왼쪽 +). 못 정하면 None."""
+def pan_toward(view, slots, s1_axis_x_mm, pan_range, sign=-1.0, zero=0.0):
+    """보이지 않은 칸들(slots) 가운데를 보게 하는 1번 서보 각도(도). 못 정하면 None.
+
+    sign, zero: 1번 서보 각도 = zero + sign x 몸체 회전각(왼쪽 +). JETANK는 sign -1(perception.camera.s1_sign),
+    zero는 차체 정면을 향하는 서보 각도(perception.camera.s1_zero)."""
     pts = [view.slots[k].center_mm for k in slots if view.slots[k].center_mm is not None]
     if not view.seen or not pts:
         return None
     import math
     x = sum(p[0] for p in pts) / len(pts) - s1_axis_x_mm
     y = sum(p[1] for p in pts) / len(pts)
-    a = math.degrees(math.atan2(y, x))
+    a = zero + sign * math.degrees(math.atan2(y, x))
     return max(pan_range[0], min(pan_range[1], round(a, 1)))
 
 

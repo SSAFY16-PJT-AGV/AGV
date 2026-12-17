@@ -142,7 +142,7 @@ def make_motors(cfg):
 
 
 # ---------- 팔(카메라 자세) ----------
-def set_arm_pose(servo_angles, speed=150, settle_s=1.5):
+def set_arm_pose(servo_angles, speed=150, settle_s=0.3):
     """{"1": 0, "5": 25} 처럼 서보 번호별 각도. 자세 저장·확인까지 하려면 agv.arm을 쓴다."""
     from .arm import move
     move(servo_angles, speed=speed, settle_s=settle_s)
