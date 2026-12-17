@@ -349,6 +349,8 @@ def main(argv=None):
     ap.add_argument("--pan", type=float, default=None, help="1번(받침 좌우). 기본 observe_pose")
     ap.add_argument("--tilt-offset", type=float, default=None,
                     help="5번 영점 보정(도). 카메라가 명령보다 위를 보면 -. 기본 perception.json robot_geom.tilt_offset_deg")
+    ap.add_argument("--camera-x", type=float, default=None,
+                    help="1번 축에서 카메라 렌즈까지 앞쪽 거리(mm). 기본 perception.json robot_geom.camera_x_from_s1_mm")
     ap.add_argument("--camera-z", type=float, default=None,
                     help="카메라 렌즈 높이(mm, 관측 자세에서). 기본 perception.json robot_geom.camera_z_mm")
     ap.add_argument("--marker-mm", type=float, default=None, help="마커 한 변(검은 테두리 바깥) 실측값")
@@ -382,6 +384,8 @@ def main(argv=None):
         pcfg["markers"]["size_mm"] = a.marker_mm
     if a.tilt_offset is not None:
         pcfg["robot_geom"]["tilt_offset_deg"] = a.tilt_offset
+    if a.camera_x is not None:
+        pcfg["robot_geom"]["camera_x_from_s1_mm"] = a.camera_x
     if a.camera_z is not None:
         pcfg["robot_geom"]["camera_z_mm"] = a.camera_z
     layout = ShelfLayout(pcfg)

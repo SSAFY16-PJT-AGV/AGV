@@ -4,7 +4,7 @@
     "gripper_open_deg": 30.0,
     "tcp_offset_mm": [
       -10.0,
-      -30.0,
+      10.0,
       0.0
     ]
   },
