@@ -46,7 +46,7 @@ import numpy as np
 
 from ..explore import ROOT, add_config_args, settings_from_args
 from ..perception import aruco
-from ..perception.camera import camera_to_body
+from ..perception.camera import camera_to_body, s1_sign
 from ..perception.shelf import ShelfLayout, _pick_pose, camera_from_config, load_config
 from ..task.executor import scaled_camera
 
@@ -198,6 +198,7 @@ def arm_plan(target, yaw_deg, pcfg, tcp_dx=0.0, tcp_dz=0.0, tcp_dy=0.0):
     xr, yr = arm["grip_x_range_mm"], arm["grip_y_range_mm"]
     guard = float(arm.get("grip_y_camera_guard_mm", -50.0))
     pr = arm.get("pan_range_deg", [-80.0, 80.0])
+    servo1 = s1_sign(g) * pan                         # 1번 서보에 보낼 각도(JETANK는 + 가 오른쪽)
     problems = []
     if not (xr[0] <= X <= xr[1]):
         problems.append(u"앞뒤 X=%.0fmm가 팔 범위 %.0f~%.0f 밖(%s)" % (
@@ -206,8 +207,8 @@ def arm_plan(target, yaw_deg, pcfg, tcp_dx=0.0, tcp_dz=0.0, tcp_dy=0.0):
         problems.append(u"높이 Y=%.0fmm가 카메라 보호선 %.0f 아래(받침을 %.0fmm 이상 높임)" % (Y, guard, guard - Y))
     elif not (yr[0] <= Y <= yr[1]):
         problems.append(u"높이 Y=%.0fmm가 팔 범위 %.0f~%.0f 밖" % (Y, yr[0], yr[1]))
-    if not (pr[0] <= pan <= pr[1]):
-        problems.append(u"1번 %.0f도가 범위 밖" % pan)
+    if not (pr[0] <= servo1 <= pr[1]):
+        problems.append(u"1번 %.0f도가 범위 밖" % servo1)
     rel = None
     if yaw_deg is not None:
         rel = (yaw_deg - pan + 180.0) % 360.0 - 180.0
@@ -215,7 +216,7 @@ def arm_plan(target, yaw_deg, pcfg, tcp_dx=0.0, tcp_dz=0.0, tcp_dy=0.0):
             problems.append(u"물체가 팔 방향에서 %.0f도 돌아가 있음(손목이 없어 비스듬히 잡게 됨: 앞면을 로봇 쪽으로)" % rel)
     if ik(X, Y, arm["link_a_mm"], arm["link_b_mm"]) is None:
         problems.append(u"역기구학 해 없음")
-    return {"pan_deg": pan, "X_mm": X, "Y_mm": Y, "yaw_rel_deg": rel, "problems": problems}
+    return {"pan_deg": pan, "servo1_deg": servo1, "X_mm": X, "Y_mm": Y, "yaw_rel_deg": rel, "problems": problems}
 
 
 class Arm(object):
@@ -303,7 +304,9 @@ def say_box(s, plan, say=print):
         f[0], f[1], f[2]))
     say(u"    받침 윗면 높이(박스 바닥): %.0fmm,  방향 %+.1f도(±%.1f),  마커 기울기 %+.1f도,  마커 한 변 %.0fpx" % (
         s["bottom_z_mm"], s["yaw_deg"], s["yaw_std_deg"], s["tilt_deg"], s["side_px"]))
-    say(u"    팔: 1번 %+.1f도, 2번 축 기준 앞 %.0fmm, 높이 %+.0fmm" % (plan["pan_deg"], plan["X_mm"], plan["Y_mm"]))
+    say(u"    팔: 1번 %+.1f도(%s), 2번 축 기준 앞 %.0fmm, 높이 %+.0fmm" % (
+        plan["servo1_deg"], u"왼쪽으로" if plan["pan_deg"] > 0.5 else (u"오른쪽으로" if plan["pan_deg"] < -0.5 else u"정면"),
+        plan["X_mm"], plan["Y_mm"]))
     if plan["problems"]:
         for p in plan["problems"]:
             say(u"    [못 집음] " + p)
@@ -478,7 +481,7 @@ def main(argv=None):
                 print(u"  [주의] 위치가 3mm 넘게 흔들려요. 이 값으로 집으면 빗나갈 수 있어요.")
         else:
             print(u"  목표(직접 줌): 앞 %.0f, 왼쪽 %+.0f, 높이 %.0fmm -> 1번 %+.1f도, 앞 %.0f, 높이 %+.0f" % (
-                target[0], target[1], target[2], plan["pan_deg"], plan["X_mm"], plan["Y_mm"]))
+                target[0], target[1], target[2], plan["servo1_deg"], plan["X_mm"], plan["Y_mm"]))
         if a.cmd == "look":
             finished = True
             return 0
@@ -486,7 +489,7 @@ def main(argv=None):
             print(u"팔 범위 밖이라 집지 않아요.")
             return 1
 
-        X, Y, pan = plan["X_mm"], plan["Y_mm"], plan["pan_deg"]
+        X, Y, pan = plan["X_mm"], plan["Y_mm"], plan["servo1_deg"]     # pan: 1번 서보 각도
         A = a.approach
         xmin = pcfg["arm"]["grip_x_range_mm"][0]
         if X - A < xmin:

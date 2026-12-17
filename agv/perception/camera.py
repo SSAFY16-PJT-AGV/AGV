@@ -82,13 +82,21 @@ def rot_z(deg):
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], np.float64)
 
 
+def s1_sign(geom):
+    """1번 서보 각도 = s1_sign x 몸체 좌표 회전각(왼쪽 +). Waveshare JETANK는 1번 +가 오른쪽(시계)이라 -1.
+
+    (Waveshare colorTracking·JETANK_2_ctrl 예제의 ptRight가 +80, ptLeft가 -80. 실물에서도 왼쪽 물체를
+    향하라고 +를 보내면 오른쪽으로 돌았다.) 다르게 조립한 로봇이면 robot_geom.s1_servo_sign으로 바꾼다."""
+    return -1.0 if float((geom or {}).get("s1_servo_sign", -1.0)) < 0 else 1.0
+
+
 def camera_to_body(geom, servo_angles):
     """카메라 좌표 -> 몸체 좌표 변환 (R, t). X_body = R . X_cam + t.
 
     geom: perception.json의 robot_geom. servo_angles: {"1": pan, "5": tilt} (도).
-    5번 + 는 아래로 봄. 1번 + 는 왼쪽(반시계)으로 돎.
+    5번 + 는 아래로 봄. 1번 서보 각도는 s1_sign(geom)으로 몸체 회전각(왼쪽 +)으로 바꾼다(JETANK는 1번 + 가 오른쪽).
     """
-    pan = float(servo_angles.get("1", 0.0) or 0.0)
+    pan = s1_sign(geom) * float(servo_angles.get("1", 0.0) or 0.0)
     tilt = float(servo_angles.get("5", 0.0) or 0.0) + float(geom.get("tilt_offset_deg", 0.0))
     p = math.radians(tilt)
     f = np.array([math.cos(p), 0.0, -math.sin(p)])      # 카메라 z(앞)

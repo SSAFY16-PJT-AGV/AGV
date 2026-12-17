@@ -184,3 +184,20 @@ class TestShelf(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPanSign(unittest.TestCase):
+    """JETANK 1번 서보는 + 가 오른쪽(Waveshare 예제 ptRight = +80). 몸체 좌표는 왼쪽 +."""
+
+    def test_servo_plus_looks_right(self):
+        geom = load_config()["robot_geom"]
+        R, t = camera_to_body(geom, {"1": 20.0, "5": 0.0})
+        fwd = R[:, 2]                      # 카메라 앞 방향(몸체 좌표)
+        self.assertLess(fwd[1], -0.2)      # 오른쪽(-y)을 봄
+        self.assertLess(t[1], 0.0)         # 렌즈도 오른쪽으로 옮겨 감
+
+    def test_pan_toward_left_slot_is_negative_servo(self):
+        from agv.task.decide import pan_toward
+        from agv.task.model import ShelfView, SlotView
+        v = ShelfView("N01", True, {1: SlotView(1, "unknown", None, [180.0, 80.0, 150.0], None)}, None, None)
+        self.assertLess(pan_toward(v, [1], 30.0, (-80, 80)), 0)          # 왼쪽 칸 -> 1번 서보 -

@@ -59,6 +59,8 @@ class TaskExecutor(object):
         self._angles_now = dict(self.observe_angles)
         g = pcfg.get("robot_geom", {})
         self._s1_x = float(g.get("s1_axis_x_mm", 0.0))
+        from ..perception.camera import s1_sign
+        self._s1_sign = s1_sign(g)
         self._pan_range = (pcfg.get("arm") or {}).get("pan_range_deg", [-80.0, 80.0])
 
     @property
@@ -209,7 +211,7 @@ class TaskExecutor(object):
             self._after = v
         want = self._wanted(v)
         if want and v.seen and self._pans < self.max_pans:
-            pan = pan_toward(v, want, self._s1_x, self._pan_range)
+            pan = pan_toward(v, want, self._s1_x, self._pan_range, self._s1_sign)
             if pan is not None and abs(pan - float(self._angles_now.get("1", 0.0))) > 3.0:
                 self._pans += 1
                 self._angles_now = dict(self._angles_now, **{"1": pan})

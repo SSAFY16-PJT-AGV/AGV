@@ -95,7 +95,8 @@ class TestIK(unittest.TestCase):
         self.assertTrue(B.arm_plan([270, 0, 170], 0.0, cfg)["problems"])     # 너무 멂
         self.assertTrue(B.arm_plan([190, 0, 170], 30.0, cfg)["problems"])    # 비스듬함
         p = B.arm_plan([200, 30, 170], None, cfg)
-        self.assertGreater(p["pan_deg"], 0)                                   # 왼쪽(+y)이면 1번 +
+        self.assertGreater(p["pan_deg"], 0)                                   # 왼쪽(+y)이면 몸체 회전각 +
+        self.assertLess(p["servo1_deg"], 0)                                   # JETANK 1번 서보는 + 가 오른쪽
 
 
     def test_plan_side_offset(self):
@@ -105,7 +106,7 @@ class TestIK(unittest.TestCase):
         s1x = cfg["robot_geom"]["s1_axis_x_mm"]
         for dy in (-25.0, 25.0):
             p = B.arm_plan([195.0, 10.0, 170.0], None, cfg, tcp_dy=dy)
-            a = math.radians(p["pan_deg"])
+            a = math.radians(p["pan_deg"])                                     # 몸체 회전각
             gx = s1x + p["X_mm"] * math.cos(a) - dy * math.sin(a)
             gy = p["X_mm"] * math.sin(a) + dy * math.cos(a)
             self.assertLess(math.hypot(gx - 195.0, gy - 10.0), 0.5, dy)
