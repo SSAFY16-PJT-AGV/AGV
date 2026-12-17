@@ -1,0 +1,11 @@
+{
+  "_note": "로봇 physical-2에서 잰 값(2026-12-17, 처음엔 physical-1로 잼). agv/config/perception.json(공통)을 덮어쓴다. tcp_offset_mm은 [앞, 위, 왼쪽] mm(benchgrip reach로 맞춤).",
+  "arm": {
+    "gripper_open_deg": 30.0,
+    "tcp_offset_mm": [
+      -10.0,
+      -30.0,
+      0.0
+    ]
+  }
+}
