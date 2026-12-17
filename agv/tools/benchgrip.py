@@ -180,15 +180,20 @@ def ik(x, y, la=90.0, lb=160.0):
     return {"2": a + 90.0, "3": b}
 
 
-def arm_plan(target, yaw_deg, pcfg, tcp_dx=0.0, tcp_dz=0.0):
-    """몸체 좌표 집을 점 -> 1번 각도와 2번 축 기준 평면 (X, Y), 범위 점검."""
+def arm_plan(target, yaw_deg, pcfg, tcp_dx=0.0, tcp_dz=0.0, tcp_dy=0.0):
+    """몸체 좌표 집을 점 -> 1번 각도와 2번 축 기준 평면 (X, Y), 범위 점검.
+
+    tcp_dy: 그리퍼 두 손가락 사이 가운데가 팔 선(1번 각도 방향)에서 옆으로 벗어난 거리(왼쪽 +).
+    그만큼 1번을 반대로 더 돌려서 손가락 사이 가운데가 물체에 오게 한다."""
     g, arm = pcfg["robot_geom"], pcfg["arm"]
     s1x = float(g["s1_axis_x_mm"])
     s2dx = float(g.get("s2_axis_x_from_s1_mm", 0.0))
     s2z = float(g["s2_axis_z_mm"])
     dx, dy = target[0] - s1x, target[1]
-    pan = math.degrees(math.atan2(dy, dx))
-    X = math.hypot(dx, dy) - s2dx - tcp_dx
+    r = math.hypot(dx, dy)
+    side = max(-0.9, min(0.9, -tcp_dy / max(r, 1.0)))
+    pan = math.degrees(math.atan2(dy, dx) + math.asin(side))
+    X = math.sqrt(max(r * r - tcp_dy * tcp_dy, 1.0)) - s2dx - tcp_dx
     Y = target[2] - s2z - tcp_dz
     xr, yr = arm["grip_x_range_mm"], arm["grip_y_range_mm"]
     guard = float(arm.get("grip_y_camera_guard_mm", -50.0))
@@ -348,6 +353,8 @@ def main(argv=None):
     ap.add_argument("--dz", type=float, default=30.0, help="reach: 집을 점보다 이만큼 위로(기본 30mm)")
     ap.add_argument("--tcp-dx", type=float, default=None, help="그리퍼 보정: 실제 잡히는 점이 목표보다 앞이면 +")
     ap.add_argument("--tcp-dz", type=float, default=None, help="그리퍼 보정: 실제 잡히는 점이 목표보다 위면 +")
+    ap.add_argument("--tcp-dy", type=float, default=None,
+                    help="그리퍼 보정: 두 손가락 사이 가운데가 팔 선보다 로봇 왼쪽이면 +, 오른쪽이면 -(mm)")
     ap.add_argument("--approach", type=float, default=40.0, help="grip: 목표 이만큼 뒤에서 접근(mm)")
     ap.add_argument("--lift", type=float, default=40.0, help="grip: 집은 뒤 들어 올릴 높이(mm)")
     ap.add_argument("--hold-s", type=float, default=2.0, help="grip: 들고 버틸 시간(초)")
@@ -378,6 +385,7 @@ def main(argv=None):
     tcp = pcfg["arm"].get("tcp_offset_mm") or [0.0, 0.0]
     tcp_dx = a.tcp_dx if a.tcp_dx is not None else float(tcp[0])
     tcp_dz = a.tcp_dz if a.tcp_dz is not None else float(tcp[1])
+    tcp_dy = a.tcp_dy if a.tcp_dy is not None else float(tcp[2] if len(tcp) > 2 else 0.0)
     cmodel = camera_from_config(pcfg, rid)
 
     obs_pose = dict((str(k), float(v)) for k, v in pcfg["observe_pose"]["servo_angles"].items())
@@ -407,10 +415,10 @@ def main(argv=None):
                 return 2
             print(u"  1·5번만 관측 자세로 움직이고, 끝나도 되돌리지 않아요.")
 
-    report = {"robot": rid, "cmd": a.cmd, "marker_mm": layout.marker_size, "tcp_offset_mm": [tcp_dx, tcp_dz],
+    report = {"robot": rid, "cmd": a.cmd, "marker_mm": layout.marker_size, "tcp_offset_mm": [tcp_dx, tcp_dz, tcp_dy],
               "observe_pose": obs_pose}
-    print(u"로봇 %s, 명령 %s, 마커 한 변 %.1fmm, 그리퍼 보정 앞 %+.0f 위 %+.0fmm%s" % (
-        rid, a.cmd, layout.marker_size, tcp_dx, tcp_dz,
+    print(u"로봇 %s, 명령 %s, 마커 한 변 %.1fmm, 그리퍼 보정 앞 %+.0f 위 %+.0f 왼쪽 %+.0fmm%s" % (
+        rid, a.cmd, layout.marker_size, tcp_dx, tcp_dz, tcp_dy,
         u"" if (move_arm or a.cmd == "look") else u" (계산만: 팔을 움직이려면 --enable-arm)"))
 
     cam = None
@@ -456,7 +464,7 @@ def main(argv=None):
             if box["n"] < max(3, len(rows) // 2):
                 print(u"  [주의] %d장 중 %d장에서만 보였어요(조명·각도 확인)" % (len(rows), box["n"]))
 
-        plan = arm_plan(target, yaw, pcfg, tcp_dx, tcp_dz)
+        plan = arm_plan(target, yaw, pcfg, tcp_dx, tcp_dz, tcp_dy)
         report["box"], report["plan"] = box, plan
         if box:
             say_box(box, plan)
@@ -497,7 +505,8 @@ def main(argv=None):
             arm.xy(X, Yr, settle=1.5)
             print(u"\n지금 그리퍼 두 손가락 사이 가운데가 몸체 좌표 앞 %.0f, 왼쪽 %+.0f, 높이 %.0fmm(목표 %s)에 있어야 해요." % (
                 target[0], target[1], target[2] + a.dz, u"+%.0fmm 위" % a.dz if a.dz else u"그대로"))
-            print(u"자로 재서 실제 점이 목표보다 앞이면 그 차이를 --tcp-dx(+), 위면 --tcp-dz(+)에 더해 다시 하세요.")
+            print(u"자로 재서 실제 점이 목표보다 앞이면 그 차이를 --tcp-dx(+), 위면 --tcp-dz(+), 로봇 왼쪽이면 "
+                  u"--tcp-dy(+)에 더해 다시 하세요.")
             if not a.yes and not a.dry_run:
                 try:
                     input(u"다 쟀으면 엔터(주행 자세로 돌아감) ")

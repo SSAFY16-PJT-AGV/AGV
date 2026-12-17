@@ -98,6 +98,19 @@ class TestIK(unittest.TestCase):
         self.assertGreater(p["pan_deg"], 0)                                   # 왼쪽(+y)이면 1번 +
 
 
+    def test_plan_side_offset(self):
+        # 손가락 사이 가운데가 팔 선에서 옆으로 dy 벗어나 있어도, 1번을 더 돌려 그 가운데가 목표에 오게 한다
+        import math
+        cfg = load_config()
+        s1x = cfg["robot_geom"]["s1_axis_x_mm"]
+        for dy in (-25.0, 25.0):
+            p = B.arm_plan([195.0, 10.0, 170.0], None, cfg, tcp_dy=dy)
+            a = math.radians(p["pan_deg"])
+            gx = s1x + p["X_mm"] * math.cos(a) - dy * math.sin(a)
+            gy = p["X_mm"] * math.sin(a) + dy * math.cos(a)
+            self.assertLess(math.hypot(gx - 195.0, gy - 10.0), 0.5, dy)
+
+
 class TestBench(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
