@@ -25,6 +25,8 @@ X 앞, Y 위)이고, 각도는 agv.arm.move(1·2·3·4·5번, 방향 1)로 보�
 닫을 때는 Waveshare 게임패드 예제처럼 닫힘 쪽으로 보낸 뒤 멈춰 그 자리를 잡고(계속 밀면 서보가 뜨거워짐),
 멈춘 각도가 닫힘 끝에 가까우면 "헛잡음"으로 본다.
 
+카메라는 기본으로 캡처 해상도(1280x720)로 찍는다(마커 한 변 약 110px). --drive-res면 주행 해상도(320x240).
+
 결과 폴더(data/benchgrip/<시각>/): raw_*.png, debug_*.png, report.json.
 Python 3.6 호환.
 """
@@ -75,7 +77,7 @@ def open_cam(a, cfg):
         return ImageCamera(a.camera[len("image:"):])
     from ..hw import open_camera
     c = dict(cfg["camera"])
-    if a.full:
+    if not a.drive_res:
         c["width"], c["height"] = c.get("capture_width", 1280), c.get("capture_height", 720)
     return open_camera(a.camera, c)
 
@@ -307,7 +309,10 @@ def main(argv=None):
     add_config_args(ap)
     ap.add_argument("cmd", choices=["look", "reach", "grip"])
     ap.add_argument("--camera", default="gst", help="gst | jetbot | video:<경로> | image:<사진 경로 패턴>")
-    ap.add_argument("--full", action="store_true", help="캡처 해상도(1280x720)로(기본은 주행 프레임 크기)")
+    ap.add_argument("--drive-res", action="store_true",
+                    help="주행 프레임 크기(320x240)로. 기본은 캡처 해상도(1280x720): 마커가 작으면 꼭짓점 1px 오차로 "
+                         "기울기·높이가 크게 흔들려서 마커 인식은 원본 해상도로 한다(설계 문서 처리 파이프라인 2번)")
+    ap.add_argument("--full", action="store_true", help=argparse.SUPPRESS)   # 예전 옵션(이제 기본)
     ap.add_argument("--frames", type=int, default=10)
     ap.add_argument("--id", type=int, default=None, help="이 마커 ID만(기본: 가장 많이 보인 물체)")
     ap.add_argument("--tilt", type=float, default=None, help="5번(카메라 상하). 기본 perception.json observe_pose")
