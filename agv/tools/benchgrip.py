@@ -369,8 +369,12 @@ def main(argv=None):
         from .. import arm as arm_mod
         drive = arm_mod.saved_pose(cfg)
         if not drive:
-            print(u"[주의] 저장한 주행 자세(arm.servo_angles)가 없어요. camtool arm으로 먼저 저장하세요.")
-            return 2
+            print(u"[주의] 저장한 주행 자세(arm.servo_angles)를 못 읽었어요(로봇 %s, 설정 %s). "
+                  u"`python3 -m agv.tools.robotcfg show`로 어느 파일을 읽는지 확인하세요." % (rid, res.write_path))
+            if move_arm:
+                print(u"  팔을 뻗었다가 돌아올 자세가 없어서 reach·grip은 하지 않아요. camtool arm으로 저장하세요.")
+                return 2
+            print(u"  1·5번만 관측 자세로 움직이고, 끝나도 되돌리지 않아요.")
 
     report = {"robot": rid, "cmd": a.cmd, "marker_mm": layout.marker_size, "tcp_offset_mm": [tcp_dx, tcp_dz],
               "observe_pose": obs_pose}
