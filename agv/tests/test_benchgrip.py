@@ -99,6 +99,12 @@ class TestIK(unittest.TestCase):
         self.assertLess(p["servo1_deg"], 0)                                   # JETANK 1번 서보는 + 가 오른쪽
 
 
+    def test_plan_zero_offset(self):
+        cfg = load_config()
+        cfg["robot_geom"]["s1_zero_deg"] = -4.0
+        p = B.arm_plan([200.0, 0.0, 170.0], None, cfg)      # 정면 물체 -> 1번은 영점 각도로
+        self.assertAlmostEqual(p["servo1_deg"], -4.0, places=6)
+
     def test_plan_side_offset(self):
         # 손가락 사이 가운데가 팔 선에서 옆으로 dy 벗어나 있어도, 1번을 더 돌려 그 가운데가 목표에 오게 한다
         import math

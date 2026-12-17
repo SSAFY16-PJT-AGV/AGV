@@ -90,13 +90,20 @@ def s1_sign(geom):
     return -1.0 if float((geom or {}).get("s1_servo_sign", -1.0)) < 0 else 1.0
 
 
+def s1_zero(geom):
+    """차체 정면을 향하는 1번 서보 각도(도). 서보 혼을 조립하며 생긴 영점 어긋남(robot_geom.s1_zero_deg, 기본 0).
+
+    1번 서보 각도 = s1_zero + s1_sign x 몸체 회전각(왼쪽 +)."""
+    return float((geom or {}).get("s1_zero_deg", 0.0) or 0.0)
+
+
 def camera_to_body(geom, servo_angles):
     """카메라 좌표 -> 몸체 좌표 변환 (R, t). X_body = R . X_cam + t.
 
     geom: perception.json의 robot_geom. servo_angles: {"1": pan, "5": tilt} (도).
     5번 + 는 아래로 봄. 1번 서보 각도는 s1_sign(geom)으로 몸체 회전각(왼쪽 +)으로 바꾼다(JETANK는 1번 + 가 오른쪽).
     """
-    pan = s1_sign(geom) * float(servo_angles.get("1", 0.0) or 0.0)
+    pan = s1_sign(geom) * (float(servo_angles.get("1", 0.0) or 0.0) - s1_zero(geom))
     tilt = float(servo_angles.get("5", 0.0) or 0.0) + float(geom.get("tilt_offset_deg", 0.0))
     p = math.radians(tilt)
     f = np.array([math.cos(p), 0.0, -math.sin(p)])      # 카메라 z(앞)

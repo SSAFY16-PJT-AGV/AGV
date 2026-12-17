@@ -25,7 +25,9 @@
     "camera_x_from_s1_mm": 45.0,
     "camera_z_mm": 115.0,
     "_s1_note": "1번 서보 각도 = s1_servo_sign x 몸체 회전각(왼쪽 +). Waveshare 예제(ptRight = +80)와 실물 모두 1번 + 가 오른쪽이라 -1",
-    "s1_servo_sign": -1
+    "s1_servo_sign": -1,
+    "_s1_zero_note": "차체 정면을 향하는 1번 서보 각도(도). 조립하며 서보 혼이 조금 돌아가 있으면 로봇 파일에 넣는다. 1번 서보 각도 = s1_zero_deg + s1_servo_sign x 몸체 회전각",
+    "s1_zero_deg": 0.0
   },
   "arm": {
     "_src": "waveshare. servoInt.py(링크 길이), gamepadCtrl(그리퍼 작업 범위·카메라 보호선), colorTracking(1·5번 범위). 그리퍼 좌표는 2번 축 기준 평면(x 앞으로, y 위로)",

@@ -46,7 +46,7 @@ import numpy as np
 
 from ..explore import ROOT, add_config_args, settings_from_args
 from ..perception import aruco
-from ..perception.camera import camera_to_body, s1_sign
+from ..perception.camera import camera_to_body, s1_sign, s1_zero
 from ..perception.shelf import ShelfLayout, _pick_pose, camera_from_config, load_config
 from ..task.executor import scaled_camera
 
@@ -198,7 +198,7 @@ def arm_plan(target, yaw_deg, pcfg, tcp_dx=0.0, tcp_dz=0.0, tcp_dy=0.0):
     xr, yr = arm["grip_x_range_mm"], arm["grip_y_range_mm"]
     guard = float(arm.get("grip_y_camera_guard_mm", -50.0))
     pr = arm.get("pan_range_deg", [-80.0, 80.0])
-    servo1 = s1_sign(g) * pan                         # 1번 서보에 보낼 각도(JETANK는 + 가 오른쪽)
+    servo1 = s1_zero(g) + s1_sign(g) * pan            # 1번 서보에 보낼 각도(JETANK는 + 가 오른쪽, 영점 보정)
     problems = []
     if not (xr[0] <= X <= xr[1]):
         problems.append(u"앞뒤 X=%.0fmm가 팔 범위 %.0f~%.0f 밖(%s)" % (
