@@ -349,6 +349,8 @@ def main(argv=None):
     ap.add_argument("--pan", type=float, default=None, help="1번(받침 좌우). 기본 observe_pose")
     ap.add_argument("--tilt-offset", type=float, default=None,
                     help="5번 영점 보정(도). 카메라가 명령보다 위를 보면 -. 기본 perception.json robot_geom.tilt_offset_deg")
+    ap.add_argument("--camera-z", type=float, default=None,
+                    help="카메라 렌즈 높이(mm, 관측 자세에서). 기본 perception.json robot_geom.camera_z_mm")
     ap.add_argument("--marker-mm", type=float, default=None, help="마커 한 변(검은 테두리 바깥) 실측값")
     ap.add_argument("--box-mm", default=None, help="물체 크기 '깊이,너비,높이' 실측값(예: 40,40,40)")
     ap.add_argument("--grip-z", type=float, default=None, help="물체 바닥에서 잡을 높이 mm(기본 config grip_z_mm)")
@@ -380,6 +382,8 @@ def main(argv=None):
         pcfg["markers"]["size_mm"] = a.marker_mm
     if a.tilt_offset is not None:
         pcfg["robot_geom"]["tilt_offset_deg"] = a.tilt_offset
+    if a.camera_z is not None:
+        pcfg["robot_geom"]["camera_z_mm"] = a.camera_z
     layout = ShelfLayout(pcfg)
     size_override = [float(v) for v in a.box_mm.split(",")] if a.box_mm else None
     if a.grip_z is not None:
