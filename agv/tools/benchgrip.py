@@ -317,6 +317,8 @@ def main(argv=None):
     ap.add_argument("--id", type=int, default=None, help="이 마커 ID만(기본: 가장 많이 보인 물체)")
     ap.add_argument("--tilt", type=float, default=None, help="5번(카메라 상하). 기본 perception.json observe_pose")
     ap.add_argument("--pan", type=float, default=None, help="1번(받침 좌우). 기본 observe_pose")
+    ap.add_argument("--tilt-offset", type=float, default=None,
+                    help="5번 영점 보정(도). 카메라가 명령보다 위를 보면 -. 기본 perception.json robot_geom.tilt_offset_deg")
     ap.add_argument("--marker-mm", type=float, default=None, help="마커 한 변(검은 테두리 바깥) 실측값")
     ap.add_argument("--box-mm", default=None, help="물체 크기 '깊이,너비,높이' 실측값(예: 40,40,40)")
     ap.add_argument("--grip-z", type=float, default=None, help="물체 바닥에서 잡을 높이 mm(기본 config grip_z_mm)")
@@ -344,6 +346,8 @@ def main(argv=None):
     pcfg = load_config(robot=rid)
     if a.marker_mm:
         pcfg["markers"]["size_mm"] = a.marker_mm
+    if a.tilt_offset is not None:
+        pcfg["robot_geom"]["tilt_offset_deg"] = a.tilt_offset
     layout = ShelfLayout(pcfg)
     size_override = [float(v) for v in a.box_mm.split(",")] if a.box_mm else None
     if a.grip_z is not None:
@@ -425,6 +429,11 @@ def main(argv=None):
         report["box"], report["plan"] = box, plan
         if box:
             say_box(box, plan)
+            off = float(pcfg["robot_geom"].get("tilt_offset_deg", 0.0))
+            if abs(box["tilt_deg"]) > 5.0 and box["n"] >= 3:
+                print(u"  [주의] 마커가 %+.0f도 기울어 보여요. 박스 앞면이 세로면 카메라 5번 영점이 어긋난 거예요"
+                      u"(높이·앞뒤가 같이 틀림). --tilt-offset %+.0f로 다시 보고, 높이가 줄자와 맞으면 로봇 "
+                      u"perception.json의 robot_geom.tilt_offset_deg에 적으세요." % (box["tilt_deg"], off - box["tilt_deg"]))
             if max(box["std_mm"]) > 3.0:
                 print(u"  [주의] 위치가 3mm 넘게 흔들려요. 이 값으로 집으면 빗나갈 수 있어요.")
         else:
