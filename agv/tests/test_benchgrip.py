@@ -45,6 +45,23 @@ class FakeTTL(object):
         return self.raw[sid]
 
 
+class SlowTTL(object):
+    """읽을 때마다 목표 쪽으로 조금씩만 가는 서보(큰 각도는 여러 번 읽어야 닿음)."""
+
+    def __init__(self, start_deg, step_raw=20):
+        self.raw = dict((i, 512 + int(K * start_deg.get(str(i), 0.0))) for i in range(1, 6))
+        self.goal = dict(self.raw)
+        self.step = step_raw
+
+    def servoAngleCtrl(self, sid, ang, direction, speed):
+        self.goal[sid] = 512 + int(K * ang * direction)
+
+    def infoSingleGet(self, sid):
+        d = self.goal[sid] - self.raw[sid]
+        self.raw[sid] += max(-self.step, min(self.step, d))
+        return self.raw[sid]
+
+
 def render_box(out_dir, n=4, x=190.0, y=0.0, yaw=0.0, mid=30):
     """받침(높이 150mm, 앞 모서리에 물체) 위 40mm 박스. 앞면 가운데에 마커."""
     cfg = load_config()
@@ -116,6 +133,15 @@ class TestBench(unittest.TestCase):
         self.assertLess(abs(c[2] - 170.0), 4.0)              # 받침 150 + 잡을 높이 20
         self.assertLess(abs(rep["box"]["yaw_deg"] - 10.0), 3.0)
         self.assertEqual(rep["plan"]["problems"], [])
+
+    def test_look_waits_for_camera_pose(self):
+        # 주행 자세(5번 +20)에서 관측 자세(-25)까지 천천히 가는 서보: 다 간 뒤의 각도로 계산해야 한다
+        imgs = render_box(self.tmp)
+        rc, rep = self.run_tool(["look"], imgs, SlowTTL({"1": 0.0, "2": -40.0, "3": 30.0, "5": 20.0}))
+        self.assertEqual(rc, 0)
+        self.assertLess(abs(rep["before"]["angles"]["5"] - (-25.0)), 2.5)
+        self.assertLess(abs(rep["box"]["center_mm"][2] - 170.0), 6.0)
+        self.assertLess(abs(rep["box"]["tilt_deg"]), 5.0)
 
     def test_grip_without_enable_does_not_move_arm(self):
         imgs = render_box(self.tmp)
