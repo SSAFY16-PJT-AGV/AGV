@@ -109,16 +109,55 @@ def read_pose(ids=ARM_IDS):
     return out
 
 
-def move(pose, speed=150, settle_s=1.5):
-    """{"5": 25.0, ...}로 움직인다. None인 서보는 건너뜀."""
+def move(pose, speed=150, settle_s=0.3, wait=True, tol_deg=2.0, timeout_s=8.0, say=None):
+    """{"5": 25.0, ...}로 움직인다. None인 서보는 건너뜀.
+
+    wait면 서보가 실제로 멈출 때까지(wait_reached) 기다린 뒤 settle_s만큼 더 쉰다(흔들림이 가라앉게).
+    서보 속도는 원시 위치/초라서(150이면 약 32도/초) 큰 각도는 고정 시간 안에 다 못 간다. 예전처럼
+    고정 시간만 기다리고 각도를 읽으면 덜 간 각도로 카메라 -> 몸체 변환을 계산하게 된다(2026-12-17 실물:
+    주행 자세 5번 +38도 -> 관측 -25도에 2.5초, 1.5초 뒤 읽어서 받침 140mm가 44~65mm로 나옴).
+    반환: 기다렸으면 마지막으로 읽은 각도 {"1": 도, ...}, 아니면 None."""
     t = _ttl()
     for sid, ang in sorted(pose.items()):
         if ang is None:
             continue
         t.servoAngleCtrl(int(sid), float(ang), 1, int(speed))
         time.sleep(0.03)
+    got = wait_reached(pose, tol_deg=tol_deg, timeout_s=timeout_s, say=say) if wait else None
     if settle_s:
         time.sleep(settle_s)
+    return got
+
+
+def wait_reached(pose, tol_deg=2.0, timeout_s=8.0, say=None, poll_s=0.05, still_polls=4, min_s=0.3):
+    """보낸 각도에 닿거나 서보가 멈출 때까지 읽으며 기다린다. 4번(집게)은 물체에 막히므로 기다리지 않는다.
+
+    닿음: 모든 서보가 목표 tol_deg 안. 멈춤: min_s가 지난 뒤 읽은 원시 위치가 still_polls번 연속 그대로
+    (무게 때문에 목표보다 1~2도 덜 가서 서는 경우, 걸려서 못 가는 경우). timeout_s가 지나면 say로 알린다.
+    반환: 마지막으로 읽은 각도."""
+    ids = tuple(k for k, v in sorted(pose.items()) if v is not None and k != "4")
+    if not ids:
+        return {}
+    t0 = time.time()
+    last, still, now = None, 0, {}
+    while True:
+        now = read_pose(ids)
+        el = time.time() - t0
+        ok = all(now.get(k) is not None for k in ids)
+        if ok and all(abs(now[k] - float(pose[k])) <= tol_deg for k in ids):
+            return now
+        if ok and last is not None and all(abs(now[k] - last[k]) < 0.1 for k in ids):
+            still += 1
+        else:
+            still = 0
+        if still >= still_polls and el >= min_s:
+            return now
+        if el > timeout_s:
+            if say:
+                say(u"[주의] %.0f초 안에 팔이 멈추지 않았어요(%s)" % (timeout_s, fmt(now)))
+            return now
+        last = now if ok else None
+        time.sleep(poll_s)
 
 
 def torque(on, ids=ARM_IDS):
@@ -156,7 +195,7 @@ def fmt(pose):
     return u", ".join(u"%s번 %s" % (k, u"?" if pose[k] is None else u"%+.1f도" % pose[k]) for k in sorted(pose))
 
 
-def apply_saved(cfg, say=print, settle_s=1.5):
+def apply_saved(cfg, say=print, settle_s=0.3):
     """저장한 카메라 자세로 맞추고 다시 읽어 확인한다. 실패해도 예외를 내지 않는다.
     반환: {"saved", "pose"(읽은 값), "diff", "ok", "msg"}."""
     want = saved_pose(cfg)
@@ -166,7 +205,7 @@ def apply_saved(cfg, say=print, settle_s=1.5):
         say(u"[주의] " + res["msg"])
         return res
     try:
-        move(want, settle_s=settle_s)
+        move(want, settle_s=settle_s, say=say)
         got = read_pose(list(want.keys()))
     except RuntimeError as e:
         res["msg"] = u"카메라 자세를 못 맞췄어요: %s. 지금 팔 자세 그대로 써요" % e

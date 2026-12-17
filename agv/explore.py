@@ -227,7 +227,7 @@ def _make_tasks(a, cfg, rid, note):
         from .task.grip import grip as grip_fn       # 팔 담당: grip(cmd) -> (ok, reason). cmd는 arm_driver.py 설명
     except ImportError:
         grip_fn = None
-    arm = ThreadedArm(lambda ang: arm_mod.move(ang, settle_s=1.0), grip_fn=grip_fn,
+    arm = ThreadedArm(lambda ang: arm_mod.move(ang, settle_s=0.3), grip_fn=grip_fn,
                       read_fn=lambda: arm_mod.read_pose(("1", "5")), servo_angles=drive)
     print(u"선반 작업 켬: 관측 자세 %s, 주행 자세 %s, 집기·놓기 %s" % (
         arm_mod.fmt(observe), arm_mod.fmt(drive), u"agv/task/grip.py" if grip_fn else u"팔 동작 없음(보기만 됨)"))

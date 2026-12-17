@@ -235,32 +235,15 @@ class Arm(object):
         self.log = []
 
     def move(self, pose, settle=1.0, speed=None, tol=2.0, timeout=8.0):
-        """보내고, 그 각도에 실제로 닿을 때까지 기다린다(4번 그리퍼는 물체에 막히므로 기다리지 않음).
-
-        서보 속도는 원시 위치/초라서(120이면 약 25도/초) 큰 각도는 고정 시간 안에 다 못 간다.
-        예: 주행 자세 5번 +38도 -> 관측 -25도는 2.5초. 덜 간 채로 각도를 읽으면 카메라 -> 몸체 변환이
-        틀려 높이가 크게 틀리고 세로 마커가 기울어 보인다(실물에서 받침 140mm가 44~65mm, 기울기 +29도).
-        반환: 마지막으로 읽은 각도(dry면 None)."""
+        """보내고, 서보가 실제로 멈출 때까지 기다린다(agv.arm.move의 wait_reached. 4번 그리퍼는 물체에
+        막히므로 기다리지 않음). 반환: 마지막으로 읽은 각도(dry면 None)."""
         self.log.append(dict(pose))
         self.say(u"    서보 %s" % u", ".join(u"%s번 %+.1f" % (k, v) for k, v in sorted(pose.items())))
         if self.dry:
             return None
-        self.m.move(pose, speed=speed or self.speed, settle_s=0.0)
-        ids = tuple(k for k, v in sorted(pose.items()) if v is not None and k != GRIPPER)
-        now = {}
-        t_end = time.time() + timeout
-        while ids:
-            now = self.m.read_pose(ids)
-            if all(now.get(k) is not None and abs(now[k] - pose[k]) <= tol for k in ids):
-                break
-            if time.time() > t_end:
-                self.say(u"    [주의] %.0f초 안에 목표 각도에 못 갔어요: %s (서보가 걸렸거나 전원 약함)" % (
-                    timeout, u", ".join(u"%s번 %s" % (k, u"?" if now.get(k) is None else u"%+.1f" % now[k])
-                                        for k in ids)))
-                break
-            time.sleep(0.05)
-        time.sleep(max(settle, 0.3) if ids else settle)     # 멈춘 뒤 흔들림이 가라앉게
-        return now
+        only_grip = all(k == GRIPPER for k, v in pose.items() if v is not None)
+        return self.m.move(pose, speed=speed or self.speed, settle_s=settle if only_grip else max(settle, 0.3),
+                           tol_deg=tol, timeout_s=timeout, say=self.say)
 
     def xy(self, X, Y, settle=1.0, speed=None):
         ang = ik(X, Y, self.la, self.lb)
