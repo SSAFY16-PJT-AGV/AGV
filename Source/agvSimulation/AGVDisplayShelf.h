@@ -9,6 +9,14 @@
 class USceneComponent;
 class UStaticMeshComponent;
 
+UENUM(BlueprintType)
+enum class EShelfMode : uint8
+{
+    SingleType,
+    Mixed,
+    FixedSlots
+};
+
 UCLASS()
 class AGVSIMULATION_API AAGVDisplayShelf : public AActor
 {
@@ -16,6 +24,22 @@ class AGVSIMULATION_API AAGVDisplayShelf : public AActor
 
 public:
     AAGVDisplayShelf();
+
+    UFUNCTION(BlueprintCallable,
+        Category = "Shelf|Inventory")
+    bool SetSlotProduct(
+        int32 SlotIndex,
+        EProductType ProductType
+    );
+
+    UFUNCTION(BlueprintCallable,
+        Category = "Shelf|Inventory")
+    bool ClearSlotProduct(int32 SlotIndex);
+
+    UFUNCTION(BlueprintPure, Category = "Shelf|Inventory")
+    AAGVGrabbableObject* GetProductAtSlot(
+        int32 SlotIndex
+    ) const;
 
 protected:
     // 진열대 중심
@@ -43,6 +67,11 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Shelf|Initial")
     TSubclassOf<AAGVGrabbableObject> InitialProductClass;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite,
+        Category = "Shelf|Inventory")
+    TMap<EProductType, TSubclassOf<AAGVGrabbableObject>>
+        ProductClasses;
+
     // 슬롯별 현재 상품
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Shelf|Slots")
     TArray<TObjectPtr<AAGVGrabbableObject>> OccupiedSlots;
@@ -67,6 +96,14 @@ public:
     {
         return ShelfProductType;
     }
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite,
+        Category = "Shelf")
+    EShelfMode ShelfMode = EShelfMode::SingleType;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite,
+        Category = "Shelf")
+    TArray<EProductType> SlotProductTypes;
 
     UFUNCTION(BlueprintPure, Category = "Shelf")
     FVector GetSlotWorldLocation(int32 SlotIndex) const;
@@ -96,4 +133,10 @@ public:
     // 지정된 상품 종류에 맞는 첫 번째 빈 슬롯 검색
     UFUNCTION(BlueprintPure, Category = "Shelf|Slots")
     int32 FindFirstEmptySlot(EProductType ProductType) const;
+
+    UFUNCTION(BlueprintPure, Category = "Shelf")
+    bool CanAcceptProduct(
+        EProductType ProductType,
+        int32 SlotIndex
+    ) const;
 };

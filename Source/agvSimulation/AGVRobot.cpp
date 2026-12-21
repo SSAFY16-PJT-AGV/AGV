@@ -485,6 +485,89 @@ bool AAGVRobot::ApplyExternalGrabSuccess(EProductType ProductType)
     return true;
 }
 
+bool AAGVRobot::ApplyExternalGrabSuccessAtSlot(
+    AAGVDisplayShelf* SourceShelf,
+    int32 SlotIndex,
+    EProductType ProductType
+)
+{
+    if (MovementMode != EAGVMovementMode::External)
+    {
+        return false;
+    }
+
+    if (!GetWorld() ||
+        !IsValid(GrabPoint) ||
+        !IsValid(SourceShelf))
+    {
+        return false;
+    }
+
+    // Prevent duplicate grabbing
+    if (IsValid(HeldActor))
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[%s] Already holding a product"),
+            *GetAGVId());
+
+        return false;
+    }
+
+    AAGVGrabbableObject* Product =
+        SourceShelf->GetProductAtSlot(SlotIndex);
+
+    if (!IsValid(Product))
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[%s] GRAB FAILED: Empty slot"),
+            *GetAGVId());
+
+        return false;
+    }
+
+    if (Product->bIsGrabbed)
+    {
+        return false;
+    }
+
+    // Validate product type
+    if (Product->GetProductType() != ProductType)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[%s] GRAB FAILED: Product type mismatch"),
+            *GetAGVId());
+
+        return false;
+    }
+
+    // Attach product to AGV
+    Product->Grab(GrabPoint);
+
+    if (!Product->bIsGrabbed)
+    {
+        return false;
+    }
+
+    HeldActor = Product;
+
+    // Update shelf occupancy
+    if (!SourceShelf->RemoveProductFromSlot(Product))
+    {
+        UE_LOG(LogTemp, Error,
+            TEXT("[%s] Shelf occupancy update failed"),
+            *GetAGVId());
+    }
+
+    UE_LOG(LogTemp, Log,
+        TEXT("[%s] GRAB SUCCESS: Shelf=%s, Slot=%d, Type=%d"),
+        *GetAGVId(),
+        *SourceShelf->GetShelfId(),
+        SlotIndex,
+        static_cast<int32>(ProductType));
+
+    return true;
+}
+
 void AAGVRobot::ReleaseObject()
 {
     if (!IsValid(HeldActor))
@@ -618,8 +701,9 @@ bool AAGVRobot::ApplyExternalPlaceSuccess(
     }
 
     // 상품 종류 확인
-    if (HeldActor->GetProductType() !=
-        TargetShelf->GetShelfProductType())
+    if (!TargetShelf->CanAcceptProduct(
+        HeldActor->GetProductType(),
+        SlotIndex))
     {
         UE_LOG(LogTemp, Warning,
             TEXT("[%s] PLACE FAILED: Product Type Mismatch"),
@@ -768,7 +852,9 @@ void AAGVRobot::UpdatePlacementPreview()
 
     // 해당 슬롯에 진열 가능한지 검사
     const bool bCanPlace =
-        HeldActor->GetProductType() == Shelf->GetShelfProductType()
+        Shelf->CanAcceptProduct(
+            HeldActor->GetProductType(),
+            SlotIndex)
         && !Shelf->IsSlotOccupied(SlotIndex);
 
     // 슬롯 위치로 미리보기 이동

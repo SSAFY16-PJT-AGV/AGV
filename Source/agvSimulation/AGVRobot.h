@@ -86,6 +86,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "AGV|External")
     bool ApplyExternalGrabSuccess(EProductType ProductType);
 
+    bool ApplyExternalGrabSuccessAtSlot(
+        AAGVDisplayShelf* SourceShelf,
+        int32 SlotIndex,
+        EProductType ProductType
+    );
+
     UFUNCTION(BlueprintCallable, Category = "AGV|External")
     bool ApplyExternalReleaseSuccess();
 

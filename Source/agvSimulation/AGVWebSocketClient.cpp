@@ -242,6 +242,27 @@ void AAGVWebSocketClient::HandleMessage(
         return;
     }
 
+    if (MessageType == TEXT("shelf.inventory"))
+    {
+        const TSharedPtr<FJsonObject>* DataObject =
+            nullptr;
+
+        if (!RootObject->TryGetObjectField(
+            TEXT("data"), DataObject) ||
+            !DataObject ||
+            !DataObject->IsValid())
+        {
+            UE_LOG(LogTemp, Warning,
+                TEXT("[Inventory] Invalid data"));
+
+            return;
+        }
+
+        HandleShelfInventory(*DataObject);
+
+        return;
+    }
+
     // 위험도 지도 데이터 처리
     if (MessageType == TEXT("robot.risk"))
     {
@@ -517,54 +538,66 @@ void AAGVWebSocketClient::HandleMessage(
         if (Action == TEXT("grab"))
         {
             FString ProductTypeString;
+            FString ShelfId;
+            double SlotIndexNumber = -1.0;
 
             if (!(*DataObject)->TryGetStringField(
-                TEXT("product_type"), ProductTypeString))
+                TEXT("product_type"), ProductTypeString) ||
+                !(*DataObject)->TryGetStringField(
+                    TEXT("shelf_id"), ShelfId) ||
+                !(*DataObject)->TryGetNumberField(
+                    TEXT("slot_index"), SlotIndexNumber))
             {
                 UE_LOG(LogTemp, Warning,
-                    TEXT("[WebSocket] Missing product_type"));
+                    TEXT("[WebSocket] Missing grab fields"));
+
                 return;
             }
+
+            if (!FMath::IsFinite(SlotIndexNumber) ||
+                SlotIndexNumber < 0.0 ||
+                SlotIndexNumber >= 4.0 ||
+                FMath::FloorToDouble(SlotIndexNumber)
+                != SlotIndexNumber)
+            {
+                UE_LOG(LogTemp, Warning,
+                    TEXT("[WebSocket] Invalid grab slot"));
+
+                return;
+            }
+
+            const int32 SlotIndex =
+                static_cast<int32>(SlotIndexNumber);
 
             EProductType ProductType;
 
-            if (ProductTypeString == TEXT("Milk"))
-            {
-                ProductType = EProductType::Milk;
-            }
-            else if (ProductTypeString == TEXT("Tissue"))
-            {
-                ProductType = EProductType::Tissue;
-            }
-            else if (ProductTypeString == TEXT("Egg"))
-            {
-                ProductType = EProductType::Egg;
-            }
-            else if (ProductTypeString == TEXT("Juice"))
-            {
-                ProductType = EProductType::Juice;
-            }
-            else if (ProductTypeString == TEXT("Red"))
-            {
-                ProductType = EProductType::Red;
-            }
-            else if (ProductTypeString == TEXT("Green"))
-            {
-                ProductType = EProductType::Green;
-            }
-            else if (ProductTypeString == TEXT("Blue"))
-            {
-                ProductType = EProductType::Blue;
-            }
-            else
+            if (!TryParseProductType(
+                ProductTypeString,
+                ProductType))
             {
                 UE_LOG(LogTemp, Warning,
-                    TEXT("[WebSocket] Unknown product type: %s"),
-                    *ProductTypeString);
+                    TEXT("[WebSocket] Unknown product type"));
+
                 return;
             }
 
-            bApplied = Robot->ApplyExternalGrabSuccess(ProductType);
+            AAGVDisplayShelf* SourceShelf =
+                FindShelfById(ShelfId);
+
+            if (!IsValid(SourceShelf))
+            {
+                UE_LOG(LogTemp, Warning,
+                    TEXT("[WebSocket] Shelf not found: %s"),
+                    *ShelfId);
+
+                return;
+            }
+
+            bApplied = Robot->ApplyExternalGrabSuccessAtSlot(
+                SourceShelf,
+                SlotIndex,
+                ProductType
+            );
         }
         else if (Action == TEXT("release"))
         {
@@ -755,4 +788,167 @@ AAGVRobot* AAGVWebSocketClient::FindRobotById(
     }
 
     return FoundRobot;
+}
+
+AAGVDisplayShelf* AAGVWebSocketClient::FindShelfById(
+    const FString& InShelfId
+) const
+{
+    if (!GetWorld() || InShelfId.IsEmpty())
+    {
+        return nullptr;
+    }
+
+    AAGVDisplayShelf* TargetShelf = nullptr;
+
+    for (TActorIterator<AAGVDisplayShelf>
+        It(GetWorld()); It; ++It)
+    {
+        AAGVDisplayShelf* Shelf = *It;
+
+        if (!IsValid(Shelf) ||
+            Shelf->GetShelfId() != InShelfId)
+        {
+            continue;
+        }
+
+        if (TargetShelf)
+        {
+            UE_LOG(LogTemp, Error,
+                TEXT("[WebSocket] Duplicate ShelfId: %s"),
+                *InShelfId);
+
+            return nullptr;
+        }
+
+        TargetShelf = Shelf;
+    }
+
+    return TargetShelf;
+}
+
+bool AAGVWebSocketClient::TryParseProductType(
+    const FString& ProductTypeString,
+    EProductType& OutProductType
+) const
+{
+    if (ProductTypeString == TEXT("Milk"))
+    {
+        OutProductType = EProductType::Milk;
+    }
+    else if (ProductTypeString == TEXT("Tissue"))
+    {
+        OutProductType = EProductType::Tissue;
+    }
+    else if (ProductTypeString == TEXT("Egg"))
+    {
+        OutProductType = EProductType::Egg;
+    }
+    else if (ProductTypeString == TEXT("Juice"))
+    {
+        OutProductType = EProductType::Juice;
+    }
+    else
+    {
+        return false;
+    }
+
+    return true;
+}
+
+void AAGVWebSocketClient::HandleShelfInventory(
+    const TSharedPtr<FJsonObject>& DataObject
+)
+{
+    if (!DataObject.IsValid())
+    {
+        return;
+    }
+
+    FString ShelfId;
+    double SlotIndexNumber = -1.0;
+    bool bOccupied = false;
+
+    if (!DataObject->TryGetStringField(
+        TEXT("shelf_id"), ShelfId) ||
+        !DataObject->TryGetNumberField(
+            TEXT("slot_index"), SlotIndexNumber) ||
+        !DataObject->TryGetBoolField(
+            TEXT("occupied"), bOccupied))
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[Inventory] Missing fields"));
+
+        return;
+    }
+
+    // Validate slot index
+    if (!FMath::IsFinite(SlotIndexNumber) ||
+        SlotIndexNumber < 0.0 ||
+        SlotIndexNumber >= 4.0 ||
+        FMath::FloorToDouble(SlotIndexNumber)
+        != SlotIndexNumber)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[Inventory] Invalid slot index"));
+
+        return;
+    }
+
+    const int32 SlotIndex =
+        static_cast<int32>(SlotIndexNumber);
+
+    AAGVDisplayShelf* Shelf =
+        FindShelfById(ShelfId);
+
+    if (!IsValid(Shelf))
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[Inventory] Shelf not found: %s"),
+            *ShelfId);
+
+        return;
+    }
+
+    bool bApplied = false;
+
+    if (bOccupied)
+    {
+        FString ProductTypeString;
+
+        if (!DataObject->TryGetStringField(
+            TEXT("product_type"), ProductTypeString))
+        {
+            return;
+        }
+
+        EProductType ProductType;
+
+        if (!TryParseProductType(
+            ProductTypeString, ProductType))
+        {
+            UE_LOG(LogTemp, Warning,
+                TEXT("[Inventory] Unknown product: %s"),
+                *ProductTypeString);
+
+            return;
+        }
+
+        bApplied = Shelf->SetSlotProduct(
+            SlotIndex,
+            ProductType
+        );
+    }
+    else
+    {
+        bApplied = Shelf->ClearSlotProduct(
+            SlotIndex
+        );
+    }
+
+    UE_LOG(LogTemp, Log,
+        TEXT("[Inventory] %s: Shelf=%s, Slot=%d"),
+        bApplied ? TEXT("Applied") : TEXT("Failed"),
+        *ShelfId,
+        SlotIndex);
 }

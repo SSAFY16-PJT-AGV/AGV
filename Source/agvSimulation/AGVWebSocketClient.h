@@ -5,6 +5,10 @@
 #include "AGVWebSocketClient.generated.h"
 
 class AAGVRobot;
+class AAGVDisplayShelf;
+class FJsonObject;
+
+enum class EProductType : uint8;
 
 UCLASS()
 class AGVSIMULATION_API AAGVWebSocketClient : public AActor
@@ -68,4 +72,17 @@ private:
 
     // AGV ID로 해당 로봇 액터 검색
     AAGVRobot* FindRobotById(const FString& InAGVId) const;
+
+    AAGVDisplayShelf* FindShelfById(
+        const FString& InShelfId
+    ) const;
+
+    bool TryParseProductType(
+        const FString& ProductTypeString,
+        EProductType& OutProductType
+    ) const;
+
+    void HandleShelfInventory(
+        const TSharedPtr<FJsonObject>& DataObject
+    );
 };

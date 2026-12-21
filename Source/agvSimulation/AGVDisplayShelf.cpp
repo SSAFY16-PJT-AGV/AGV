@@ -77,6 +77,11 @@ void AAGVDisplayShelf::BeginPlay()
     // 슬롯 수만큼 초기화
     OccupiedSlots.Init(nullptr, Slots.Num());
 
+    if (InitialOccupiedSlots.IsEmpty())
+    {
+        return;
+    }
+
     if (!InitialProductClass)
     {
         UE_LOG(LogTemp, Warning,
@@ -222,7 +227,9 @@ bool AAGVDisplayShelf::PlaceProductAtSlot(
     }
 
     // 상품 종류가 다르면 거부
-    if (Product->GetProductType() != ShelfProductType)
+    if (!CanAcceptProduct(
+        Product->GetProductType(),
+        SlotIndex))
     {
         return false;
     }
@@ -265,26 +272,204 @@ int32 AAGVDisplayShelf::FindFirstEmptySlot(
     EProductType ProductType
 ) const
 {
-    // 선반이 취급하는 상품 종류 확인
-    if (ShelfProductType != ProductType)
-    {
-        return INDEX_NONE;
-    }
-
     for (int32 i = 0; i < Slots.Num(); i++)
     {
-        if (!IsValid(Slots[i]))
+        if (!CanAcceptProduct(ProductType, i))
         {
             continue;
         }
 
-        // 비어 있는 슬롯 반환
         if (!IsSlotOccupied(i))
         {
             return i;
         }
     }
 
-    // 빈 슬롯이 없는 경우
     return INDEX_NONE;
+}
+
+bool AAGVDisplayShelf::CanAcceptProduct(
+    EProductType ProductType,
+    int32 SlotIndex
+) const
+{
+    if (!Slots.IsValidIndex(SlotIndex) ||
+        !IsValid(Slots[SlotIndex]))
+    {
+        return false;
+    }
+
+    switch (ShelfMode)
+    {
+    case EShelfMode::SingleType:
+        return ProductType == ShelfProductType;
+
+    case EShelfMode::Mixed:
+        return true;
+
+    case EShelfMode::FixedSlots:
+        return SlotProductTypes.IsValidIndex(SlotIndex)
+            && SlotProductTypes[SlotIndex] == ProductType;
+
+    default:
+        return false;
+    }
+}
+
+bool AAGVDisplayShelf::SetSlotProduct(
+    int32 SlotIndex,
+    EProductType ProductType
+)
+{
+    if (!GetWorld() ||
+        !Slots.IsValidIndex(SlotIndex) ||
+        !OccupiedSlots.IsValidIndex(SlotIndex))
+    {
+        return false;
+    }
+
+    if (!CanAcceptProduct(ProductType, SlotIndex))
+    {
+        return false;
+    }
+
+    AAGVGrabbableObject* ExistingProduct =
+        OccupiedSlots[SlotIndex];
+
+    // Already synchronized
+    if (IsValid(ExistingProduct))
+    {
+        if (ExistingProduct->bIsGrabbed)
+        {
+            return false;
+        }
+
+        if (ExistingProduct->GetProductType() ==
+            ProductType)
+        {
+            return true;
+        }
+    }
+
+    // Find product blueprint
+    const TSubclassOf<AAGVGrabbableObject>* ProductClass =
+        ProductClasses.Find(ProductType);
+
+    if (!ProductClass || !(*ProductClass))
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[%s] Product class not found: %d"),
+            *ShelfId,
+            static_cast<int32>(ProductType));
+
+        return false;
+    }
+
+    const AAGVGrabbableObject* DefaultProduct =
+        (*ProductClass)->GetDefaultObject<
+        AAGVGrabbableObject>();
+
+    if (!IsValid(DefaultProduct) ||
+        DefaultProduct->GetProductType() != ProductType)
+    {
+        return false;
+    }
+
+    FActorSpawnParameters SpawnParams;
+
+    SpawnParams.SpawnCollisionHandlingOverride =
+        ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+    AAGVGrabbableObject* Product =
+        GetWorld()->SpawnActor<AAGVGrabbableObject>(
+            *ProductClass,
+            Slots[SlotIndex]->GetComponentLocation(),
+            Slots[SlotIndex]->GetComponentRotation(),
+            SpawnParams
+        );
+
+    if (!IsValid(Product))
+    {
+        return false;
+    }
+
+    UStaticMeshComponent* Mesh =
+        Product->FindComponentByClass<
+        UStaticMeshComponent>();
+
+    if (Mesh)
+    {
+        Mesh->SetSimulatePhysics(false);
+        Mesh->SetEnableGravity(false);
+    }
+
+    // Remove previous product after successful spawn
+    if (IsValid(ExistingProduct))
+    {
+        ExistingProduct->Destroy();
+    }
+
+    OccupiedSlots[SlotIndex] = Product;
+
+    UE_LOG(LogTemp, Log,
+        TEXT("[%s] Inventory updated: Slot=%d, Type=%d"),
+        *ShelfId,
+        SlotIndex,
+        static_cast<int32>(ProductType));
+
+    return true;
+}
+
+bool AAGVDisplayShelf::ClearSlotProduct(
+    int32 SlotIndex
+)
+{
+    if (!Slots.IsValidIndex(SlotIndex) ||
+        !OccupiedSlots.IsValidIndex(SlotIndex))
+    {
+        return false;
+    }
+
+    AAGVGrabbableObject* Product =
+        OccupiedSlots[SlotIndex];
+
+    if (IsValid(Product))
+    {
+        if (Product->bIsGrabbed)
+        {
+            return false;
+        }
+
+        Product->Destroy();
+    }
+
+    OccupiedSlots[SlotIndex] = nullptr;
+
+    UE_LOG(LogTemp, Log,
+        TEXT("[%s] Inventory cleared: Slot=%d"),
+        *ShelfId,
+        SlotIndex);
+
+    return true;
+}
+
+AAGVGrabbableObject* AAGVDisplayShelf::GetProductAtSlot(
+    int32 SlotIndex
+) const
+{
+    if (!Slots.IsValidIndex(SlotIndex) ||
+        !OccupiedSlots.IsValidIndex(SlotIndex))
+    {
+        return nullptr;
+    }
+
+    AAGVGrabbableObject* Product =
+        OccupiedSlots[SlotIndex].Get();
+
+    if (!IsValid(Product))
+    {
+        return nullptr;
+    }
+
+    return Product;
 }
