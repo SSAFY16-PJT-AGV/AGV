@@ -29,6 +29,7 @@ class AGVSIMULATION_API AWarehouseMapLoader : public AActor
     GENERATED_BODY()
 public:
     AWarehouseMapLoader();
+    bool bLoadedWarehouse01Meters = false;
     UFUNCTION(BlueprintCallable, Category = "Warehouse") bool LoadMap();
     UPROPERTY(BlueprintReadOnly, Category = "Warehouse") TArray<FWarehouseNode> Nodes;
     UPROPERTY(BlueprintReadOnly, Category = "Warehouse") TArray<FWarehouseEdge> Edges;

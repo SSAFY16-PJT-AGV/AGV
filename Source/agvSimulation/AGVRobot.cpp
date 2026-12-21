@@ -1,4 +1,5 @@
 #include "AGVRobot.h"
+#include "Private/N02MapTracking.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/InputComponent.h"
@@ -102,6 +103,17 @@ void AAGVRobot::BeginPlay()
 {
     Super::BeginPlay();
 
+    if (N02Tracking::Enabled())
+    {
+        // Display-only mirror of the Jetson reports. No manual yaw, collisions,
+        // shelf interactions or simulated routes while waiting for a fix.
+        MovementMode = EAGVMovementMode::External;
+        bUseControllerRotationYaw = false;
+        SetActorEnableCollision(false);
+        SetActorHiddenInGame(true);
+        return;
+    }
+
     // 시작 시 AGV 뒤쪽 위에서 바라보는 카메라
     if (APlayerController* PC =
         Cast<APlayerController>(GetController()))
@@ -181,9 +193,11 @@ void AAGVRobot::Tick(float DeltaTime)
         break;
     }
 
-    UpdatePlacementPreview();
-
-    UpdateGrabTarget();
+    if (!N02Tracking::Enabled())
+    {
+        UpdatePlacementPreview();
+        UpdateGrabTarget();
+    }
 }
 
 void AAGVRobot::UpdateManualMovement(float DeltaTime)
@@ -228,6 +242,7 @@ void AAGVRobot::SetupPlayerInputComponent(
     UInputComponent* PlayerInputComponent)
 {
     Super::SetupPlayerInputComponent(PlayerInputComponent);
+    if (N02Tracking::Enabled()) return;
 
     // 이동
     PlayerInputComponent->BindAxis(
@@ -385,6 +400,64 @@ void AAGVRobot::GrabObject()
     }
 }
 
+// Both the snapshot and the grab use these exact demo source rules.
+// Items and node positions belong to this UWorld; never infer stock in another world.
+static bool CollectPickupObjects(UWorld* World, EProductType ProductType,
+    FVector& OutCenter, TArray<AAGVGrabbableObject*>& OutCandidates)
+{
+    if (!IsValid(World) || !IsInGameThread()) return false;
+    FString NodeId;
+    if (ProductType == EProductType::Red) NodeId = TEXT("D01");
+    else if (ProductType == EProductType::Blue) NodeId = TEXT("D06");
+    else return false;
+
+    int32 LoaderCount = 0;
+    int32 NodeCount = 0;
+    for (TActorIterator<AWarehouseMapLoader> It(World); It; ++It)
+    {
+        if (!IsValid(*It)) return false;
+        ++LoaderCount;
+        for (const FWarehouseNode& Node : It->Nodes)
+        {
+            if (Node.Id == NodeId) { OutCenter = Node.Position; ++NodeCount; }
+        }
+    }
+    if (LoaderCount != 1 || NodeCount != 1 || OutCenter.ContainsNaN()) return false;
+    TArray<AAGVDisplayShelf*> Shelves;
+    for (TActorIterator<AAGVDisplayShelf> It(World); It; ++It)
+    {
+        if (!IsValid(*It) || !It->IsSlotSnapshotValid()) return false;
+        Shelves.Add(*It);
+    }
+    if (Shelves.Num() != 2) return false;
+    for (TActorIterator<AAGVGrabbableObject> It(World); It; ++It)
+    {
+        AAGVGrabbableObject* Candidate = *It;
+        if (!IsValid(Candidate)) return false;
+        if (Candidate->bIsGrabbed || Candidate->GetProductType() != ProductType) continue;
+        bool bOnShelf = false;
+        for (AAGVDisplayShelf* Shelf : Shelves)
+        {
+            if (Shelf->FindProductSlot(Candidate) != INDEX_NONE) { bOnShelf = true; break; }
+        }
+        if (bOnShelf) continue;
+        const FVector Position = Candidate->GetActorLocation();
+        if (Position.ContainsNaN()) return false;
+        if (FVector::Dist2D(Position, OutCenter) <= 200.0)
+            OutCandidates.Add(Candidate);
+    }
+    return true;
+}
+
+bool AAGVRobot::GetPickupAvailability(UWorld* World, EProductType ProductType,
+    int32& OutCount, FVector& OutCenter)
+{
+    TArray<AAGVGrabbableObject*> Candidates;
+    if (!CollectPickupObjects(World, ProductType, OutCenter, Candidates)) return false;
+    OutCount = Candidates.Num();
+    return true;
+}
+
 bool AAGVRobot::ApplyExternalGrabSuccess(EProductType ProductType)
 {
     if (MovementMode != EAGVMovementMode::External)
@@ -403,6 +476,10 @@ bool AAGVRobot::ApplyExternalGrabSuccess(EProductType ProductType)
         return false;
     }
 
+    FVector PickupCenter;
+    TArray<AAGVGrabbableObject*> EligibleCandidates;
+    if (!CollectPickupObjects(GetWorld(), ProductType, PickupCenter, EligibleCandidates) ||
+        FVector::Dist2D(GetActorLocation(), PickupCenter) > 25.0) return false;
     AAGVGrabbableObject* NearestObject = nullptr;
     float NearestDistance = TNumericLimits<float>::Max();
 
@@ -417,7 +494,7 @@ bool AAGVRobot::ApplyExternalGrabSuccess(EProductType ProductType)
         }
 
         // 이미 집힌 물체 제외
-        if (Candidate->bIsGrabbed)
+        if (Candidate->bIsGrabbed || !EligibleCandidates.Contains(Candidate))
         {
             continue;
         }
@@ -1110,6 +1187,13 @@ void AAGVRobot::UpdateExternalPosition(const FString& NodeId)
 
     UE_LOG(LogTemp, Warning,
         TEXT("External position updated: %s"), *NodeId);
+}
+
+void AAGVRobot::ApplyMapObservation(float X, float Y, TOptional<float> Yaw, bool bDiscrete)
+{
+    // A confirmed node is a discrete fix. Do not animate a made-up path.
+    if (bDiscrete) bExternalPoseInitialized = false;
+    UpdateExternalPose(X, Y, Yaw.IsSet() ? Yaw.GetValue() : static_cast<float>(GetActorRotation().Yaw));
 }
 
 void AAGVRobot::UpdateExternalPose(

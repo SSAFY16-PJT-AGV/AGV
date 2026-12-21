@@ -1,4 +1,5 @@
 ﻿#include "AGVWebSocketClient.h"
+#include "Private/N02MapTracking.h"
 #include "RiskMapManager.h"
 #include "WebSocketsModule.h"
 #include "Modules/ModuleManager.h"
@@ -7,9 +8,12 @@
 #include "AGVDisplayShelf.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Serialization/JsonReader.h"
 #include "EngineUtils.h"
 #include "TimerManager.h"
+#include "Async/Async.h"
+#include "Dom/JsonValue.h"
 #include "Engine/World.h"
 
 AAGVWebSocketClient::AAGVWebSocketClient()
@@ -20,6 +24,11 @@ AAGVWebSocketClient::AAGVWebSocketClient()
 void AAGVWebSocketClient::BeginPlay()
 {
     Super::BeginPlay();
+    RecoveryWorld = GetWorld();
+    if (RecoveryWorld.IsValid())
+    {
+        RecoveryWorldId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    }
 
     if (bConnectOnBeginPlay)
     {
@@ -45,7 +54,7 @@ void AAGVWebSocketClient::EndPlay(
 
 void AAGVWebSocketClient::ConnectToServer()
 {
-    if (bShuttingDown)
+    if (bShuttingDown || N02Tracking::Enabled())
     {
         return;
     }
@@ -74,7 +83,15 @@ void AAGVWebSocketClient::ConnectToServer()
         FModuleManager::LoadModuleChecked<FWebSocketsModule>(
             TEXT("WebSockets"));
 
-    Socket = WebSocketsModule.CreateWebSocket(ServerURL);
+    // The token is supplied at process start; never embed it in the project or URL.
+    const FString TwinToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_UNREAL_TOKEN"));
+    TMap<FString, FString> UpgradeHeaders;
+    if (!TwinToken.IsEmpty() && ServerURL.Equals(
+            TEXT("ws://127.0.0.1:8000/ws/digital-twin"), ESearchCase::CaseSensitive))
+    {
+        UpgradeHeaders.Add(TEXT("X-AGV-Twin-Token"), TwinToken);
+    }
+    Socket = WebSocketsModule.CreateWebSocket(ServerURL, FString(), UpgradeHeaders);
 
     Socket->OnConnected().AddLambda([this]()
         {
@@ -239,6 +256,155 @@ void AAGVWebSocketClient::HandleMessage(
     if (!RootObject->TryGetStringField(
         TEXT("type"), MessageType))
     {
+        return;
+    }
+
+    // Team proposal for the authenticated, local web-order demo only.
+    // The reply is tied to this exact connection and current game world.
+    if (MessageType == TEXT("shelf.snapshot.request"))
+    {
+        const TSharedPtr<FJsonObject>* Data = nullptr;
+        FString RequestId;
+        const TArray<TSharedPtr<FJsonValue>>* ShelfIds = nullptr;
+        if (!RootObject->TryGetObjectField(TEXT("data"), Data) ||
+            !Data || !Data->IsValid() ||
+            !(*Data)->TryGetStringField(TEXT("request_id"), RequestId) ||
+            RequestId.IsEmpty() || RequestId.Len() > 128 ||
+            !(*Data)->TryGetArrayField(TEXT("shelf_ids"), ShelfIds) ||
+            !ShelfIds || ShelfIds->IsEmpty() || ShelfIds->Num() > 32 || !Socket.IsValid())
+        {
+            return;
+        }
+
+        TSet<FString> RequestedShelves;
+        for (const TSharedPtr<FJsonValue>& Value : *ShelfIds)
+        {
+            FString ShelfId;
+            if (!Value.IsValid() || !Value->TryGetString(ShelfId) || ShelfId.IsEmpty() ||
+                ShelfId.Len() > 128 || RequestedShelves.Contains(ShelfId))
+            {
+                return;
+            }
+            RequestedShelves.Add(ShelfId);
+        }
+
+        TWeakObjectPtr<AAGVWebSocketClient> WeakSelf(this);
+        TWeakPtr<IWebSocket> RequestSocket(Socket);
+        AsyncTask(ENamedThreads::GameThread, [WeakSelf, RequestSocket, RequestId, RequestedShelves]()
+        {
+            AAGVWebSocketClient* Self = WeakSelf.Get();
+            TSharedPtr<IWebSocket> Connection = RequestSocket.Pin();
+            if (!IsValid(Self) || !Connection.IsValid() ||
+                Self->Socket != Connection || !Connection->IsConnected() || !Self->GetWorld() ||
+                Self->RecoveryWorld.Get() != Self->GetWorld() || Self->RecoveryWorldId.IsEmpty())
+            {
+                return;
+            }
+
+            TArray<TSharedPtr<FJsonValue>> ShelfValues;
+            for (TActorIterator<AAGVDisplayShelf> It(Self->GetWorld()); It; ++It)
+            {
+                AAGVDisplayShelf* Shelf = *It;
+                if (!IsValid(Shelf) || !RequestedShelves.Contains(Shelf->GetShelfId()))
+                {
+                    continue;
+                }
+                if (!Shelf->IsSlotSnapshotValid())
+                {
+                    // Fail closed; the server must not treat unknown slots as empty.
+                    return;
+                }
+                FString ProductType = TEXT("Unknown");
+                switch (Shelf->GetShelfProductType())
+                {
+                    case EProductType::Red: ProductType = TEXT("Red"); break;
+                    case EProductType::Green: ProductType = TEXT("Green"); break;
+                    case EProductType::Blue: ProductType = TEXT("Blue"); break;
+                    default: break;
+                }
+                TSharedRef<FJsonObject> ShelfObject = MakeShared<FJsonObject>();
+                ShelfObject->SetStringField(TEXT("shelf_id"), Shelf->GetShelfId());
+                ShelfObject->SetStringField(TEXT("product_type"), ProductType);
+                TArray<TSharedPtr<FJsonValue>> Slots;
+                for (int32 Index = 0; Index < Shelf->GetSlotCount(); ++Index)
+                {
+                    Slots.Add(MakeShared<FJsonValueBoolean>(Shelf->IsSlotOccupied(Index)));
+                }
+                ShelfObject->SetArrayField(TEXT("slots"), Slots);
+                ShelfValues.Add(MakeShared<FJsonValueObject>(ShelfObject));
+            }
+
+            TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
+            Data->SetStringField(TEXT("request_id"), RequestId);
+            Data->SetArrayField(TEXT("shelves"), ShelfValues);
+            // Display pose is a simulated observation, never physical evidence.
+            // Missing, duplicate, or non-external demo AGVs fail closed.
+            TArray<TSharedPtr<FJsonValue>> RobotValues;
+            TSet<FString> SeenRobots;
+            for (TActorIterator<AAGVRobot> It(Self->GetWorld()); It; ++It)
+            {
+                AAGVRobot* Robot = *It;
+                if (!IsValid(Robot))
+                {
+                    return;
+                }
+                const FString Id = Robot->GetAGVId();
+                if ((Id != TEXT("AGV_01") && Id != TEXT("AGV_02")) || SeenRobots.Contains(Id) ||
+                    !Robot->IsRecoveryPoseValid())
+                {
+                    return;
+                }
+                SeenRobots.Add(Id);
+                const FVector Position = Robot->GetActorLocation();
+                const double Scale = Robot->GetExternalPositionScale();
+                const double X = Position.X / Scale;
+                const double Y = Position.Y / Scale;
+                const double Yaw = Robot->GetActorRotation().Yaw;
+                if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Yaw))
+                {
+                    return;
+                }
+                TSharedRef<FJsonObject> RobotObject = MakeShared<FJsonObject>();
+                RobotObject->SetStringField(TEXT("agv_id"), Id);
+                RobotObject->SetNumberField(TEXT("x"), X);
+                RobotObject->SetNumberField(TEXT("y"), Y);
+                RobotObject->SetNumberField(TEXT("yaw"), Yaw);
+                RobotObject->SetBoolField(TEXT("carrying"), Robot->IsHoldingObject());
+                RobotObject->SetBoolField(TEXT("interpolating"), Robot->IsRecoveryInterpolating());
+                RobotValues.Add(MakeShared<FJsonValueObject>(RobotObject));
+            }
+            if (SeenRobots.Num() != 2 || !SeenRobots.Contains(TEXT("AGV_01")) ||
+                !SeenRobots.Contains(TEXT("AGV_02")))
+            {
+                return;
+            }
+            Data->SetStringField(TEXT("world_id"), Self->RecoveryWorldId);
+            TArray<TSharedPtr<FJsonValue>> PickupValues;
+            for (int32 I = 0; I < 2; ++I)
+            {
+                const EProductType Type = I == 0 ? EProductType::Red : EProductType::Blue;
+                int32 Available = 0;
+                FVector Center;
+                if (!AAGVRobot::GetPickupAvailability(Self->GetWorld(), Type, Available, Center)) return;
+                TSharedRef<FJsonObject> Pickup = MakeShared<FJsonObject>();
+                Pickup->SetStringField(TEXT("source_id"), I == 0 ? TEXT("D01") : TEXT("D06"));
+                Pickup->SetStringField(TEXT("product_type"), I == 0 ? TEXT("Red") : TEXT("Blue"));
+                Pickup->SetNumberField(TEXT("available"), Available);
+                PickupValues.Add(MakeShared<FJsonValueObject>(Pickup));
+            }
+            Data->SetArrayField(TEXT("pickups"), PickupValues);
+            Data->SetArrayField(TEXT("robots"), RobotValues);
+            TSharedRef<FJsonObject> Reply = MakeShared<FJsonObject>();
+            Reply->SetStringField(TEXT("type"), TEXT("shelf.snapshot"));
+            Reply->SetObjectField(TEXT("data"), Data);
+            FString Json;
+            TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Json);
+            if (FJsonSerializer::Serialize(Reply, Writer) && Self->Socket == Connection &&
+                Connection->IsConnected())
+            {
+                Connection->Send(Json);
+            }
+        });
         return;
     }
 
@@ -512,9 +678,58 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
+        // Correlated local-demo actions must prove the rendered robot is
+        // actually close to the requested map position before mutating items.
+        // Legacy actions with no correlation metadata keep their old behaviour.
+        FString OrderId;
+        FString ActionId;
+        const bool bHasOrderId = (*DataObject)->HasField(TEXT("order_id"));
+        const bool bHasActionId = (*DataObject)->HasField(TEXT("action_id"));
+        const bool bCorrelated =
+            (*DataObject)->TryGetStringField(TEXT("order_id"), OrderId) &&
+            (*DataObject)->TryGetStringField(TEXT("action_id"), ActionId) &&
+            !OrderId.IsEmpty() && !ActionId.IsEmpty();
+
+        if ((bHasOrderId || bHasActionId) && !bCorrelated)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[WebSocket] Invalid action correlation"));
+            return;
+        }
+
+        bool bPositionAllowed = true;
+        if (bCorrelated)
+        {
+            double ExpectedX = 0.0;
+            double ExpectedY = 0.0;
+            const float Scale = Robot->GetExternalPositionScale();
+            const FVector Actual = Robot->GetActorLocation();
+            bPositionAllowed =
+                (*DataObject)->TryGetNumberField(TEXT("expected_x"), ExpectedX) &&
+                (*DataObject)->TryGetNumberField(TEXT("expected_y"), ExpectedY) &&
+                FMath::IsFinite(ExpectedX) && FMath::IsFinite(ExpectedY) &&
+                FMath::Abs(ExpectedX) <= 1000.0 && FMath::Abs(ExpectedY) <= 1000.0 &&
+                FMath::IsFinite(Scale) && Scale > 0.0f &&
+                FMath::IsFinite(Actual.X) && FMath::IsFinite(Actual.Y);
+            if (bPositionAllowed)
+            {
+                const FVector Expected(ExpectedX * Scale, ExpectedY * Scale, Actual.Z);
+                bPositionAllowed = FVector::Dist2D(Actual, Expected) <= 25.0;
+            }
+            if (!bPositionAllowed)
+            {
+                UE_LOG(LogTemp, Warning,
+                    TEXT("[WebSocket] Correlated action blocked: AGV=%s, action=%s, position=%s"),
+                    *AGVId, *Action, *Actual.ToString());
+            }
+        }
+
         bool bApplied = false;
 
-        if (Action == TEXT("grab"))
+        if (!bPositionAllowed)
+        {
+            // Reply applied=false below without attempting the action.
+        }
+        else if (Action == TEXT("grab"))
         {
             FString ProductTypeString;
 
@@ -564,7 +779,17 @@ void AAGVWebSocketClient::HandleMessage(
                 return;
             }
 
-            bApplied = Robot->ApplyExternalGrabSuccess(ProductType);
+            int32 PickupCount = 0;
+            FVector PickupCenter;
+            double PickupX = 0.0;
+            double PickupY = 0.0;
+            const bool bSourceMatches = bCorrelated &&
+                (*DataObject)->TryGetNumberField(TEXT("expected_x"), PickupX) &&
+                (*DataObject)->TryGetNumberField(TEXT("expected_y"), PickupY) &&
+                AAGVRobot::GetPickupAvailability(GetWorld(), ProductType, PickupCount, PickupCenter) &&
+                FVector::Dist2D(PickupCenter, FVector(PickupX * Robot->GetExternalPositionScale(),
+                    PickupY * Robot->GetExternalPositionScale(), PickupCenter.Z)) <= 1.0;
+            bApplied = bSourceMatches && Robot->ApplyExternalGrabSuccess(ProductType);
         }
         else if (Action == TEXT("release"))
         {
@@ -648,6 +873,27 @@ void AAGVWebSocketClient::HandleMessage(
             bApplied ? TEXT("applied") : TEXT("not applied"),
             *AGVId,
             *Action);
+
+        // Optional local-demo correlation: existing action messages with no
+        // metadata retain their original behaviour and generate no response.
+        if (bCorrelated && Socket.IsValid() && Socket->IsConnected())
+        {
+            TSharedRef<FJsonObject> AckData = MakeShared<FJsonObject>();
+            AckData->SetStringField(TEXT("order_id"), OrderId);
+            AckData->SetStringField(TEXT("action_id"), ActionId);
+            AckData->SetStringField(TEXT("agv_id"), AGVId);
+            AckData->SetStringField(TEXT("action"), Action);
+            AckData->SetBoolField(TEXT("applied"), bApplied);
+            TSharedRef<FJsonObject> Ack = MakeShared<FJsonObject>();
+            Ack->SetStringField(TEXT("type"), TEXT("robot.action.result"));
+            Ack->SetObjectField(TEXT("data"), AckData);
+            FString AckJson;
+            TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&AckJson);
+            if (FJsonSerializer::Serialize(Ack, Writer))
+            {
+                Socket->Send(AckJson);
+            }
+        }
 
         return;
     }

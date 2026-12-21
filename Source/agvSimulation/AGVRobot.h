@@ -44,6 +44,15 @@ public:
         return AGVId;
     }
 
+    // Uses the same per-instance scale as UpdateExternalPose.
+    float GetExternalPositionScale() const { return ExternalPositionScale; }
+    bool IsRecoveryPoseValid() const
+    {
+        return MovementMode == EAGVMovementMode::External &&
+            FMath::IsFinite(ExternalPositionScale) && ExternalPositionScale > 0.0f;
+    }
+    bool IsRecoveryInterpolating() const { return bExternalInterpolating || bExternalRotating; }
+
     virtual void Tick(float DeltaTime) override;
 
     virtual void SetupPlayerInputComponent(
@@ -82,9 +91,13 @@ public:
     );
 
     void ResetExternalPoseInitialization();
+    void ApplyMapObservation(float X, float Y, TOptional<float> Yaw, bool bDiscrete);
 
     UFUNCTION(BlueprintCallable, Category = "AGV|External")
     bool ApplyExternalGrabSuccess(EProductType ProductType);
+    // Demo pickup inventory; false means the world cannot be proven valid.
+    static bool GetPickupAvailability(UWorld* World, EProductType ProductType,
+        int32& OutCount, FVector& OutCenter);
 
     UFUNCTION(BlueprintCallable, Category = "AGV|External")
     bool ApplyExternalReleaseSuccess();

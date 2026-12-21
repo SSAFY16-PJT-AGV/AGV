@@ -416,15 +416,24 @@ int32 URiskMapWidget::NativePaint(
             ? FLinearColor::FromSRGBColor(FColor(35, 100, 210))
             : FLinearColor::FromSRGBColor(FColor(120, 65, 200));
         const float MarkerWidth = 13.5f;
-        DrawSegment(RobotLayer, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth + 4.5f, FLinearColor::White);
-        DrawSegment(RobotLayer + 1, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth, Color);
-        TArray<FVector2D> Arrow;
-        Arrow.Add(Center + Forward * 1.5 + Side * 4.5);
-        Arrow.Add(Center + Forward * 7.5);
-        Arrow.Add(Center + Forward * 1.5 - Side * 4.5);
-        FSlateDrawElement::MakeLines(OutDrawElements, RobotLayer + 2,
-            AllottedGeometry.ToPaintGeometry(), Arrow, ESlateDrawEffect::None,
-            FLinearColor::White, true, 2.25f);
+        if (Pose.bHasYaw)
+        {
+            DrawSegment(RobotLayer, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth + 4.5f, FLinearColor::White);
+            DrawSegment(RobotLayer + 1, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth, Color);
+            TArray<FVector2D> Arrow;
+            Arrow.Add(Center + Forward * 1.5 + Side * 4.5);
+            Arrow.Add(Center + Forward * 7.5);
+            Arrow.Add(Center + Forward * 1.5 - Side * 4.5);
+            FSlateDrawElement::MakeLines(OutDrawElements, RobotLayer + 2,
+                AllottedGeometry.ToPaintGeometry(), Arrow, ESlateDrawEffect::None,
+                FLinearColor::White, true, 2.25f);
+        }
+        else
+        {
+            // A patch/node fix has no bearing. Draw a location without an arrow.
+            DrawBox(RobotLayer, Center - FVector2D(9.0, 9.0), FVector2D(18.0, 18.0), FLinearColor::White);
+            DrawBox(RobotLayer + 1, Center - FVector2D(7.0, 7.0), FVector2D(14.0, 14.0), Color);
+        }
         const FVector2D LabelPos = Center + FVector2D(-36.0, -37.5);
         DrawBox(RobotLayer + 2, LabelPos, FVector2D(72.0, 21.0), Color);
         FSlateDrawElement::MakeText(OutDrawElements, RobotLayer + 3,

@@ -68,6 +68,10 @@ public:
         return ShelfProductType;
     }
 
+    // A snapshot must never turn missing/invalid slots into "empty" slots.
+    int32 GetSlotCount() const { return Slots.Num(); }
+    bool IsSlotSnapshotValid() const;
+
     UFUNCTION(BlueprintPure, Category = "Shelf")
     FVector GetSlotWorldLocation(int32 SlotIndex) const;
 

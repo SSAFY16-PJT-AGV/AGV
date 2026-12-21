@@ -57,6 +57,9 @@ public:
 
 private:
     TSharedPtr<IWebSocket> Socket;
+    // Fresh for each actor/world lifetime; never changed by reconnecting.
+    FString RecoveryWorldId;
+    TWeakObjectPtr<UWorld> RecoveryWorld;
 
     void HandleMessage(const FString& Message);
 

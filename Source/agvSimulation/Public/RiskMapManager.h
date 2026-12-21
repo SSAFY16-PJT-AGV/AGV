@@ -31,6 +31,7 @@ struct FRiskMapRobotPose
     GENERATED_BODY()
     FVector2D Position = FVector2D::ZeroVector;
     float Yaw = 0.0f;
+    bool bHasYaw = true;
 };
 
 UCLASS()

@@ -1,5 +1,6 @@
 
 #include "WarehouseMapLoader.h"
+#include "Private/N02MapTracking.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
@@ -17,10 +18,12 @@ AWarehouseMapLoader::AWarehouseMapLoader()
 void AWarehouseMapLoader::BeginPlay()
 {
     Super::BeginPlay();
+    if (N02Tracking::Enabled() && !bLoadedWarehouse01Meters) LoadMap();
 }
 
 bool AWarehouseMapLoader::LoadMap()
 {
+    bLoadedWarehouse01Meters = false;
     const FString FilePath =
         FPaths::ProjectContentDir()
         / TEXT("Data/warehouse_map.json");
@@ -200,6 +203,11 @@ bool AWarehouseMapLoader::LoadMap()
     }
 
     // 파싱 완료 후 저장
+    FString MapId, Unit;
+    bLoadedWarehouse01Meters = JsonObject->TryGetStringField(TEXT("map_id"), MapId) &&
+        MapId.Equals(TEXT("warehouse_01"), ESearchCase::CaseSensitive) &&
+        JsonObject->TryGetStringField(TEXT("coordinate_unit"), Unit) &&
+        Unit.Equals(TEXT("meter"), ESearchCase::CaseSensitive);
     Nodes = MoveTemp(ParsedNodes);
     Edges = MoveTemp(ParsedEdges);
 
