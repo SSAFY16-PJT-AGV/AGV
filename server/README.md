@@ -1,5 +1,9 @@
 # 관제 서버
 
+**N02 실물 점검** · [현재 진행 상황과 다음 작업](../README.md) · [관제 웹](docs/control.md) · [Pi 웹캠](docs/n02_vision.md) · [JETANK와 Unreal](docs/map_tracking.md)
+
+실물 관측은 `start-pi-control.cmd`로 8788 포트에서 시작한다. 아래의 일반 서버 실행 절차와 환경 설정이 다르다.
+
 현재 진행 상황과 검증 범위는 [서버·통신 진행 보고](docs/progress_report.md)를 참고한다.
 
 FastAPI와 MQTT 기반 관제 서버의 초기 구현이다. MQTT 상태 수신과 별도로

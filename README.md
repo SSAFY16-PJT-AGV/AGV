@@ -1,22 +1,103 @@
 # 스마트 마트 물류 자동화 시스템
 
-AGV 주행, 재고 인식, 관제 서버와 디지털 트윈을 함께 개발하는 팀 저장소입니다.
+**실물 관제 진행 상황 · 2026-12-21**
+
+Raspberry Pi의 선반 웹캠과 JETANK 1대의 관측값을 MQTT로 받아 관제 웹과 디지털 트윈용 WebSocket까지 전달했습니다.
+다음 목표는 **상품 마커와 바닥 색 패치를 실제로 읽고, 웹과 Unreal에서 같은 위치를 확인하는 것**입니다.
+
+[실행 가이드](server/docs/control.md) · [N02 관제탑 출력 파일](hardware/N02-H2S/) · [실물 점검 기록](server/docs/field_check_2026-12-21.md) · [Unreal 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/control-twin)
+
+## 지금 어디까지 됐나요?
+
+12월 21일 16시 13분부터 **30초 동안** 정지한 JETANK 1대와 임시로 설치한 C270을 함께 점검했습니다.
+
+| 단계 | 상태 | 관측 결과 |
+| --- | --- | --- |
+| Pi 웹캠 → MQTT | 🟢 수신 확인 | 카메라 평균 23 fps, 마커 관측 메시지 30건 |
+| JETANK → MQTT | 🟡 간헐적 지연 | 97건 모두 검은 선 감지. 최대 수신 간격 1.34초 |
+| 관제 웹 → 상태 조회 | 🟢 확인 | 실물 관제에서 카메라 수신과 차량 1대의 선 감지 확인 |
+| 상품 인식 | 🟡 설치 후 재시험 | 이번 측정에서 상품 마커 0건. 선반 칸 마커는 아직 미부착 |
+| 차량 위치 | 🟡 위치 대기 | 색 패치와 주행 노드 보고 0건. 검은 선만으로 위치를 정하지 않음 |
+| 서버 → 트윈 | 🟡 화면 검증 전 | 시험 클라이언트에서 WebSocket 150건 수신. UE 5.7 화면 대조 필요 |
+
+> **관제에 ‘1대 수신 · 0대 확인’이 뜨면** 로봇 카메라 신호는 들어오고 위치를 결정할 정보는 아직 없는 상태입니다.
+> 웹캠의 상품 검출 수가 0이어도 실제 재고가 없다고 판정하지 않습니다.
+
+## 기존 MQTT 코드와 이번 변경
+
+| 구분 | 코드와 토픽 | 이번 점검 범위 |
+| --- | --- | --- |
+| 팀 `main` 기준 | [FastAPI 서버](https://github.com/SSAFY16-PJT-AGV/AGV/blob/5d0e1618fdc0ebf6cc08c9fe8d728f72a77e7c2a/server/main.py)와 [MqttService](https://github.com/SSAFY16-PJT-AGV/AGV/blob/5d0e1618fdc0ebf6cc08c9fe8d728f72a77e7c2a/server/mqtt_client.py)의 `agv/+/state`, `agv/+/conn` 구독 | 기존 서버를 사용했습니다. 실제 주행 제어기의 상태 보고와 명령 응답은 검증 전입니다. |
+| 이번 브랜치 | [기존 수신기 확장](server/mqtt_client.py)과 `vision/markers/N02`, `vision/jetson/+/patch` 추가 | Pi의 실제 Mosquitto를 통해 선반 웹캠과 Jetson 카메라의 관측 메시지를 수신했습니다. |
+
+## 다음 현장 점검
+
+- [ ] **관제탑 출력·설치** — [시험편](hardware/N02-H2S/build/01_H2S_Fit_Test.3mf)으로 결합을 확인하고 [본체 6개](hardware/N02-H2S/build/02_H2S_N02_Tower.3mf)를 출력해 C270을 고정합니다.
+- [ ] **상품 인식** — 상품 마커 ID 30~33을 하나씩 보여 줍니다. 상품을 놓고 치울 때 해당 검출 수가 바뀌는지 확인합니다. 칸 마커 ID 5~8은 부착 후 따로 검사합니다.
+- [ ] **차량 위치** — 정지 상태에서 JETANK 카메라에 검은 선과 파란 패치를 함께 보여 줍니다. [색상표](server/docs/map_tracking.md)에 따라 관제 지도에 `AGV_01`이 `N02`에 표시되는지 봅니다.
+- [ ] **신호 안정성** — 같은 조건에서 다시 30초간 측정하고 위치를 숨기는 1.2초 기준을 넘는 구간이 있는지 확인합니다.
+- [ ] **Unreal 연동** — UE 5.7에서 `NewMap`을 실행하고 웹과 같은 노드, 상품 검출 수, 신호 단절 시 위치 숨김을 확인합니다.
+
+## 데이터는 어떻게 전달되나요?
+
+```mermaid
+flowchart LR
+    P["Pi · C270<br/>상품·칸 마커"] -->|검출 결과| B["Pi · Mosquitto"]
+    J["JETANK · Jetson<br/>검은 선·색 패치"] -->|SSH| R["PC 관측기"]
+    R -->|패치 메시지| B
+    B -->|MQTT · SSH 터널| S["FastAPI"]
+    S -->|상태 조회| W["실물 관제 웹"]
+    S -->|WebSocket| T["Unreal 연동 모듈<br/>화면 검증 예정"]
+```
+
+Pi는 선반과 상품을 봅니다. 차량은 Jetson이 보낸 패치와 노드로 추적합니다.
+차체나 지도에 별도 마커를 붙이지 않습니다. 이 관제 화면은 조회 전용이며 실물 주행·배차·재고 변경 명령을 보내지 않습니다.
+
+## Windows에서 실물 관제 시작하기
+
+이 브랜치(`feature/control-dashboard`)의 루트에서 Python 3.12 가상환경을 준비합니다. Windows OpenSSH, Pi의 Mosquitto와 `mosquitto_pub`, Jetson의 `~/AGV` 팀 코드가 필요합니다.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r server/requirements.txt
+```
+
+루트에 Git에서 제외되는 `.env.pi`를 만들고 아래 예시의 계정과 호스트를 장비에 맞게 바꿉니다. 비밀번호는 SSH 창에만 입력합니다. 첫 연결은 [SSH 지문 확인 절차](server/docs/control.md)를 따릅니다.
+
+```dotenv
+PI_SSH_TARGET=pi@pi.example.invalid
+PI_MQTT_PORT=1883
+JETSON_01_SSH_TARGET=jetbot@jetson.example.invalid
+```
+
+| 순서 | 별도 창에서 실행 | 확인할 내용 |
+| --- | --- | --- |
+| 1 | [start-pi-control.cmd](start-pi-control.cmd) | [실물 관제 웹](http://127.0.0.1:8788/control/)에서 MQTT 구독 중 |
+| 2 | [start-pi-camera.cmd](start-pi-camera.cmd) | N02 카메라 수신 중. OpenCV가 없으면 [설치 절차](server/docs/n02_vision.md) 참고 |
+| 3 | [start-jetson-patch.cmd](start-jetson-patch.cmd) | 정지 점검용. Jupyter 등에서 카메라 점유를 해제한 뒤 실행 |
+| 4 | [start-jetson-twin.cmd](start-jetson-twin.cmd) | 선택 사항. [별도 Unreal 브랜치 빌드](server/docs/map_tracking.md) 후 실행 |
+
+주행 프로그램이 이미 카메라를 쓰거나 상태를 보내고 있다면 3단계를 건너뜁니다. 관측 중에는 실행 창을 유지하고 종료할 때는 관측기부터 역순으로 Ctrl+C를 누릅니다.
+
+| 화면 | 주소 | 용도 |
+| --- | --- | --- |
+| 실물 관제 | [8788/control](http://127.0.0.1:8788/control/) · [상태 JSON](http://127.0.0.1:8788/control/status) | 실제 장비가 보낸 관측값 |
+| 가상 주문 시연 | [8787/control](http://127.0.0.1:8787/control/) | [격리 브로커 준비](server/docs/control.md) 후 `start-control.cmd`로 실행 |
 
 ## 구성
 
-[설계 문서 v0.3](docs/design.md)의 아키텍처를 따라 구성요소별로 최상위 폴더를 둡니다. 폴더는 해당 작업을 시작할 때 만듭니다.
+[설계 문서 v0.3](docs/design.md)을 기준으로 팀에서 담당하는 구성요소와 관련 자료를 정리했습니다.
 
-| 폴더 | 내용 | 상태 |
+| 폴더 | 내용 | 관련 자료 |
 | --- | --- | --- |
-| `agv/` | JETANK 차체 제어, 라인 주행, 색 패치·분기 검출, 선반 마커 PnP, MQTT 어댑터 | #58(`feature/field-run`)에서 진행 중: 라인 주행, goto, MQTT serve |
-| `server/` | 중앙 관제 서버: 작업 배정, 경로, 구역 예약, MQTT 로거 | `feature/server-communication`에서 진행 중 |
-| `mapping/` | 탐색 기반 매핑: 캘리브레이션, 관측 수집, pose graph 최적화 | #58(`feature/field-run`)에서 진행 중(위상 맵·뷰어, 도안 맵) |
-| `vision/` | 판매대 고정 카메라 YOLO 재고 감지 | 예정 |
-| `sim/` | Python 가상 AGV, 로그 재생기 | `feature/server-communication`(가상 AGV), #58(`sim/mat/` 가상 매트 카메라) |
-| `maps/` | 맵 JSON (샘플, 실측) | #58에 실제 매트 맵(`mat_ssafy_v2.json`)·시뮬레이션 예시 |
-| `docs/` | 설계 문서, 로드맵, 보조 문서(`docs/mapping/`) | main에 있음 |
+| [agv](agv/README.md) | JETANK 구동, 선·패치 검출, 선반 인식, MQTT | [로봇 팀 PR #65](https://github.com/SSAFY16-PJT-AGV/AGV/pull/65) |
+| [server](server/README.md) | FastAPI, MQTT, 관제 웹, 예약과 작업 관리 | [서버 팀 PR #66](https://github.com/SSAFY16-PJT-AGV/AGV/pull/66) |
+| [vision](vision/) | C270 촬영과 ArUco 검출 결과 발행 | [N02 관측 규격](server/docs/n02_vision.md) |
+| [hardware](hardware/N02-H2S/) | 선반 웹캠 관제탑 | [출력·조립 안내](hardware/N02-H2S/README.md) |
+| [mapping](mapping/README.md) · [maps](maps/) | 매핑 도구와 맵 JSON | [실물 매트 v3](maps/mat_ssafy_v3.json) · [트윈 맵](maps/twin/warehouse_01.json) |
+| [sim](sim/README.md) | 가상 AGV와 매트 카메라 | [매트 시뮬레이션](sim/mat/README.md) |
 
-- 언리얼 디지털 트윈은 바이너리 에셋(Git LFS) 때문에 별도 레포로 관리합니다. 메시지·맵 JSON 규격은 이 레포의 `docs/design.md`를 기준으로 합니다.
+- Unreal 에셋은 같은 저장소의 [디지털 트윈 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/digital-twin)에서 Git LFS로 관리합니다. 이번 관측 연동 코드는 [feature/control-twin](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/control-twin)에 있습니다.
 - 녹화 영상, 실측 로그 같은 대용량 데이터는 git에 올리지 않고 팀 드라이브로 공유합니다.
 
 ## 문서
