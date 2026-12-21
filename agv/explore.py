@@ -447,6 +447,11 @@ def main(argv=None):
                 if video_mode:
                     runner.stop("video_end")
                     break
+                if ctl is not None:
+                    motors.set(0, 0)
+                    runner.stop("camera_unavailable")
+                    ctl.step()
+                    break
                 continue
             now = time.time()
             if video_mode:

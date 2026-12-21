@@ -1,4 +1,5 @@
 """Start one foreground N02 camera publisher in a temporary directory over SSH."""
+import argparse
 import io
 import os
 import shlex
@@ -13,7 +14,7 @@ from server.tools.pi_control import ROOT, ssh_args
 
 
 # The Pi receives only the listed source files and explicitly requested wheels.
-MODULES = ('agv/perception/aruco.py', 'vision/n02_camera.py', 'vision/n02_publisher.py',
+MODULES = ('agv/perception/aruco.py', 'vision/n02_camera.py', 'vision/n02_publisher.py', 'vision/shelf_inventory.py',
            'vision/pi_runtime.py', 'vision/pi_wheels.py')
 
 
@@ -29,7 +30,7 @@ def bundle():
 
 
 REMOTE = """import pathlib, shutil, subprocess, sys, sysconfig, tempfile, time
-if not shutil.which('mosquitto_pub'):
+if '--reference-out' not in sys.argv[3:] and not shutil.which('mosquitto_pub'):
     sys.exit('N02: mosquitto_pub is missing')
 with tempfile.TemporaryDirectory(prefix='n02-') as folder:
     path = pathlib.Path(folder) / 'camera.pyz'
@@ -40,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
     sys.path.insert(0, str(path))
     from vision.pi_runtime import choose_python, clock_base, read_wheels
     from vision.n02_camera import camera_device
-    print('N02 device:', camera_device(), flush=True)
+    device = sys.argv[sys.argv.index('--device')+1] if '--device' in sys.argv[3:] else camera_device()
+    print('N02 device:', device, flush=True)
     def receive_wheels():
         platform = sysconfig.get_platform()
         print('N02 platform:', platform, sys.version.split()[0], flush=True)
@@ -55,30 +57,51 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
         return sys.stdin.buffer.readline(48)
     base = clock_base(read_pc_time, time.monotonic)
     print('N02 Pi clock difference (s):', round(time.time()-time.monotonic()-base, 1), flush=True)
-    sys.exit(subprocess.call([str(python), '-B', '-u', str(path),
-                              '--start', '--mqtt-port', sys.argv[2], '--clock-base', str(base)]))
+    args = [str(python), '-B', '-u', str(path), '--device', str(device)]
+    if '--reference-out' in sys.argv[3:]:
+        args.extend(['--reference-out', sys.argv[sys.argv.index('--reference-out')+1]])
+    else:
+        args.extend(['--start', '--mqtt-port', sys.argv[2], '--clock-base', str(base)])
+    if '--reference-out' not in sys.argv[3:] and '--inventory-config' in sys.argv[3:]:
+        index = sys.argv.index('--inventory-config')
+        args.extend(['--inventory-config', sys.argv[index + 1]])
+    sys.exit(subprocess.call(args))
 """
 
 
-def command(settings, size, setup=False):
+def command(settings, size, setup=False, reference_out=None):
     target = ssh_args(settings)[-1]
     port = int(settings['PI_MQTT_PORT'])
+    inventory = settings.get('PI_INVENTORY_CONFIG')
+    device = settings.get('PI_CAMERA_DEVICE')
+    if reference_out is not None and not reference_out.startswith('/'):
+        raise ValueError('Pi reference image path must be absolute')
     return ['ssh.exe', '-T', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=10',
             '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
             target, 'python3 -u -c ' + shlex.quote(REMOTE) + ' %d %d' % (size, port)
-            + (' --setup' if setup else '')]
+            + (' --setup' if setup else '')
+            + (' --device ' + shlex.quote(device) if device else '')
+            + (' --inventory-config ' + shlex.quote(inventory) if inventory and not reference_out else '')
+            + (' --reference-out ' + shlex.quote(reference_out) if reference_out else '')]
 
 
 def main():
     data = bundle()
-    setup = sys.argv[1:] == ['--setup']
-    args = command(dotenv_values(ROOT / '.env.pi', interpolate=False), len(data), setup)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--setup', action='store_true')
+    parser.add_argument('--reference-out')
+    options = parser.parse_args()
+    setup = options.setup
+    args = command(dotenv_values(ROOT / '.env.pi', interpolate=False), len(data), setup, options.reference_out)
     # Only fixed local progress words go into this file, never SSH input/output.
     progress = ROOT / '.venv' / 'n02-startup.log'
     progress.write_text('waiting-for-enter\n', encoding='ascii')
     print('N02 선반 카메라 · Pi USB 직접 연결')
-    print('Pi의 C270을 켜고 마커 검출 결과만 MQTT로 보냅니다. 사진과 영상은 저장하거나 보내지 않습니다.')
+    if options.reference_out:
+        print('비어 있는 실제 선반 참조 사진 한 장을 Pi의 지정 경로에 저장합니다.')
+    else:
+        print('Pi의 C270을 켜고 마커 검출 결과만 MQTT로 보냅니다. 사진과 영상은 저장하거나 보내지 않습니다.')
     print('기존 관제 창은 그대로 두세요. 종료하려면 이 창에서 Ctrl+C를 누르세요.')
     if setup:
         print('필요하면 검증한 설치 파일을 보내 Pi 전용 환경에 NumPy와 OpenCV를 오프라인 설치합니다.')

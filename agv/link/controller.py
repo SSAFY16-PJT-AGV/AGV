@@ -647,6 +647,9 @@ class LinkController(object):
             "rejected": self.rejected,
         }
         out.update(state_fields(self.tasks))
+        arm = getattr(self.tasks, "arm", None)
+        out["task_capabilities"] = {"observe": self.tasks is not None,
+                                    "pick_place": callable(getattr(arm, "grip_fn", None))}
         if self.book.current is not None:
             o = self.book.current
             out.update({"order_id": o["order_id"], "seq": o["seq"], "released_until": o["released_until"]})

@@ -82,10 +82,10 @@ def stop(process):
             process.wait()
 
 
-def run():
+def run(live=False):
     args = ssh_args(dotenv_values(ROOT / '.env.pi', interpolate=False))
     check_ports()
-    print('Pi MQTT 관제 · 조회 전용    ', args[-1], flush=True)
+    print('Pi MQTT 관제 · 실물 통합    ' if live else 'Pi MQTT 관제 · 조회 전용    ', args[-1], flush=True)
     print('처음 연결하면 기존 MobaXterm 터미널에서 아래 명령으로 장비 지문을 확인하세요.')
     print('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')
     print('ED25519 지문이 일치할 때만 yes를 입력하세요. 비밀번호는 이 창에서만 입력하세요.', flush=True)
@@ -98,6 +98,17 @@ def run():
             time.sleep(0.6)
         print('SSH 연결됨 · MQTT 구독 확인 중', flush=True)
         env = observation_env()
+        if live:
+            settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
+            config = os.getenv('AGV_LIVE_CONFIG') or settings.get('AGV_LIVE_CONFIG')
+            if not config or not (ROOT / config).is_file():
+                raise ValueError('실물 관제용 AGV_LIVE_CONFIG 파일을 설정하세요.')
+            env['AGV_LIVE_CONFIG'] = str((ROOT / config).resolve())
+            for key in ('MQTT_USERNAME', 'MQTT_PASSWORD', 'MQTT_TLS_CA', 'AGV_TWIN_UNREAL_TOKEN'):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+                elif settings.get(key) is not None:
+                    env[key] = settings[key]
         # Use the actual interpreter PID, not the Windows venv redirector PID.
         server = subprocess.Popen([getattr(sys, '_base_executable', sys.executable),
                                    '-m', 'uvicorn', 'server.main:app',
@@ -136,7 +147,9 @@ def run():
 
 if __name__ == '__main__':
     try:
-        run()
+        if sys.argv[1:] not in ([], ['--live']):
+            raise ValueError('지원하는 옵션: --live')
+        run(live=sys.argv[1:] == ['--live'])
     except KeyboardInterrupt:
         print('관제 연결을 종료했습니다.')
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:

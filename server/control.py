@@ -57,11 +57,15 @@ def status(request: Request):
                            if fresh and isinstance(state, dict) else {},
                            position=projected['data'] if projected else None))
     camera = service.vision_snapshot() if hasattr(type(service), 'vision_snapshot') else None
-    return JSONResponse(dict(connected=summary['connected'], ready=summary['ready'],
+    result = dict(connected=summary['connected'], ready=summary['ready'],
                              vision=camera, vision_peers=len(getattr(app.state, 'vision_peers', ())),
                              enabled=enabled, peers=len(getattr(app.state, 'twin_peers', ())),
                              source=getattr(app.state, 'control_source', 'mqtt'),
-                             robots=robots), headers=HEADERS)
+                             robots=robots)
+    live = getattr(app.state, 'live_runtime', None)
+    if live is not None:
+        result['live'] = live.snapshot()
+    return JSONResponse(result, headers=HEADERS)
 
 
 @vision_router.websocket('/ws/vision/n02')

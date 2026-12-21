@@ -12,6 +12,12 @@ from server.observation_access import require_local_observation_access
 from server.sim_api import router as sim_router
 from server.twin_websocket import router as twin_router
 from server.control import router as control_router, vision_router
+from server.live_api import router as live_router
+
+
+def load_live_runtime():
+    from server.live_runtime import load_live_runtime as load
+    return load()
 
 
 def load_sim_runtime():
@@ -70,8 +76,14 @@ async def lifespan(app: FastAPI):
     app.state.mqtt_service = mqtt_service
     app.state.sim_runtime = None
     app.state.sim_api_token = None
+    app.state.live_runtime = None
     sim_runtime = None
+    live_runtime = None
     try:
+        live_runtime = load_live_runtime()
+        if live_runtime is not None:
+            live_runtime.start()
+            app.state.live_runtime = live_runtime
         sim_config = load_sim_runtime()
         if sim_config is not None:
             sim_runtime, token = sim_config
@@ -82,11 +94,16 @@ async def lifespan(app: FastAPI):
     finally:
         app.state.sim_runtime = None
         app.state.sim_api_token = None
+        app.state.live_runtime = None
         try:
             if sim_runtime is not None:
                 sim_runtime.stop()
         finally:
-            stop_mqtt(mqtt_service)
+            try:
+                if live_runtime is not None:
+                    live_runtime.stop()
+            finally:
+                stop_mqtt(mqtt_service)
 
 
 app = FastAPI(title="스마트 마트 관제 서버", lifespan=lifespan)
@@ -94,6 +111,7 @@ app.include_router(sim_router)
 app.include_router(twin_router)
 app.include_router(control_router)
 app.include_router(vision_router)
+app.include_router(live_router)
 
 
 @app.get("/robots/physical-recovery")

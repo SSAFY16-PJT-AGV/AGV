@@ -162,6 +162,11 @@ def _message(robot_id, observation, *, field_mapping=None):
 
 @router.websocket('/ws/digital-twin')
 async def digital_twin(websocket: WebSocket):
+    live_runtime = getattr(websocket.app.state, 'live_runtime', None)
+    if live_runtime is not None:
+        from server.live_api import stream_live_twin
+        await stream_live_twin(websocket, live_runtime)
+        return
     mapping = _robot_mapping()
     try:
         local_client = ipaddress.ip_address(websocket.client.host).is_loopback

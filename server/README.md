@@ -1,5 +1,7 @@
 # 관제 서버
 
+실물 Raspberry Pi 재고, AGV 자동 배차 및 Unreal 통합은 [실물 자동 보충 실행 가이드](docs/live_replenishment.md)를 참고한다.
+
 **N02 실물 점검** · [현재 진행 상황과 다음 작업](../README.md) · [관제 웹](docs/control.md) · [Pi 웹캠](docs/n02_vision.md) · [JETANK와 Unreal](docs/map_tracking.md)
 
 실물 관측은 `start-pi-control.cmd`로 8788 포트에서 시작한다. 아래의 일반 서버 실행 절차와 환경 설정이 다르다.

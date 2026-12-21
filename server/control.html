@@ -73,6 +73,11 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
   </div>
   <p id="vision-tip"></p>
 </section>
+<section id="live-inventory" hidden>
+  <h2>실물 재고 및 자동 보충 <small id="live-mode" role="status"></small></h2>
+  <p id="live-stock"></p><div class="markers" id="live-slots"></div>
+  <h3>실물 작업</h3><div id="live-jobs"></div>
+</section>
 <div class="grid view">
 <section><h2>디지털 트윈 맵 <small id="name"></small></h2>
 <div id="tracking" hidden>
@@ -237,6 +242,25 @@ function drawTracking(d,t,readers,receivedAt){
   changed('지도 추적',label)
   return positions
 }
+function drawLive(live){
+  $('live-inventory').hidden=!live
+  if(!live)return
+  const slots=live.inventory?.slots||[], jobs=live.inventory?.jobs||[]
+  const empty=slots.filter(s=>s.state==='empty').length, occupied=slots.filter(s=>s.state==='occupied').length
+  const unknown=slots.length-empty-occupied
+  $('live-mode').textContent=live.dispatch_enabled?'자동 배차 활성':'관측 중'
+  $('live-stock').textContent=`확인된 상품 ${occupied}개 · 빈칸 ${empty}개 · 미확인 ${unknown}개`+(live.last_error?' · '+live.last_error:'')
+  $('live-slots').replaceChildren(...slots.map(slot=>{
+    const el=document.createElement('div');el.className='line'
+    el.textContent=`${slot.shelf_id} · ${slot.slot_index+1}번 · ${slot.state==='occupied'?slot.product_type:slot.state==='empty'?'빈칸':'미확인'}${slot.claimed_by?' · 예약됨':''}`
+    return el
+  }))
+  $('live-jobs').replaceChildren(...jobs.slice(-12).reverse().map(job=>{
+    const el=document.createElement('p')
+    el.textContent=`${job.product_type} · ${job.source_shelf} → ${job.destination_shelf} · ${job.state}${job.robot_id?' · '+job.robot_id:''}`
+    return el
+  }))
+}
 function render(d,receivedAt=Date.now()){
   const online=d.robots.filter(r=>r.fresh).length
   const mode=({synthetic:'가상 시연 · 모의 차량',unreal:'가상 시연 · Unreal 모드',mqtt:'MQTT 관측'})[d.source]||'수신 중단'
@@ -249,6 +273,7 @@ function render(d,receivedAt=Date.now()){
   metric('mqtt',!d.connected?'연결 끊김':d.ready?'구독 중':readers.length?'패치 관측 연결':'구독 대기',d.ready)
   const positions=drawTracking(d,tracking,readers,receivedAt)
   if(tracking)$('source').textContent='실물 관제 · 조회 전용'
+  if(d.live)$('source').textContent=d.live.dispatch_enabled?'실물 관제 · 자동 보충':'실물 관제 · 재고 확인'
   document.title=$('source').textContent+' | AGV 관제실'
   $('count-label').textContent=tracking?'JETANK 신호 · 위치 확인':'최근 상태 수신 · 1초 이내'
   const reporting=new Set([...readers.map(r=>r.robot_id),...positions.keys()])
@@ -258,6 +283,7 @@ function render(d,receivedAt=Date.now()){
   $('socket-label').textContent=observationSocket&&!tracking?'선반 관측 WebSocket':'트윈 WebSocket'
   metric('twin',!d.source?'확인 불가':!d.enabled&&!observationSocket?'비활성':peers?peers+'개 연결':'연결 대기',peers>0)
   drawCamera(d.vision)
+  drawLive(d.live)
   changed('MQTT',$('mqtt').textContent)
   changed('WebSocket',$('twin').textContent)
   $('pins').replaceChildren()

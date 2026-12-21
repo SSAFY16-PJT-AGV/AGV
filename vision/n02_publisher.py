@@ -66,10 +66,18 @@ def read_status(port):
         conn.close()
 
 
-def make_sender(port):
-    binary = shutil.which('mosquitto_pub')
+def make_sender(port, *, topic=TOPIC, host=LOOPBACK, username=None, password=None, tls_ca=None):
+    if not isinstance(host, str) or not host.strip() or not 1 <= port <= 65535:
+        raise ValueError('Invalid MQTT connection settings')
+    if password and not username:
+        raise ValueError('MQTT_PASSWORD requires MQTT_USERNAME')
+    if (username or password) and not tls_ca:
+        raise ValueError('MQTT credentials require MQTT_TLS_CA')
+    # Preserve the Pi's existing mosquitto_pub deployment. Use Paho if TLS or
+    # credentials are configured so the password is never placed in argv.
+    binary = shutil.which('mosquitto_pub') if not (username or password or tls_ca) else None
     if binary:
-        command = [binary, '-h', LOOPBACK, '-p', str(port), '-t', TOPIC, '-q', '1', '-s']
+        command = [binary, '-h', host, '-p', str(port), '-t', topic, '-q', '1', '-s']
 
         def send(payload):
             subprocess.run(command, input=payload, check=True, timeout=2)
@@ -82,11 +90,17 @@ def make_sender(port):
 
     def send(payload):
         # One connection per sample. Do not queue old frames for a later reconnect.
-        client = (mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        client = (mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, reconnect_on_failure=False)
                   if hasattr(mqtt, 'CallbackAPIVersion') else mqtt.Client())
         try:
-            client.connect(LOOPBACK, port)
-            info = client.publish(TOPIC, payload, qos=1, retain=False)
+            if username:
+                client.username_pw_set(username, password)
+            if tls_ca:
+                client.tls_set(ca_certs=tls_ca)
+            if hasattr(client, 'connect_timeout'):
+                client.connect_timeout = 2
+            client.connect(host, port)
+            info = client.publish(topic, payload, qos=1, retain=False)
             deadline = time.monotonic() + 2
             while not info.is_published():
                 if time.monotonic() >= deadline or client.loop(timeout=0.1) != mqtt.MQTT_ERR_SUCCESS:

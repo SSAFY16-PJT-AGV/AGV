@@ -1,0 +1,18 @@
+{
+  "map_file": "../../maps/mat_ssafy_v3.json",
+  "route_database": "../../data/live-routes.sqlite3",
+  "inventory_database": "../../data/live-inventory.sqlite3",
+  "dispatch_enabled": false,
+  "auto_observe": true,
+  "stock_target": 4,
+  "state_max_age": 3,
+  "leg_timeout": 180,
+  "inventory_max_age": 5,
+  "robots": {
+    "physical-1": {"start_node": "N07", "incoming_edge": "E11", "twin_id": "AGV_01", "parking_node": "D07"},
+    "physical-2": {"start_node": "N08", "incoming_edge": "E5", "twin_id": "AGV_02", "parking_node": "D08"}
+  },
+  "cameras": {
+    "N02": "shelf-n02-camera"
+  }
+}

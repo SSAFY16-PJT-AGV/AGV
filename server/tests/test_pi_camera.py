@@ -92,3 +92,15 @@ class DirectCameraTests(unittest.TestCase):
         self.assertTrue(args[-1].endswith(' %d 1883' % len(content)))
         with self.assertRaises(ValueError):
             command(dict(PI_SSH_TARGET='pi@host', PI_MQTT_PORT='1883 && bad'), len(content))
+
+    def test_ssh_bundle_reference_and_inventory_options(self):
+        settings = dict(PI_SSH_TARGET='pi@unit.test', PI_MQTT_PORT='1883',
+                        PI_INVENTORY_CONFIG='/home/pi/calibration/n02 stock.json', PI_CAMERA_DEVICE='/dev/video2')
+        inventory = command(settings, 128)[-1]
+        self.assertIn("--inventory-config '/home/pi/calibration/n02 stock.json'", inventory)
+        self.assertIn('--device /dev/video2', inventory)
+        reference = command(settings, 128, reference_out='/home/pi/calibration/empty.png')[-1]
+        self.assertTrue(reference.endswith('--reference-out /home/pi/calibration/empty.png'))
+        self.assertNotIn("--inventory-config '/home/pi/calibration/n02 stock.json'", reference)
+        with self.assertRaises(ValueError):
+            command(settings, 128, reference_out='empty.png')
