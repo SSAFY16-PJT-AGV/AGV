@@ -85,6 +85,8 @@ $env:AGV_LIVE_CONFIG = 'server/examples/live_replenishment.json'
 
 ## 소프트웨어 검증
 
+실제 서버와 MQTT, 가상 카메라·JETANK를 실행하는 [장비 없는 통합 검증](live_pipeline_demo.md)으로 자동 배차, 집기, 적재 및 Unreal WebSocket을 확인할 수 있다.
+
 ```powershell
 .\.venv\Scripts\python.exe -m unittest vision.test_shelf_inventory server.tests.test_live_inventory server.tests.test_live_mqtt server.tests.test_live_runtime server.tests.test_live_runtime_mqtt -v
 ```

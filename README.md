@@ -84,6 +84,8 @@ JETSON_01_SSH_TARGET=jetbot@jetson.example.invalid
 | 실물 관제 | [8788/control](http://127.0.0.1:8788/control/) · [상태 JSON](http://127.0.0.1:8788/control/status) | 실제 장비가 보낸 관측값 |
 | 가상 주문 시연 | [8787/control](http://127.0.0.1:8787/control/) | [격리 브로커 준비](server/docs/control.md) 후 `start-control.cmd`로 실행 |
 
+라즈베리파이 없이 실제 관제 서버의 자동 보충을 확인하려면 [통합 검증 절차](server/docs/live_pipeline_demo.md)를 따라 `start-live-demo.cmd`를 실행한다.
+
 ## 구성
 
 [설계 문서 v0.3](docs/design.md)을 기준으로 팀에서 담당하는 구성요소와 관련 자료를 정리했습니다.
