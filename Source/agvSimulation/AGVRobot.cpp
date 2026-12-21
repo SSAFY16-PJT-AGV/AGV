@@ -156,6 +156,9 @@ void AAGVRobot::Tick(float DeltaTime)
                 ExternalDataElapsed >= ExternalDataTimeout)
             {
                 bExternalDataStale = true;
+                bServerPositionValid = false;
+                bServerBatteryKnown = false;
+                ServerStatus = TEXT("stale");
 
                 // 오래된 목표를 향한 이동 중단
                 bExternalRotating = false;
@@ -1139,15 +1142,49 @@ void AAGVRobot::UpdateServerState(
     const FString& InCurrentNode,
     float InBattery)
 {
+    UpdateServerObservation(InStatus, InCurrentNode, InBattery, true);
+}
+
+void AAGVRobot::UpdateServerObservation(const FString& InStatus, const FString& InCurrentNode,
+    float InBattery, bool bInBatteryKnown)
+{
     ServerStatus = InStatus;
     ServerCurrentNode = InCurrentNode;
-    ServerBattery = FMath::Clamp(InBattery, 0.0f, 100.0f);
+    bServerBatteryKnown = bInBatteryKnown && FMath::IsFinite(InBattery);
+    if (bServerBatteryKnown)
+    {
+        ServerBattery = FMath::Clamp(InBattery, 0.0f, 100.0f);
+        UE_LOG(LogTemp, Warning, TEXT("Server state updated: status=%s, node=%s, battery=%.1f"),
+            *ServerStatus, *ServerCurrentNode, ServerBattery);
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("Server state updated: status=%s, node=%s, battery=unknown"),
+            *ServerStatus, *ServerCurrentNode);
+    }
+}
 
-    UE_LOG(LogTemp, Warning,
-        TEXT("Server state updated: status=%s, node=%s, battery=%.1f"),
-        *ServerStatus,
-        *ServerCurrentNode,
-        ServerBattery);
+void AAGVRobot::InvalidateExternalObservation()
+{
+    if (MovementMode != EAGVMovementMode::External)
+    {
+        return;
+    }
+    bServerPositionValid = false;
+    bExternalDataReceived = false;
+    bExternalDataStale = true;
+    bExternalRotating = false;
+    bExternalInterpolating = false;
+    bExternalPoseInitialized = false;
+}
+
+void AAGVRobot::NotifyExternalDisconnected()
+{
+    if (MovementMode == EAGVMovementMode::External)
+    {
+        UpdateServerObservation(TEXT("offline"), FString(), 0.0f, false);
+        InvalidateExternalObservation();
+    }
 }
 
 void AAGVRobot::UpdateExternalPosition(const FString& NodeId)
@@ -1170,6 +1207,7 @@ void AAGVRobot::UpdateExternalPosition(const FString& NodeId)
     {
         UE_LOG(LogTemp, Warning,
             TEXT("External: warehouse map not loaded"));
+        InvalidateExternalObservation();
         return;
     }
 
@@ -1184,6 +1222,7 @@ void AAGVRobot::UpdateExternalPosition(const FString& NodeId)
     {
         UE_LOG(LogTemp, Warning,
             TEXT("External: node not found %s"), *NodeId);
+        InvalidateExternalObservation();
         return;
     }
 
@@ -1193,6 +1232,18 @@ void AAGVRobot::UpdateExternalPosition(const FString& NodeId)
     TargetPosition.Z = GetActorLocation().Z;
 
     SetActorLocation(TargetPosition, false);
+
+    // A node-only report is fresh position data too. Do not interpolate
+    // toward an old full-pose target on the next Tick.
+    ExternalDataElapsed = 0.0f;
+    bExternalDataReceived = true;
+    bExternalDataStale = false;
+    bServerPositionValid = true;
+    bExternalPoseInitialized = true;
+    bExternalRotating = false;
+    bExternalInterpolating = false;
+    ExternalTargetPosition = TargetPosition;
+    ExternalTargetRotation = GetActorRotation();
 
     UE_LOG(LogTemp, Warning,
         TEXT("External position updated: %s"), *NodeId);
@@ -1210,6 +1261,7 @@ void AAGVRobot::UpdateExternalPose(
 
     ExternalDataElapsed = 0.0f;
     bExternalDataReceived = true;
+    bServerPositionValid = true;
 
     if (bExternalDataStale)
     {
@@ -1559,6 +1611,9 @@ void AAGVRobot::DrawPlannedRoute() const
 
 void AAGVRobot::ResetExternalPoseInitialization()
 {
+    bServerPositionValid = false;
+    bExternalDataReceived = false;
+    bExternalDataStale = true;
     bExternalPoseInitialized = false;
 
     bExternalRotating = false;

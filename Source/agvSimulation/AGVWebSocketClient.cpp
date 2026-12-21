@@ -11,6 +11,87 @@
 #include "EngineUtils.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
+#include "HAL/PlatformMisc.h"
+
+namespace
+{
+bool IsLiteralLoopbackTwinURL(const FString& URL)
+{
+    const FString IPv4Prefix = TEXT("ws://127.0.0.1:");
+    const FString IPv6Prefix = TEXT("ws://[::1]:");
+    const FString Suffix = TEXT("/ws/digital-twin");
+    const FString* Prefix = URL.StartsWith(IPv4Prefix, ESearchCase::CaseSensitive) ? &IPv4Prefix :
+        URL.StartsWith(IPv6Prefix, ESearchCase::CaseSensitive) ? &IPv6Prefix : nullptr;
+    if (!Prefix || !URL.EndsWith(Suffix, ESearchCase::CaseSensitive))
+    {
+        return false;
+    }
+
+    const int32 PortLength = URL.Len() - Prefix->Len() - Suffix.Len();
+    if (PortLength < 1 || PortLength > 5)
+    {
+        return false;
+    }
+    const FString PortText = URL.Mid(Prefix->Len(), PortLength);
+    for (const TCHAR Ch : PortText)
+    {
+        if (Ch < '0' || Ch > '9')
+        {
+            return false;
+        }
+    }
+    const int32 Port = FCString::Atoi(*PortText);
+    return Port >= 1 && Port <= 65535;
+}
+
+bool IsValidTwinToken(const FString& Token)
+{
+    if (Token.Len() < 32 || Token.Len() > 128)
+    {
+        return false;
+    }
+    for (const TCHAR Ch : Token)
+    {
+        if (!((Ch >= 'A' && Ch <= 'Z') || (Ch >= 'a' && Ch <= 'z') ||
+              (Ch >= '0' && Ch <= '9') || Ch == '_' || Ch == '-'))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsValidObservationToken(const FString& Token)
+{
+    if (Token.Len() < 32 || Token.Len() > 512)
+    {
+        return false;
+    }
+    for (const TCHAR Ch : Token)
+    {
+        if (Ch < 33 || Ch > 126)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void NotifyExternalDisconnect(UWorld* World)
+{
+    if (!World)
+    {
+        return;
+    }
+    for (TActorIterator<AAGVRobot> It(World); It; ++It)
+    {
+        if (IsValid(*It))
+        {
+            (*It)->NotifyExternalDisconnected();
+        }
+    }
+}
+}
 
 AAGVWebSocketClient::AAGVWebSocketClient()
 {
@@ -50,6 +131,17 @@ void AAGVWebSocketClient::ConnectToServer()
         return;
     }
 
+    const FString ConfiguredURL = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_URL"));
+    if (!ConfiguredURL.IsEmpty())
+    {
+        if (!IsLiteralLoopbackTwinURL(ConfiguredURL))
+        {
+            UE_LOG(LogTemp, Error, TEXT("[WebSocket] Invalid local AGV_TWIN_URL"));
+            return;
+        }
+        ServerURL = ConfiguredURL;
+    }
+
     bManualDisconnect = false;
 
     if (GetWorld())
@@ -74,7 +166,33 @@ void AAGVWebSocketClient::ConnectToServer()
         FModuleManager::LoadModuleChecked<FWebSocketsModule>(
             TEXT("WebSockets"));
 
-    Socket = WebSocketsModule.CreateWebSocket(ServerURL);
+    // Attach credentials only for an explicitly configured literal loopback URI.
+    TMap<FString, FString> UpgradeHeaders;
+    if (IsLiteralLoopbackTwinURL(ServerURL))
+    {
+        const FString TwinToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_UNREAL_TOKEN"));
+        if (!TwinToken.IsEmpty())
+        {
+            if (!IsValidTwinToken(TwinToken))
+            {
+                UE_LOG(LogTemp, Error, TEXT("[WebSocket] Invalid AGV_TWIN_UNREAL_TOKEN"));
+                return;
+            }
+            UpgradeHeaders.Add(TEXT("X-AGV-Twin-Token"), TwinToken);
+        }
+
+        const FString ObservationToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_OBSERVATION_API_TOKEN"));
+        if (!ObservationToken.IsEmpty())
+        {
+            if (!IsValidObservationToken(ObservationToken))
+            {
+                UE_LOG(LogTemp, Error, TEXT("[WebSocket] Invalid AGV_OBSERVATION_API_TOKEN"));
+                return;
+            }
+            UpgradeHeaders.Add(TEXT("Authorization"), FString(TEXT("Bearer ")) + ObservationToken);
+        }
+    }
+    Socket = WebSocketsModule.CreateWebSocket(ServerURL, FString(), UpgradeHeaders);
 
     Socket->OnConnected().AddLambda([this]()
         {
@@ -105,6 +223,7 @@ void AAGVWebSocketClient::ConnectToServer()
                 TEXT("[WebSocket] Connection error: %s"),
                 *Error);
 
+            NotifyExternalDisconnect(GetWorld());
             ScheduleReconnect();
         });
 
@@ -117,6 +236,7 @@ void AAGVWebSocketClient::ConnectToServer()
                 TEXT("[WebSocket] Closed: %d / %s"),
                 StatusCode, *Reason);
 
+            NotifyExternalDisconnect(GetWorld());
             ScheduleReconnect();
         });
 
@@ -205,6 +325,10 @@ void AAGVWebSocketClient::DisconnectFromServer()
         Socket.Reset();
     }
 
+    if (!bShuttingDown)
+    {
+        NotifyExternalDisconnect(GetWorld());
+    }
     UE_LOG(LogTemp, Warning,
         TEXT("[WebSocket] Disconnected manually"));
 }
@@ -406,14 +530,15 @@ void AAGVWebSocketClient::HandleMessage(
         (*DataObject)->TryGetStringField(TEXT("agv_id"), AGVId);
         (*DataObject)->TryGetStringField(TEXT("status"), Status);
         (*DataObject)->TryGetStringField(TEXT("current_node"), CurrentNode);
-        (*DataObject)->TryGetNumberField(TEXT("battery"), Battery);
-
-        UE_LOG(LogTemp, Warning,
-            TEXT("[WebSocket] State received: %s, %s, %s, %.1f"),
-            *AGVId,
-            *Status,
-            *CurrentNode,
-            Battery);
+        bool bReportedBatteryKnown = true;
+        if ((*DataObject)->HasField(TEXT("battery_known")) &&
+            !(*DataObject)->TryGetBoolField(TEXT("battery_known"), bReportedBatteryKnown))
+        {
+            bReportedBatteryKnown = false;
+        }
+        const bool bBatteryKnown = bReportedBatteryKnown &&
+            (*DataObject)->TryGetNumberField(TEXT("battery"), Battery) &&
+            FMath::IsFinite(Battery) && Battery >= 0.0 && Battery <= 100.0;
 
         // AGV ID가 없는 메시지는 처리하지 않음
         if (AGVId.IsEmpty())
@@ -435,11 +560,21 @@ void AAGVWebSocketClient::HandleMessage(
         }
 
         // 해당 AGV의 서버 상태 갱신
-        Robot->UpdateServerState(
+        Robot->UpdateServerObservation(
             Status,
             CurrentNode,
-            static_cast<float>(Battery)
+            static_cast<float>(Battery),
+            bBatteryKnown
         );
+
+        bool bPositionValid = true;
+        if ((*DataObject)->HasField(TEXT("position_valid")) &&
+            (!(*DataObject)->TryGetBoolField(TEXT("position_valid"), bPositionValid) || !bPositionValid))
+        {
+            // An offline/stale/error report carries no current coordinates.
+            Robot->InvalidateExternalObservation();
+            return;
+        }
 
         // 서버 좌표 확인
         double X = 0.0;
@@ -478,9 +613,20 @@ void AAGVWebSocketClient::HandleMessage(
                         static_cast<float>(Y), static_cast<float>(Yaw));
             }
         }
+        else if (bHasX && bHasY && FMath::IsFinite(X) && FMath::IsFinite(Y))
+        {
+            // The real heading is unknown. Keep the actor's displayed rotation
+            // while still applying fresh coordinates and resetting its timeout.
+            Robot->UpdateExternalPose(static_cast<float>(X), static_cast<float>(Y),
+                static_cast<float>(Robot->GetActorRotation().Yaw));
+        }
         else if (!CurrentNode.IsEmpty())
         {
             Robot->UpdateExternalPosition(CurrentNode);
+        }
+        else
+        {
+            Robot->InvalidateExternalObservation();
         }
 
         return;

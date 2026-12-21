@@ -71,6 +71,14 @@ public:
         float InBattery
     );
 
+    // Native protocol supports an explicitly unknown battery and position.
+    // The existing Blueprint-callable UpdateServerState signature is preserved.
+    void UpdateServerObservation(const FString& InStatus, const FString& InCurrentNode,
+        float InBattery, bool bInBatteryKnown);
+
+    void InvalidateExternalObservation();
+    void NotifyExternalDisconnected();
+
     UFUNCTION(BlueprintCallable, Category = "Movement|External")
     void UpdateExternalPosition(const FString& NodeId);
 
@@ -140,6 +148,13 @@ protected:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Movement|Server")
     float ServerBattery = 0.0f;
+
+    // Blueprint display should show N/A instead of ServerBattery when false.
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Movement|Server")
+    bool bServerBatteryKnown = false;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Movement|Server")
+    bool bServerPositionValid = false;
 
     // Simulation 시작/목적지 노드 ID
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Simulation")

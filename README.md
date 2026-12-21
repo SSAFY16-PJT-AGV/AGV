@@ -10,6 +10,18 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 
 2026년 12월 21일 기준, 최신 물류 시나리오를 Unreal 에디터에서 AGV 2대의 순차 작업으로 검증했습니다. 기존 위험도 지도, SQLite 기반 작업 로그 및 ESP32 초음파 센서 단독 검증 결과는 유지됩니다. Raspberry Pi 5 카메라를 통한 상품 인식 및 실제 Waveshare JETANK AGV와 팀 중앙 서버의 통합 연동은 예정 단계입니다.
 
+## 실물 관제 연동 확인 (2026-12-22)
+
+관제 서버는 [feature/live-replenishment-integration](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-replenishment-integration)의 실제 재고·배차 소켓을 사용한다. 같은 PC에서 관제의 `--web-port`와 Unreal의 `ServerURL`을 일치시킨다. 기본 Unreal 포트는 8000이며, 실행할 PowerShell에서 다음 환경변수로 8788을 명시할 수도 있다.
+
+```powershell
+$env:AGV_TWIN_URL = 'ws://127.0.0.1:8788/ws/digital-twin'
+```
+
+서버가 `AGV_TWIN_UNREAL_TOKEN` 또는 `AGV_OBSERVATION_API_TOKEN`을 설정한 경우, 동일한 값을 Unreal 실행 환경에 전달한다. 토큰은 로컬 소켓 헤더로 전달한다. 물류 시연 시 AGV 액터의 ID가 관제 매핑(`AGV_01`, `AGV_02`)과 일치하고 External 이동 모드인지 확인한다. 작업 시작 전에 소켓을 연결해 `robot.state`, `robot.action`, `shelf.inventory`를 함께 받는다.
+
+신규 수신 코드는 위치가 미확인이거나 연결이 끊기면 외부 보간을 멈추고 상태를 표시한다. Blueprint 배터리 UI는 `bServerBatteryKnown` 값이 false일 때 미확인 상태를 표시할 수 있다. 이 브랜치의 C++ 수정분은 원본 소스 기준 적용 및 통신 규격을 확인했으며, Unreal 5.7 빌드와 PIE에서 실제 3D 시각화 검증을 진행해야 한다.
+
 ## 시스템 아키텍처
 
 ```text
