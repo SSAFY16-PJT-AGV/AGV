@@ -79,6 +79,71 @@ class TestMapV3File(unittest.TestCase):
         self.assertEqual(self.m["unit"], "mm")
         self.assertEqual(twin_problems(self.m), [])
 
+    def test_reverse_junction_after_distinct_shelf_tee(self):
+        cases = [(["N03", "J07", "J06", "N06", "D06"], "right", "E8~r"),
+                 (["N03", "J07", "J02", "N01"], "left", "E13~r")]
+        for route, side, edge in cases:
+            nav = Navigator(NavMap(self.m), start="N03", start_dir="r")
+            nav.set_route(route)
+            nav.on_patch("red", 889.1)
+            nav.on_tee(966.3, "right")
+            self.assertEqual(nav.choose_split(1069.7), side)
+            self.assertIsNone(nav.known_dead())
+            nav.on_split(side, 1069.7)
+            self.assertEqual(nav.where()["edge"], edge)
+
+    def test_reverse_junction_without_distinct_tee_keeps_spur_interpretation(self):
+        for observed_tee in (None, (966.3, "left"), (1060, "right")):
+            nav = Navigator(NavMap(self.m), start="N03", start_dir="r")
+            nav.set_route(["N03", "J07", "J06", "N06", "D06"])
+            nav.on_patch("red", 889.1)
+            if observed_tee is not None:
+                nav.on_tee(*observed_tee)
+            self.assertEqual(nav.choose_split(1069.7), "left", observed_tee)
+            self.assertEqual(nav.known_dead(), "right", observed_tee)
+
+    def test_expected_spur_stays_armed_after_confirmed_parent_patch(self):
+        for seen_tee in (True, False):
+            nav = Navigator(NavMap(self.m), start="N01", start_dir="r")
+            nav.set_route(["J02", "N01", "D01"])
+            nav.on_patch_early("orange", 100)
+            self.assertEqual(nav.pop_stop()["type"], "spur_deadline")
+            nav.on_patch("orange", 100)
+            self.assertIsNone(nav.pop_stop())
+            if seen_tee:
+                nav.on_tee(180, "right")
+                self.assertEqual(nav.pop_stop()["type"], "enter_spur")
+            else:
+                nav.spur_missed()
+                self.assertEqual(nav.pop_stop()["reason"], "nav_spur_missed")
+
+    def test_armed_spur_cannot_hide_an_unexpected_patch(self):
+        nav = Navigator(NavMap(self.m), start="N01", start_dir="r")
+        nav.set_route(["J02", "N01", "D01"])
+        nav.on_patch_early("orange", 100)
+        self.assertEqual(nav.pop_stop()["type"], "spur_deadline")
+        nav.on_patch("pink", 100)
+        self.assertEqual(nav.pop_stop()["reason"], "nav_off_route")
+
+    def test_cold_start_uturn_accepts_matching_delayed_shelf_tee(self):
+        nav = Navigator(NavMap(self.m), start="N07", start_dir="f")
+        nav.set_route(["N07", "N02", "D02"])
+        nav.on_patch("pink", 125.0)
+        self.assertEqual(nav.pop_stop()["type"], "uturn")
+        nav.on_tee(123.5, "left")
+        self.assertIsNone(nav.pop_stop())
+        nav.uturned(205.0)
+        self.assertEqual(nav.where()["edge"], "E11~r")
+
+    def test_cold_start_uturn_stops_on_unexpected_or_late_tee(self):
+        for position, side in ((123.5, "right"), (260.0, "left"), (20.0, "left")):
+            nav = Navigator(NavMap(self.m), start="N07", start_dir="f")
+            nav.set_route(["N07", "N02", "D02"])
+            nav.on_patch("pink", 125.0)
+            self.assertEqual(nav.pop_stop()["type"], "uturn")
+            nav.on_tee(position, side)
+            self.assertEqual(nav.pop_stop()["reason"], "nav_off_route", (position, side))
+
 
 @unittest.skipIf(run_sim is None, "sim/mat/ 없음")
 class TestSimGotoV3(unittest.TestCase):
@@ -106,6 +171,27 @@ class TestSimGotoV3(unittest.TestCase):
         r = v3_scenarios.run_case(self.w, ["D07", "N01"])
         self.check(r, 2)
         self.assertIn("spur_out_done", r["msgs"])
+
+    def test_reverse_customer_restock_route(self):
+        goals = [["N07", "D07"], ["D07", "N07", "N02", "D02"],
+                 ["D02", "N02", "N03", "J07", "J06", "N06", "D06"]]
+        r = v3_scenarios.run_case(self.w, goals, start="N07", pose=[148, 380, 90], seed=2)
+        self.check(r, len(goals))
+        self.assertNotIn("nav_off_route", r["msgs"])
+
+    def test_cold_start_reverse_customer_restock_route(self):
+        goals = [["N07", "N02", "D02"], ["D02", "N02", "N03", "J07", "J06", "N06", "D06"]]
+        r = v3_scenarios.run_case(self.w, goals, start="N07", pose=[148, 380, 90], seed=2)
+        self.check(r, len(goals))
+        self.assertIn("uturn_done", r["msgs"])
+        self.assertNotIn("nav_off_route", r["msgs"])
+
+    def test_reverse_outer_route_into_shelf(self):
+        goals = [["N01", "J02", "J03", "N04", "N05", "D05"],
+                 ["D05", "N05", "N04", "J03", "J02", "N01", "D01"]]
+        r = v3_scenarios.run_case(self.w, goals, seed=2)
+        self.check(r, len(goals))
+        self.assertNotIn("nav_off_route", r["msgs"])
 
     def test_unknown_start_slow_robot(self):
         r = v3_scenarios.run_case(self.w, ["N05"], known_start=False, speed_scale=0.85, seed=7)

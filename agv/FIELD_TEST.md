@@ -488,3 +488,65 @@ python3 sim/link_demo.py --dispatch-only --robot-id physical-1 --host 127.0.0.1 
 | `timeout` | 서보 통신. `camtool arm --read`로 1·5번이 읽히는지 |
 
 시험한 폴더(`data/shelfcheck/<시각>/`, `data/runs/<시각>/`)와 배차기 기록(`data/link_demo/dispatch.jsonl`)을 같이 공유한다. `raw_*.png`가 있으면 노트북에서 `shelfcheck --camera "image:<폴더>/raw_*.png" --no-arm`으로 그대로 다시 볼 수 있다.
+
+## 11. 실물 집기·놓기 드라이버 확인
+
+2026-12-22 기준 `feature/bench-grip`의 팀 실험 기록이 있다. 2026-12-17 physical-2에서 4cm 박스를 146mm 받침에 놓고 인식, 접근, 집기, 40mm 들기, 다시 인식, 제자리에 내려놓기까지 성공했다. 이 브랜치에는 1번 서보 방향·정지 대기 수정과 physical-2 전용 렌즈·관절 보정값도 포함되어 있다. PR은 아직 병합 전이며 선반 작업용 `agv/task/grip.py`, 운반 자세, 선반에서의 실제 집기·놓기는 후속 작업으로 명시되어 있다. [PR #68 실험 기록](https://github.com/SSAFY16-PJT-AGV/AGV/pull/68)
+
+- [팀 시험 코드 `agv/tools/benchgrip.py`, 커밋 `ed680238`](https://github.com/SSAFY16-PJT-AGV/AGV/blob/ed680238b4ac2b3c801063d5fffd45c203ca6542/agv/tools/benchgrip.py)
+- [physical-2 전용 보정 설정](https://github.com/SSAFY16-PJT-AGV/AGV/tree/ed680238b4ac2b3c801063d5fffd45c203ca6542/agv/config/robots/physical-2)
+
+### Jetson에서 구동 없이 확인
+
+AGV 저장소 루트에서 아래 명령은 파일, 현재 브랜치, 장치의 존재만 확인한다. 팔 서보 라이브러리나 로봇 제어 모듈을 import하지 않는다.
+
+```bash
+git symbolic-ref --short HEAD
+git rev-parse HEAD
+git status --short -- agv/task agv/config/robots
+find agv -type f \( -name 'grip.py' -o -iname '*gripper*.py' -o -name 'benchgrip.py' \) -print
+git grep -n -E '^def (grip|pick|place)\(' -- '*.py' || true
+printf 'AGV_ROBOT_ID=%s\n' "${AGV_ROBOT_ID:-}"
+if [ -f agv/config/robot_id ]; then cat agv/config/robot_id; fi
+if [ -d agv/config/robots ]; then
+  find agv/config/robots -maxdepth 2 -type f \( -name perception.json -o -name camera_calib.json -o -name explore.json \) -print
+fi
+ls -l /dev/ttyTHS1
+for d in "${SCSCTRL_PATH:-}" "$HOME/JETANK" "$HOME/jetbot/JETANK" "$HOME/Notebooks/JETANK" /workspace/JETANK /workspace/jetbot/notebooks/JETANK; do
+  if [ -n "$d" ] && [ -f "$d/SCSCtrl/TTLServo.py" ]; then printf '%s\n' "$d/SCSCtrl/TTLServo.py"; fi
+done
+python3 - <<'PY'
+import ast
+from importlib.util import find_spec
+from pathlib import Path
+
+spec = find_spec('SCSCtrl')
+print('SCSCtrl package:', spec.origin if spec else 'absent from standard import path')
+path = Path('agv/task/grip.py')
+if path.is_file():
+    tree = ast.parse(path.read_text(encoding='utf-8-sig'))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == 'grip':
+            print('grip parameters:', [arg.arg for arg in node.args.args])
+else:
+    print('agv/task/grip.py absent')
+PY
+```
+
+`benchgrip look`도 관측 자세에서 1·5번 서보를 움직일 수 있으므로 위 확인에는 사용하지 않는다. physical-2의 보정치는 physical-1에 그대로 적용하지 않는다.
+
+### 현재 serve가 요구하는 계약
+
+`agv/explore.py`의 `_make_tasks()`는 `agv.task.grip.grip`을 선택적으로 불러 `ThreadedArm(grip_fn=...)`에 건넨다. `agv/task/executor.py`의 `act` 단계가 넘기는 명령은 아래 형식이다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `op` | `pick` 또는 `place` |
+| `slot` | 해당 선반 안의 1~4번 칸 |
+| `center_mm` | 차체 회전 중심을 기준으로 `[x, y, z]` mm. 앞, 왼쪽, 위가 +. 집을 때 z는 잡을 높이, 놓을 때 z는 선반 윗면 |
+| `yaw_deg`, `shelf_yaw_deg` | 물체 및 선반 방향(도), 관측에 따라 `None` 가능 |
+| 반환값 | 실제 동작이 끝난 뒤 `(True, None)` 또는 `(False, 실패 이유 문자열)` |
+
+팔 드라이버는 해당 로봇의 보정값으로 좌표를 변환하고 집기·놓기 동작과 실제 결과를 판정한다. 완료 후 카메라로 목표 칸을 다시 볼 수 있어야 하며, 집은 물체는 주행 자세에서도 유지해야 한다. `TaskExecutor`는 30초에 팔 명령을 타임아웃 처리하지만 `ThreadedArm`은 실행 중인 함수를 취소하지 않으므로, 드라이버의 제한 시간과 안전한 정지 동작을 실물 시험에서 검증한다.
+
+`grip_fn`이 없으면 `pick_place` 기능은 `false`로 보고되고 집기·놓기는 `arm_unavailable`이다. 현장에서는 10절 선반 관측·위치 보정, 팀 브랜치의 서보 방향·정지 대기 수정, 해당 로봇의 그리퍼·카메라 보정, 실제 선반에서 집기·운반·다른 칸에 놓기 검증을 끝내고 자동 주문을 시작한다.

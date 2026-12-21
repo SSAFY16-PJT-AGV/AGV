@@ -21,6 +21,27 @@ def proposal():
 
 
 class FieldRobotAclReviewTests(unittest.TestCase):
+    def test_live_inventory_requires_own_shelf_and_task_reports(self):
+        data = proposal()
+        for robot in data['robots']:
+            robot['publish'].extend('agv/{}/{}'.format(robot['robot_id'], kind) for kind in ('task', 'shelf'))
+        self.assertEqual(review_robot_acl(data, live_inventory=True), [])
+        self.assertTrue(review_robot_acl(data))
+        data['robots'][0]['publish'].append('agv/r2/task')
+        self.assertEqual(review_robot_acl(data, live_inventory=True)[0]['topic'], 'agv/r2/task')
+        with self.assertRaises(ValueError):
+            review_robot_acl(data, live_inventory=True, isolated_reconciliation=True)
+
+    def test_cli_live_inventory_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'proposal.json'
+            path.write_text(json.dumps(proposal()), encoding='utf-8')
+            result = subprocess.run([sys.executable, '-m', 'server.field_robot_acl_review', '--live-inventory', str(path)],
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        data = json.loads(result.stdout)
+        self.assertEqual(data['profile'], 'live_inventory_v1')
+        self.assertEqual(len(data['issues']), 4)
     def test_isolated_reconciliation_profile_requires_only_own_additional_topics(self):
         data = proposal()
         for index, robot in enumerate(data['robots'], 1):

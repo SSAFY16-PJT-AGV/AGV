@@ -133,6 +133,18 @@ class ProbeTest(unittest.TestCase):
             probe.accept(wire('robot.state', agv_id='AGV_01', current_node='D06', status='idle',
                               x=float('nan'), y=1., yaw=None, battery=None))
 
+    def test_status_only_state_reports_unavailable_and_never_claims_position(self):
+        probe = LiveTwinProbe()
+        probe.accept(state('D07', 0, .508))
+        unavailable = dict(agv_id='AGV_01', current_node='', status='offline', mode='external',
+                           battery=None, battery_known=False, position_valid=False)
+        probe.accept(wire('robot.state', **unavailable))
+        self.assertEqual(probe.visited_nodes, ['D07'])
+        self.assertEqual(probe.unavailable_samples, 1)
+        self.assertEqual(probe.summary()['last_robot_state']['status'], 'offline')
+        with self.assertRaisesRegex(ProbeError, 'status-only'):
+            probe.accept(wire('robot.state', **dict(unavailable, x=.343)))
+
     def test_loopback_only_url_and_cli_outputs_ready_and_summary(self):
         for url in ('ws://192.0.2.1:8000/ws/digital-twin', 'ws://localhost:8000/ws/digital-twin',
                     'ws://127.0.0.1:8000/ws/elsewhere', 'ws://127.0.0.1:8000/ws/digital-twin?x=1'):

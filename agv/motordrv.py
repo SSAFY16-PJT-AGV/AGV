@@ -116,6 +116,7 @@ class PCA9685Motors(object):
     def stop(self):
         for num in (1, 2):
             c = CHANNELS[num]
+            self._pwm(c["pwm"], 0, 0)
             self._pin(c["in1"], 0)
             self._pin(c["in2"], 0)
             self._pwm(c["ina"], 0, 0)

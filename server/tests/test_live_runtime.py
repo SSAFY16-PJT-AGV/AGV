@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from server.live_api import router as live_router
 from server.live_runtime import LiveRuntime
+from server.live_route_store import LiveRouteStore
 from server.allocation_store import AllocationConflict
 from server.field_map_planner import plan_field_route
 from server.route_occurrence import occurrence_clearance
@@ -144,6 +145,45 @@ class LiveRuntimeTests(unittest.TestCase):
         self.assertEqual([m['data']['action'] for m in self.runtime.twin.events_since(revision)[1]
                           if m['type'] == 'robot.action'], ['grab', 'place'])
 
+    def test_camera_occlusion_commits_verified_action_without_inventing_stock_projection(self):
+        self.feed_initial()
+        self.runtime.tick()
+        _, pickup = self.runtime.mqtt.orders[0]
+        revision, _ = self.runtime.twin.events_since()
+
+        def hide_source():
+            unknown = dict(slot_id=1, state='unknown', product_type=None, marker_id=None)
+            self.camera('N01', 'source', [unknown, slot(2), slot(3), slot(4)], capture='hidden-source')
+
+        self.finish_leg(pickup, [slot(n) for n in range(1, 5)], 'milk', before_result=hide_source)
+        _, delivery = self.runtime.mqtt.orders[-1]
+
+        def hide_destination():
+            unknown = dict(slot_id=5, state='unknown', product_type=None, marker_id=None)
+            self.camera('N02', 'milk-shelf', [unknown, slot(6), slot(7), slot(8)], capture='hidden-destination')
+
+        self.finish_leg(delivery, [slot(5, 'milk'), slot(6), slot(7), slot(8)], None, before_result=hide_destination)
+        snapshot = self.runtime.inventory.snapshot()
+        self.assertEqual(snapshot['jobs'][0]['state'], 'completed')
+        self.assertEqual((snapshot['slots'][0]['state'], snapshot['slots'][4]['state']), ('unknown', 'unknown'))
+        self.assertFalse(snapshot['claims'])
+        self.assertFalse(self.runtime.routes.active())
+
+        def changes():
+            messages = self.runtime.twin.events_since(revision)[1]
+            return [message['data']['action'] if message['type'] == 'robot.action'
+                    else ('stock', message['data']['shelf_id'], message['data']['occupied'])
+                    for message in messages if message['type'] == 'robot.action'
+                    or message['type'] == 'shelf.inventory'
+                    and message['data']['slot_index'] == 0
+                    and message['data']['shelf_id'] in ('SHELF_INPUT', 'SHELF_MILK')]
+
+        self.assertEqual(changes(), ['grab', 'place'])
+        self.camera('N01', 'source', [slot(n) for n in range(1, 5)], capture='visible-source')
+        self.camera('N02', 'milk-shelf', [slot(5, 'milk'), slot(6), slot(7), slot(8)], capture='visible-destination')
+        self.assertEqual(changes(), ['grab', 'place', ('stock', 'SHELF_INPUT', False),
+                                     ('stock', 'SHELF_MILK', True)])
+
     def test_disconnect_preserves_route_and_slot_claims(self):
         self.feed_initial()
         self.runtime.tick()
@@ -160,6 +200,178 @@ class LiveRuntimeTests(unittest.TestCase):
         self.state('N07', capable=False)
         self.runtime.tick()
         self.assertEqual(self.runtime.mqtt.orders, [])
+
+    def test_invalid_live_camera_and_old_generation_cannot_authorize_dispatch(self):
+        self.feed_initial()
+        self.runtime.on_invalid('vision', 'N02', 1)
+        self.assertEqual(self.runtime.inventory.snapshot()['slots'][4]['state'], 'unknown')
+        self.assertEqual(self.runtime.inventory.snapshot()['slots'][0]['state'], 'occupied')
+        self.clock.advance()
+        self.runtime.on_message('vision', 'N02', dict(camera_id='milk-shelf', capture_id='old-generation',
+            captured_at=self.clock(), shelf_id='N02', slots=[slot(n) for n in range(5, 9)]), 0)
+        self.assertEqual(self.runtime.inventory.snapshot()['slots'][4]['state'], 'unknown')
+        self.runtime.tick()
+        self.assertFalse(self.runtime.mqtt.orders)
+        self.camera('N02', 'milk-shelf', [slot(n) for n in range(5, 9)], capture='fresh')
+        self.runtime.tick()
+        self.assertEqual(len(self.runtime.mqtt.orders), 1)
+
+    def test_reordered_state_does_not_erase_newer_evidence_and_malformed_revokes_it(self):
+        current = self.runtime._current(ROBOT)
+        self.assertIsNotNone(current)
+        self.runtime.on_message('state', ROBOT, dict(current, ts=self.clock() - 20), 1)
+        self.assertEqual(self.runtime._current(ROBOT), current)
+        self.runtime.on_invalid('state', ROBOT, 0)
+        self.assertEqual(self.runtime._current(ROBOT), current)
+        self.runtime.on_invalid('state', ROBOT, 1)
+        self.assertIsNone(self.runtime._current(ROBOT))
+        self.feed_initial()
+        self.runtime.tick()
+        self.assertFalse(self.runtime.mqtt.orders)
+        self.state('N07')
+        self.runtime.tick()
+        self.assertEqual(len(self.runtime.mqtt.orders), 1)
+
+    def test_offline_state_does_not_project_until_online_and_then_ages_out(self):
+        self.runtime.on_message('conn', ROBOT, 'offline', 1)
+        self.state('N07')
+        self.assertIsNone(self.runtime._current(ROBOT))
+        data = self.runtime.twin.events_since()[1][0]['data']
+        self.assertEqual(data['status'], 'offline')
+        self.assertFalse(data['position_valid'])
+
+        self.runtime.on_message('conn', ROBOT, 'online', 1)
+        self.assertIsNotNone(self.runtime._current(ROBOT))
+        data = self.runtime.twin.events_since()[1][0]['data']
+        self.assertEqual(data['status'], 'idle')
+        self.assertTrue(data['position_valid'])
+
+        self.clock.now += self.runtime.state_max_age + 0.1
+        self.runtime.tick()
+        self.assertNotIn(ROBOT, self.runtime.states)
+        data = self.runtime.twin.events_since()[1][0]['data']
+        self.assertEqual(data['status'], 'stale')
+        self.assertFalse(data['position_valid'])
+
+    def test_active_leg_ignores_previous_parked_state_but_blocks_wrong_release(self):
+        self.feed_initial()
+        self.runtime.tick()
+        _, order = self.runtime.mqtt.orders[0]
+        self.state('N07')
+        self.runtime.tick()
+        self.assertEqual(self.runtime.routes.active()[0]['state'], 'published')
+
+        self.clock.advance()
+        state = dict(self.runtime._current(ROBOT), ts=self.clock(), status='MOVING',
+                     order_id=order['order_id'], seq=2, released_until=order['released_until'])
+        self.runtime.on_message('state', ROBOT, state, 1)
+        self.runtime.tick()
+        self.assertEqual(self.runtime.routes.active()[0]['state'], 'blocked')
+        self.assertTrue(self.runtime.routes.list_occupancy())
+        self.assertEqual(self.runtime.inventory.snapshot()['jobs'][0]['state'], 'unknown')
+
+    def test_active_leg_blocks_robot_moving_under_different_order(self):
+        self.feed_initial()
+        self.runtime.tick()
+        self.clock.advance()
+        self.runtime.on_message('state', ROBOT, dict(self.runtime._current(ROBOT),
+            ts=self.clock(), status='MOVING', order_id='unrelated', seq=1, released_until='D07'), 1)
+        self.runtime.tick()
+        self.assertEqual(self.runtime.routes.active()[0]['state'], 'blocked')
+        self.assertTrue(self.runtime.routes.list_occupancy())
+        self.assertEqual(self.runtime.inventory.snapshot()['jobs'][0]['state'], 'unknown')
+
+    def test_newer_source_contradiction_before_mqtt_enqueue_blocks_pickup(self):
+        self.feed_initial()
+        original = self.runtime.mqtt.publish_order
+
+        def publish(*args, **kwargs):
+            self.camera('N01', 'source', [slot(n) for n in range(1, 5)], capture='source-removed')
+            return original(*args, **kwargs)
+
+        self.runtime.mqtt.publish_order = publish
+        self.runtime.tick()
+        self.assertFalse(self.runtime.mqtt.orders)
+        self.assertEqual(self.runtime.routes.active()[0]['state'], 'blocked')
+        snapshot = self.runtime.inventory.snapshot()
+        self.assertEqual(snapshot['jobs'][0]['state'], 'unknown')
+        self.assertEqual({row['slot_id'] for row in snapshot['claims']}, {1, 5})
+
+    def test_newer_destination_contradiction_before_mqtt_enqueue_blocks_delivery(self):
+        self.feed_initial()
+        self.runtime.tick()
+        _, pickup = self.runtime.mqtt.orders[0]
+        original = self.runtime.mqtt.publish_order
+
+        def publish(robot, order, **kwargs):
+            if order['action_at_end']['type'] == 'place':
+                self.camera('N02', 'milk-shelf', [slot(5, 'tissue'), slot(6), slot(7), slot(8)],
+                            capture='destination-occupied')
+            return original(robot, order, **kwargs)
+
+        self.runtime.mqtt.publish_order = publish
+        self.finish_leg(pickup, [slot(n) for n in range(1, 5)], 'milk')
+        self.assertEqual(len(self.runtime.mqtt.orders), 1)
+        self.assertEqual(self.runtime.routes.active()[0]['state'], 'blocked')
+        snapshot = self.runtime.inventory.snapshot()
+        self.assertEqual(snapshot['jobs'][0]['state'], 'unknown')
+        self.assertEqual({row['slot_id'] for row in snapshot['claims']}, {1, 5})
+
+    def test_unattempted_stale_claim_is_cancelled_instead_of_permanent_pending(self):
+        self.feed_initial()
+        self.state('N07', capable=False)
+        self.runtime.tick()
+        self.assertEqual(len(self.runtime.inventory.pending_jobs()), 1)
+        self.clock.now += 6
+        self.state('N07', capable=False)
+        self.runtime.tick()
+        self.assertFalse(self.runtime.inventory.pending_jobs())
+        snapshot = self.runtime.inventory.snapshot()
+        self.assertEqual(snapshot['jobs'][0]['state'], 'cancelled')
+        self.assertFalse(snapshot['claims'])
+
+    def test_route_witness_edges_must_match_the_reserved_map(self):
+        routes = self.runtime.routes
+        self.assertTrue(routes.park(ROBOT, 'session-1', 'N07', 'E11'))
+        route = plan_field_route(MAP, map_ref='mat_ssafy_v3@v0', incoming_edge='E11', goal='D01')
+        wrong = route._replace(edge_ids=route.edge_ids[:-1] + ('E11',))
+        with self.assertRaisesRegex(AllocationConflict, 'direction evidence'):
+            routes.prepare('job-test', 'pick', ROBOT, 'session-1', 1, wrong,
+                           {'type': 'pick', 'slot_id': 1, 'product_type': 'milk'}, 'wrong', self.clock())
+        self.assertFalse(routes.active())
+        self.assertFalse(routes.list_occupancy())
+
+    def test_route_block_between_verification_and_finish_keeps_occupancy(self):
+        routes = self.runtime.routes
+        self.assertTrue(routes.park(ROBOT, 'session-1', 'N07', 'E11'))
+        route = plan_field_route(MAP, map_ref='mat_ssafy_v3@v0', incoming_edge='E11', goal='D01')
+        order = routes.prepare('job-test', 'reposition', ROBOT, 'session-1', 1, route,
+                               {'type': 'none'}, 'reposition', self.clock())
+        routes.attempt(order['order_id'])
+        routes.acknowledged(order['order_id'])
+        event = dict(type='rear_clear', event_id='done', robot_session='session-1',
+                     order_id=order['order_id'], seq=1, map_id=order['map_id'], stopped_at='D01',
+                     cleared_resources=[list(x) for x in occurrence_clearance(MAP, order['nodes'], 0)])
+        state = dict(robot_session='session-1', map_id=order['map_id'], order_id=order['order_id'],
+                     last_node='D01', released_until='D01', seq=1, status='IDLE', error=None,
+                     edge=None, next_node=None, task=None, carrying=None)
+        original = routes.verify_completion
+
+        def verify_then_block(*args, **kwargs):
+            leg = original(*args, **kwargs)
+            routes.block(order['order_id'])
+            return leg
+
+        routes.verify_completion = verify_then_block
+        before = routes.list_occupancy()
+        with self.assertRaises(AllocationConflict):
+            routes.finish(order['order_id'], event, state, None)
+        self.assertEqual(routes.list_occupancy(), before)
+        self.assertEqual(routes.idle()[ROBOT]['node'], 'N07')
+        self.assertEqual(routes.active()[0]['state'], 'blocked')
+        altered = dict(MAP, revision='unrecognized')
+        with self.assertRaisesRegex(AllocationConflict, 'map identity differs'):
+            LiveRouteStore(routes.path, altered)
 
     def test_second_parked_robot_is_reserved_in_existing_allocation_journal(self):
         routes = self.runtime.routes

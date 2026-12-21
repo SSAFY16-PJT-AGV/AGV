@@ -118,6 +118,7 @@ class LiveTwinProbe:
         self.place_delta = False
         self.moving_samples = 0
         self.state_samples = 0
+        self.unavailable_samples = 0
 
     @property
     def stage(self):
@@ -138,6 +139,17 @@ class LiveTwinProbe:
 
     def _state(self, data):
         agv, node, status = data.get('agv_id'), data.get('current_node'), data.get('status')
+        if data.get('position_valid') is False:
+            if (not isinstance(agv, str) or agv not in ROBOTS or node not in ('', None)
+                    or status not in ('offline', 'stale', 'error', 'unknown')
+                    or any(data.get(key) is not None for key in ('x', 'y', 'yaw', 'battery', 'carrying'))
+                    or data.get('battery_known') is not False):
+                raise ProbeError('invalid native status-only robot.state')
+            self.state[agv] = dict(data)
+            if agv == self.agv_id:
+                self.state_samples += 1
+                self.unavailable_samples += 1
+            return
         if (not isinstance(agv, str) or agv not in ROBOTS or not isinstance(node, str) or node not in self.map
                 or status not in ('idle', 'moving', 'waiting', 'working', 'error')
                 or not _number(data.get('x'), -1000, 1000) or not _number(data.get('y'), -1000, 1000)
@@ -238,6 +250,7 @@ class LiveTwinProbe:
                     confirmed_inventory_deltas={'grab': self.grab_delta, 'place': self.place_delta},
                     final_slots=slots, carrying=self.carrying[self.agv_id], visited_nodes=list(self.visited_nodes),
                     robot_state_samples=self.state_samples, moving_state_samples=self.moving_samples,
+                    unavailable_state_samples=self.unavailable_samples,
                     last_robot_state=self.state.get(self.agv_id))
 
 

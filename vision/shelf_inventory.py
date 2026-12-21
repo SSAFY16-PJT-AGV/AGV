@@ -63,14 +63,41 @@ def _capture_time(captured_at):
         raise ValueError('Invalid capture time')
 
 
-def _read_calibration(path):
+def _read_color_image(path):
+    """Read image bytes independently of OpenCV's filesystem path encoding."""
     import cv2
+    import numpy as np
+
+    try:
+        encoded = np.frombuffer(Path(path).read_bytes(), dtype=np.uint8)
+        return cv2.imdecode(encoded, cv2.IMREAD_COLOR) if encoded.size else None
+    except (OSError, cv2.error):
+        return None
+
+
+def save_calibration_image(path, image):
+    """Create a reference or preview once, including Windows Unicode paths."""
+    import cv2
+
     path = Path(path)
-    config = json.loads(path.read_text(encoding='utf-8'))
+    try:
+        ok, encoded = cv2.imencode(path.suffix, image)
+        if not ok:
+            return False
+        with path.open('xb') as output:
+            output.write(encoded.tobytes())
+        return True
+    except (OSError, cv2.error):
+        return False
+
+
+def _read_calibration(path):
+    path = Path(path)
+    config = json.loads(path.read_text(encoding='utf-8-sig'))
     reference = config.get('empty_reference') if isinstance(config, dict) else None
     if not isinstance(reference, str) or not reference:
         raise ValueError('empty_reference must name a local known-empty reference image')
-    image = cv2.imread(str(path.parent / reference), cv2.IMREAD_COLOR)
+    image = _read_color_image(path.parent / reference)
     if image is None:
         raise ValueError('Cannot read the configured empty reference image')
     return config, image
@@ -238,10 +265,9 @@ class ShelfInventory:
 
 def inspect_reference(path):
     """Report actual image size and marker corners from a calibration photo."""
-    import cv2
     from agv.perception.aruco import detect
 
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    image = _read_color_image(path)
     if image is None:
         raise ValueError('Cannot read the reference photo')
     return {'frame_size': [image.shape[1], image.shape[0]],
@@ -270,7 +296,7 @@ def check_config(path, preview_out=None):
             cv2.line(image, point, ((x0 + x1) // 2, y1 - 1), colour, 2)
             cv2.putText(image, str(slot_id), (x0 + 4, y0 + 24),
                         cv2.FONT_HERSHEY_SIMPLEX, .8, colour, 2)
-        if not cv2.imwrite(str(preview_out), image):
+        if not save_calibration_image(preview_out, image):
             raise RuntimeError('Cannot save calibration preview')
     return {'camera_id': inventory.camera_id, 'shelf_id': inventory.shelf_id,
             'frame_size': [inventory.width, inventory.height],

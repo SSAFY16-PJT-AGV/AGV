@@ -69,7 +69,7 @@ def state_message(robot_id, state, mapping, layout):
     data = {'agv_id': mapping[robot_id], 'mode': 'external', 'status': state['status'].lower(),
             'current_node': pose['current_node'], 'x': pose['x'], 'y': pose['y'], 'yaw': pose['yaw'],
             'battery': None if battery is None else battery * 100,
-            'battery_known': battery is not None, 'carrying': PRODUCTS.get(carrying)}
+            'battery_known': battery is not None, 'carrying': PRODUCTS.get(carrying), 'position_valid': True}
     return _message('robot.state', data)
 
 
@@ -134,6 +134,7 @@ class LiveTwin:
         self._revision = 0
         self._history = deque(maxlen=history_size)
         self._states = {}
+        self._unavailable = {}
         self._state_floor = dict.fromkeys(self.mapping.values(), 0)
         self._slots = {}
         self._actions = {}
@@ -146,9 +147,10 @@ class LiveTwin:
         message = state_message(robot_id, payload, self.mapping, self.layout)
         with self._lock:
             if message is None:
-                self._states.pop(robot_id, None)
-                self._state_floor[self.mapping[robot_id]] = self._revision
+                status = 'error' if payload.get('status') == 'ERROR' or payload.get('error') else 'unknown'
+                self._mark_unavailable(robot_id, status)
                 return False
+            self._unavailable.pop(robot_id, None)
             self._states[robot_id] = (self._clock(), message)
             self._append(message)
             return True
@@ -190,32 +192,55 @@ class LiveTwin:
     def invalidate(self):
         """Lose live robot evidence without erasing durable inventory."""
         with self._lock:
-            self._states.clear()
-            self._state_floor = dict.fromkeys(self.mapping.values(), self._revision)
+            for robot_id in self.mapping:
+                self._mark_unavailable(robot_id, 'offline')
 
-    def invalidate_robot(self, robot_id):
-        """Lose one robot's live evidence on an explicit offline report."""
+    def invalidate_robot(self, robot_id, *, status='unknown'):
+        """Lose one robot's live evidence on missing or invalid observations."""
+        if status not in ('offline', 'stale', 'error', 'unknown'):
+            raise ValueError('invalid unavailable robot status')
         with self._lock:
-            self._states.pop(robot_id, None)
             if robot_id in self.mapping:
-                self._state_floor[self.mapping[robot_id]] = self._revision
+                self._mark_unavailable(robot_id, status)
+
+    def _mark_unavailable(self, robot_id, status):
+        """Invalidate coordinates and report status without inventing a pose."""
+        self._states.pop(robot_id, None)
+        message = _message('robot.state', {'agv_id': self.mapping[robot_id], 'mode': 'external',
+                                            'status': status, 'current_node': '', 'position_valid': False,
+                                            'battery': None, 'battery_known': False})
+        if message != self._unavailable.get(robot_id):
+            self._state_floor[self.mapping[robot_id]] = self._revision
+            self._unavailable[robot_id] = message
+            self._append(message)
+
+    def _expire_states(self, now):
+        expired = [robot_id for robot_id, (received, _message) in self._states.items()
+                   if not 0 <= now - received <= TTL]
+        for robot_id in expired:
+            self._mark_unavailable(robot_id, 'stale')
 
     def events_since(self, revision=None):
         """Return a revision and messages atomically, or report a client gap."""
         with self._lock:
+            now = self._clock()
+            self._expire_states(now)
             if revision is None:
-                now = self._clock()
                 messages = [m for _slot_id, m in sorted(self._slots.items()) if m is not None]
-                messages.extend(m for _id, (received, m) in sorted(self._states.items()) if 0 <= now - received <= TTL)
+                for robot_id in sorted(self.mapping):
+                    if robot_id in self._states:
+                        messages.append(self._states[robot_id][1])
+                    elif robot_id in self._unavailable:
+                        messages.append(self._unavailable[robot_id])
             elif (type(revision) is not int or not 0 <= revision <= self._revision
                   or (self._history and revision < self._history[0][0] - 1)):
                 raise LiveTwinGap('projection event history unavailable')
             else:
-                now = self._clock()
                 live_ids = {self.mapping[robot] for robot, (received, _message) in self._states.items()
                             if 0 <= now - received <= TTL}
                 messages = [m for seq, received, m in self._history
                             if seq > revision and (m['type'] != 'robot.state'
+                            or m['data'].get('position_valid') is False
                             or (0 <= now - received <= TTL and m['data']['agv_id'] in live_ids
                                 and seq > self._state_floor[m['data']['agv_id']]))]
             return self._revision, copy.deepcopy(messages)

@@ -34,7 +34,7 @@ aMQTT는 `websockets` 의존성 버전이 관제 서버와 다르므로 별도�
 |---|---|---|
 | 우유 보충 (기본) | `--scenario warehouse-milk` | N01 슬롯 1 → N02 슬롯 5 |
 | 휴지 보충 | `--scenario warehouse-sort` | N01 슬롯 2 → N03 슬롯 9 |
-| 고객 매대 보충 디버깅 | `--scenario customer-restock` | N02 슬롯 5 → N06 슬롯 21 |
+| 고객 매대 보충 | `--scenario customer-restock` | N02 슬롯 5 → N06 슬롯 21 |
 
 직접 실행해 대기 시간이나 포트를 조정할 수 있다.
 
@@ -42,11 +42,28 @@ aMQTT는 `websockets` 의존성 버전이 관제 서버와 다르므로 별도�
 .\.venv\Scripts\python.exe -m server.tools.live_pipeline_demo --scenario warehouse-milk --web-port 8788 --start-delay 20 --hold-seconds 120
 ```
 
+실제 Mosquitto 실행 파일과 OpenSSL이 준비돼 있으면 TLS와 장비별 권한을 구성한
+시험 브로커를 사용할 수 있다. `--broker-host`에 관제 PC의 실제 사설 IPv4를
+지정하면 각 시험 프로세스가 해당 네트워크 주소로 MQTT 접속한다. 인증서와
+시험 전용 계정은 새 임시 폴더에서 생성하고 검증이 끝나면 제거한다.
+
+```powershell
+.\.venv\Scripts\python.exe -m server.tools.live_pipeline_demo --scenario customer-restock `
+  --mosquitto-exe 'C:\path\to\mosquitto.exe' --openssl-exe 'C:\path\to\openssl.exe' `
+  --broker-host 192.168.0.11 --web-port 8788
+```
+
+이 경우 MQTT 통신은 실제 PC 네트워크 주소와 TLS·ACL을 사용하며 카메라·JETANK는
+가상 장비다. 교육장의 실제 장비를 연결하려면 [Pi 없는 실물 연결](pi_free_field.md)을 활용한다.
+
 성공 기준은 중앙 관제의 `completed`, 집기·적재 결과 각각 `done`, 출발 슬롯
 `empty`, 도착 슬롯 `occupied`와 올바른 품목, 활성 경로와 슬롯 예약 각각 0건,
 가상 창고 및 Unreal 메시지의 최종 재고 일치다. 우유 시나리오는 기존
 `/ws/vision/n02`의 네 마커 상태 및 카메라 상품 수까지 검증한다.
 `data/live-demo-날짜-시간/run.json`의 `passed: true`로 확인할 수 있다.
+
+현장 구성과 같이 N02 고정 카메라 하나로 입고→보관→고객 매대까지 연속으로
+실행하는 [자동 관측 및 연속 물류 검증](live_continuous_demo.md)도 준비돼 있다.
 
 가상 카메라는 픽업 주문을 감지하면 송신을 중지한다. 고정된 초기 영상이
 완료된 로봇 재고를 덮어쓰지 않도록 하는 시험 동작이다. 따라서 N02 카메라
@@ -89,9 +106,9 @@ $env:AGV_TWIN_UNREAL_TOKEN = .\.venv\Scripts\python.exe -c "import secrets; prin
 완료됐다. 우유 시나리오는 8000번 포트에서 Unreal Origin/토큰 헤더를 적용한
 웹소켓으로도 한 번 더 완료됐다.
 
-고객 매대 N02→N06 시나리오는 D02 집기까지 성공했으나 기존 매트
-시뮬레이터에서 J07 역방향 분기 인식이 어긋나 `nav_off_route`로 종료됐다.
-서버는 불명 작업에 대해 해당 경로와 두 슬롯의 예약을 유지했다. 오전 첫
-현장 검증은 N01→N02 경로로 실행하고 해당 역방향 분기는 별도로 점검한다.
+초기 고객 매대 N02→N06 시험에서 확인한 J07 역방향 분기 및 목적지 선반 진입
+문제를 수정했다. 이후 실제 Mosquitto TLS 브로커를 PC의 LAN IP에 실행하고
+N02 슬롯 5→N06 슬롯 21을 완료했다. 30개 선반 간 서버 계산 경로의 가상 주행과
+가상 카메라·팔을 이용한 30개 집기/적재 시나리오도 통과했다.
 실물 카메라 보정, 실물 팔 구동, 실제 Unreal 3D 표시 및 물리 주행은 현장 장비
 준비 후 검증한다.

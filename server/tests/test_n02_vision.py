@@ -134,6 +134,13 @@ class N02VisionTests(unittest.TestCase):
         os.environ['AGV_OBSERVATION_API_TOKEN'] = 'x' * 32
         auth = (b'authorization', b'Bearer ' + b'x' * 32)
         self.assertEqual(self.socket([origin, unreal])[0]['type'], 'websocket.close')
+        same_host = (b'origin', b'http://127.0.0.1:8788')
+        wrong_port = (b'origin', b'http://127.0.0.1:8789')
+        self.assertEqual(self.socket([same_host, unreal, auth])[0]['type'], 'websocket.accept')
+        self.assertEqual(self.socket([wrong_port, unreal, auth])[0]['type'], 'websocket.close')
+        self.assertEqual(self.socket([same_host, auth])[0]['type'], 'websocket.close')
+        self.assertEqual(self.socket([same_host, unreal, auth, (b'forwarded', b'for=127.0.0.1')])[0]['type'],
+                         'websocket.close')
         events = self.socket([origin, unreal, auth], send_command=True)
         self.assertEqual(events[0]['type'], 'websocket.accept')
         self.assertEqual(json.loads(events[1]['text']),

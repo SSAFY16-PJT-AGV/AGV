@@ -1,4 +1,4 @@
-"""Loopback-only virtual JETANK using the real robot MQTT and task stack.
+"""Virtual JETANK using the real robot MQTT and task stack with an isolated broker.
 
 The existing mat simulator supplies the camera and wheel physics and the
 warehouse simulator supplies the shelf camera and virtual arm. The central
@@ -14,6 +14,7 @@ import time
 from agv.link import LinkController, MqttLink
 from agv.nav import NavMap, Navigator
 from sim.mat import task_demo
+from sim.live_demo_network import isolated_mqtt_settings
 
 
 START_POSES = {
@@ -70,7 +71,7 @@ def initial_navigation(raw, start, incoming_edge, start_pose=None):
 
 def _check_isolation(port, robot_id):
     if type(port) is not int or not 1024 <= port <= 65535 or port in (1883, 8883):
-        raise ValueError('an explicit isolated loopback test port is required')
+        raise ValueError('an explicit isolated test port is required')
     if not isinstance(robot_id, str) or not re.fullmatch(r'physical-test-[A-Za-z0-9_.-]{1,36}', robot_id):
         raise ValueError('the virtual robot ID must start with physical-test-')
 
@@ -194,6 +195,8 @@ def run_peer(port, robot_id, start, incoming_edge, inventory, out, *, max_time=3
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, required=True)
+    parser.add_argument('--broker-host', default='127.0.0.1')
+    parser.add_argument('--broker-tls', action='store_true', help='use dedicated test MQTT TLS credentials from the environment')
     parser.add_argument('--robot-id', default='physical-test-1')
     parser.add_argument('--start', default='N07')
     parser.add_argument('--incoming-edge', default='E11')
@@ -209,9 +212,18 @@ def main():
     pose = tuple(float(v) for v in args.start_pose.split(',')) if args.start_pose else None
     if pose is not None and (len(pose) != 3 or not all(math.isfinite(v) for v in pose)):
         parser.error('start pose requires three finite numbers')
+    try:
+        connection = isolated_mqtt_settings(args.broker_host, tls=args.broker_tls)
+    except ValueError as error:
+        parser.error(str(error))
+
+    def link_factory(robot_id, _default_host, port):
+        return MqttLink(robot_id, port=port, **connection)
+
     report = run_peer(args.port, args.robot_id, args.start, args.incoming_edge,
                       read_inventory(args.inventory), args.out, max_time=args.max_time,
-                      speed=args.speed, seed=args.seed, start_pose=pose, stop_file=args.stop_file)
+                      speed=args.speed, seed=args.seed, start_pose=pose, stop_file=args.stop_file,
+                      link_factory=link_factory)
     print(json.dumps(report, ensure_ascii=False), flush=True)
     return 0 if report['finish_reason'] == 'peer_finished' else 1
 

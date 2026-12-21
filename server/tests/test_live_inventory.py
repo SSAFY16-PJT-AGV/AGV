@@ -150,12 +150,82 @@ class LiveInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'different content'):
             self.store.record_task_result('physical-1', conflict)
 
+    def test_verified_actions_finish_despite_later_camera_occlusion(self):
+        self.observe('N01', 'source', ['milk', 'empty', 'empty', 'empty'])
+        self.observe('N02', 'milkcam', ['empty'] * 4)
+        self.observe('N06', 'out', ['empty'] * 4)
+        job = self.store.plan_replenishment()
+        job = self.store.claim_job(job['job_id'], 'physical-1', 'session-1', 'pickup-1', 'deliver-1')
+
+        self.now += 1
+        picked = self.result(job, True, event='pick')
+        self.now += .1
+        self.observe('N01', 'source', ['empty'] * 4)
+        self.now += .1
+        self.observe('N01', 'source', ['unknown', 'empty', 'empty', 'empty'])
+        self.assertEqual(self.store.record_task_result('physical-1', picked)['state'], 'carried')
+        source = self.store.snapshot()['slots'][0]
+        self.assertEqual((source['state'], source['observer'], source['observed_at']),
+                         ('unknown', 'camera:source', self.now))
+        self.assertEqual(len(self.store.snapshot()['claims']), 2)
+
+        self.store.mark_delivery_dispatched(job['job_id'])
+        self.now += 1
+        placed = self.result(job, False, event='place')
+        # An equal timestamp unknown also cannot invent a known camera view.
+        self.observe('N02', 'milkcam', ['unknown', 'empty', 'empty', 'empty'])
+        self.assertEqual(self.store.record_task_result('physical-1', placed)['state'], 'completed')
+        destination = self.store.snapshot()['slots'][4]
+        self.assertEqual((destination['state'], destination['observer'], destination['observed_at']),
+                         ('unknown', 'camera:milkcam', self.now))
+        self.assertFalse(self.store.snapshot()['claims'])
+        self.assertIsNone(self.store.plan_shipment('milk'))
+
+        self.now += .1
+        self.observe('N02', 'milkcam', ['milk', 'empty', 'empty', 'empty'])
+        shipment = self.store.plan_shipment('milk')
+        self.assertEqual((shipment['source_slot_id'], shipment['destination_slot_id']), (5, 21))
+
+    def test_newer_known_contradiction_still_blocks_verified_task(self):
+        self.restock_setup()
+        job = self.store.plan_replenishment()
+        job = self.store.claim_job(job['job_id'], 'physical-1', 'session-1', 'pickup-1', 'deliver-1')
+        self.now += 1
+        picked = self.result(job, True, event='pick')
+        self.now += .1
+        self.observe('N01', 'source', ['milk', 'milk', 'egg', 'unknown'])
+        outcome = self.store.record_task_result('physical-1', picked)
+        self.assertEqual(outcome['state'], 'unknown')
+        self.assertIn('contradicts', outcome['reason'])
+        self.assertEqual(self.store.snapshot()['slots'][0]['state'], 'occupied')
+        self.assertEqual(len(self.store.snapshot()['claims']), 2)
+
+    def test_later_occlusion_cannot_hide_a_newer_known_contradiction(self):
+        self.restock_setup()
+        job = self.store.plan_replenishment()
+        job = self.store.claim_job(job['job_id'], 'physical-1', 'session-1', 'pickup-1', 'deliver-1')
+        self.now += 1
+        picked = self.result(job, True, event='pick')
+        self.now += .1
+        self.observe('N01', 'source', ['milk', 'milk', 'egg', 'unknown'])
+        self.now += .1
+        self.observe('N01', 'source', ['unknown', 'milk', 'egg', 'unknown'])
+        outcome = self.store.record_task_result('physical-1', picked)
+        self.assertEqual(outcome['state'], 'unknown')
+        self.assertIn('contradicts', outcome['reason'])
+        self.assertEqual(self.store.snapshot()['slots'][0]['state'], 'unknown')
+        self.assertEqual(len(self.store.snapshot()['claims']), 2)
+
     def test_failed_or_unverified_task_stays_unknown_and_retains_both_claims(self):
         self.restock_setup()
         job = self.store.plan_replenishment()
         job = self.store.claim_job(job['job_id'], 'physical-1', 'session-1', 'pickup-1', 'deliver-1')
         self.now += 1
         invalid = self.result(job, True, verified=False)
+        self.now += .1
+        self.observe('N01', 'source', ['unknown', 'milk', 'egg', 'unknown'])
+        with self.assertRaisesRegex(ValueError, 'bound robot'):
+            self.store.record_task_result('physical-2', invalid)
         self.assertEqual(self.store.record_task_result('physical-1', invalid)['state'], 'unknown')
         self.assertEqual(len(self.store.snapshot()['claims']), 2)
         with self.assertRaisesRegex(ValueError, 'never-assigned'):

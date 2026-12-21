@@ -28,14 +28,15 @@ def _reject_constant(_value):
     raise ValueError('invalid JSON constant')
 
 
-def review_robot_acl(manifest, *, isolated_reconciliation=False):
+def review_robot_acl(manifest, *, isolated_reconciliation=False, live_inventory=False):
     """Return discrepancies in declared robot grants against the proposal.
 
     Fields are intentionally strict. A match proves only that the supplied
     declaration matches these example topic rules, not what a broker enforces.
     """
-    if type(isolated_reconciliation) is not bool:
-        raise ValueError('reconciliation profile must be explicitly selected')
+    if (type(isolated_reconciliation) is not bool or type(live_inventory) is not bool
+            or isolated_reconciliation and live_inventory):
+        raise ValueError('select at most one explicit robot topic profile')
     if not isinstance(manifest, dict) or set(manifest) != {'robots'}:
         raise ValueError('invalid manifest')
     robots = manifest['robots']
@@ -54,8 +55,8 @@ def review_robot_acl(manifest, *, isolated_reconciliation=False):
             raise ValueError('robot IDs and principals must be unique')
         identifiers.add(robot_id)
         principals.add(principal)
-        expected = {'publish': {'agv/{}/{}'.format(robot_id, suffix)
-                                for suffix in ('state', 'event', 'conn')},
+        reports = ('state', 'event', 'conn', 'task', 'shelf') if live_inventory else ('state', 'event', 'conn')
+        expected = {'publish': {'agv/{}/{}'.format(robot_id, suffix) for suffix in reports},
                     'subscribe': {'agv/{}/order'.format(robot_id)}}
         if isolated_reconciliation:
             expected['publish'].add('agv/{}/reconcile/response'.format(robot_id))
@@ -77,8 +78,10 @@ def review_robot_acl(manifest, *, isolated_reconciliation=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Offline comparison of a proposed robot topic matrix')
-    parser.add_argument('--isolated-reconciliation', action='store_true',
-                        help='include opt-in isolated team reconciliation topics')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--isolated-reconciliation', action='store_true',
+                          help='include opt-in isolated team reconciliation topics')
+    profiles.add_argument('--live-inventory', action='store_true', help='include live task and shelf report topics')
     parser.add_argument('manifest', help='path to a JSON proposal (no credentials)')
     args = parser.parse_args(argv)
     try:
@@ -88,12 +91,17 @@ def main(argv=None):
             raise ValueError('manifest too large')
         manifest = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_pairs,
                               parse_constant=_reject_constant)
-        issues = review_robot_acl(manifest, isolated_reconciliation=args.isolated_reconciliation)
+        issues = review_robot_acl(manifest, isolated_reconciliation=args.isolated_reconciliation,
+                                  live_inventory=args.live_inventory)
     except (OSError, UnicodeError, ValueError, RecursionError):
         print(json.dumps({'error': 'invalid proposal'}), file=sys.stderr)
         return 2
-    print(json.dumps({'scope': 'offline_proposal_only',
-                      'profile': 'isolated_reconciliation_v1' if args.isolated_reconciliation else 'baseline',
+    profile = 'baseline'
+    if args.isolated_reconciliation:
+        profile = 'isolated_reconciliation_v1'
+    elif args.live_inventory:
+        profile = 'live_inventory_v1'
+    print(json.dumps({'scope': 'offline_proposal_only', 'profile': profile,
                       'matches_proposal': not issues,
                       'issues': issues}, ensure_ascii=True))
     return 1 if issues else 0

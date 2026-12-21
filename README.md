@@ -86,6 +86,8 @@ JETSON_01_SSH_TARGET=jetbot@jetson.example.invalid
 
 라즈베리파이 없이 실제 관제 서버의 자동 보충을 확인하려면 [통합 검증 절차](server/docs/live_pipeline_demo.md)를 따라 `start-live-demo.cmd`를 실행한다.
 
+Pi 대신 교육장 PC의 MQTT 브로커·USB 카메라에 실제 장비를 연결할 때는 [Pi 없는 실물 연결 절차](server/docs/pi_free_field.md)를 따른다.
+
 ## 구성
 
 [설계 문서 v0.3](docs/design.md)을 기준으로 팀에서 담당하는 구성요소와 관련 자료를 정리했습니다.

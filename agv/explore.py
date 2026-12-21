@@ -236,36 +236,45 @@ def _make_tasks(a, cfg, rid, note):
 
 def _start_link(a, cfg, nav, nmap, runner, logger):
     """serve: MQTT 연결과 주문 처리기. 실패하면 (None, None)."""
-    from .link import LinkController, LinkUnavailable, MqttLink, settings_from
+    from .link import LinkController, MqttLink, settings_from
     from .link.battery import make_battery
     lc = cfg.get("link") or {}
-    st = settings_from(lc)
-    if a.mqtt_host:
-        st["host"] = a.mqtt_host
-    if a.mqtt_port:
-        st["port"] = a.mqtt_port
     res = getattr(a, "settings", None)
     rid = (res.robot if res is not None else None) or lc.get("robot_id") or cfg["robot"].get("id", "agv1")
 
     def note(msg, **kw):
         logger.log("note", runner._odo(), msg=msg, **kw)
+    link, complete = None, False
     try:
+        st = settings_from(lc)
+        if a.mqtt_host:
+            st["host"] = a.mqtt_host
+        if a.mqtt_port:
+            st["port"] = a.mqtt_port
         link = MqttLink(rid, st["host"], st["port"], st["username"], st["password"], st["tls_ca"],
-                        st["keepalive"]).start()
-    except (LinkUnavailable, ValueError) as e:
-        print(u"MQTT 연결을 못 만들었어요: %s" % e)
+                        st["keepalive"])
+        link.start()
+        tasks = _make_tasks(a, cfg, rid, note) if getattr(a, "tasks", False) else None
+        ctl = LinkController(link, nav, nmap.raw, start_node=a.start, waiting=lc.get("waiting", "zones"),
+                             state_hz=lc.get("state_hz", 5.0), link_loss_s=lc.get("link_loss_s", 1.0),
+                             resume_after_reconnect=bool(lc.get("resume_after_reconnect", False)),
+                             battery=make_battery(lc), log=note, tasks=tasks)
+        ctl.attach(runner)
+        ok = link.wait_connected(5.0)
+        print(u"MQTT %s:%d %s, 로봇 %s, 맵 %s - 첫 주문을 기다려요(첫 노드 %s)" % (
+            st["host"], st["port"], u"연결됨" if ok else u"아직 연결 안 됨(계속 다시 시도)", rid,
+            ctl.book.map_ref, a.start))
+        complete = True
+        return ctl, link
+    except (OSError, RuntimeError, ValueError, ImportError) as e:
+        print(u"MQTT 연결 또는 작업 준비를 못 했어요: %s" % e)
         return None, None
-    tasks = _make_tasks(a, cfg, rid, note) if getattr(a, "tasks", False) else None
-    ctl = LinkController(link, nav, nmap.raw, start_node=a.start, waiting=lc.get("waiting", "zones"),
-                         state_hz=lc.get("state_hz", 5.0), link_loss_s=lc.get("link_loss_s", 1.0),
-                         resume_after_reconnect=bool(lc.get("resume_after_reconnect", False)),
-                         battery=make_battery(lc), log=note, tasks=tasks)
-    ctl.attach(runner)
-    ok = link.wait_connected(5.0)
-    print(u"MQTT %s:%d %s, 로봇 %s, 맵 %s - 첫 주문을 기다려요(첫 노드 %s)" % (
-        st["host"], st["port"], u"연결됨" if ok else u"아직 연결 안 됨(계속 다시 시도)", rid,
-        ctl.book.map_ref, a.start))
-    return ctl, link
+    finally:
+        if link is not None and not complete:
+            try:
+                link.stop()
+            except (OSError, RuntimeError):
+                pass
 
 
 def main(argv=None):
@@ -384,7 +393,8 @@ def main(argv=None):
     if a.mode != "passive":
         try:
             motors = make_motors(cfg)
-        except RuntimeError as e:
+            motors.stop()
+        except (OSError, RuntimeError, ValueError, ImportError) as e:
             cam.close()
             print(u"모터를 못 열었어요: %s" % e)
             return 1
@@ -424,13 +434,6 @@ def main(argv=None):
                            speedcal=_speedcal(a, cfg))
     _note_camera_calib(cfg, logger, runner, res.calib_path)
     ctl = link = None
-    if a.mode == "serve":
-        ctl, link = _start_link(a, cfg, nav, nmap, runner, logger)
-        if ctl is None:
-            runner.stop("link_unavailable")
-    if arm_res is not None:
-        logger.log("note", runner._odo(), msg="arm_pose", saved=arm_res["saved"], pose=arm_res["pose"],
-                   diff_deg=arm_res["diff"], ok=arm_res["ok"])
     writer = None
     period = 1.0 / a.fps
     t_start = time.time()
@@ -438,19 +441,28 @@ def main(argv=None):
     last_print = 0.0
     n = 0
     fps_meas = 0.0
-    print(u"결과 폴더: " + out)
     held_since = None
     try:
+        if a.mode == "serve":
+            ctl, link = _start_link(a, cfg, nav, nmap, runner, logger)
+            if ctl is None:
+                runner.stop("link_unavailable")
+        if arm_res is not None:
+            logger.log("note", runner._odo(), msg="arm_pose", saved=arm_res["saved"], pose=arm_res["pose"],
+                       diff_deg=arm_res["diff"], ok=arm_res["ok"])
+        t_start = last = time.time()
+        print(u"결과 폴더: " + out)
         while not runner.finished:
             frame = cam.read()
             if frame is None:
                 if video_mode:
                     runner.stop("video_end")
                     break
-                if ctl is not None:
-                    motors.set(0, 0)
+                if a.mode != "passive":
+                    motors.stop()
                     runner.stop("camera_unavailable")
-                    ctl.step()
+                    if ctl is not None:
+                        ctl.step()
                     break
                 continue
             now = time.time()

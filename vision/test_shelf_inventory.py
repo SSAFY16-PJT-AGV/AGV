@@ -12,7 +12,7 @@ except ImportError:
     cv2 = np = None
 
 from vision import n02_publisher
-from vision.shelf_inventory import SHELVES, ShelfInventory, check_config, inspect_reference
+from vision.shelf_inventory import SHELVES, ShelfInventory, check_config, inspect_reference, save_calibration_image
 
 
 def marker(image, mid, x, y, size=60):
@@ -131,24 +131,25 @@ class ShelfInventoryTests(unittest.TestCase):
                 folder = Path(folder)
                 cv2.imwrite(str(folder / 'empty.png'), frame)
                 path = folder / 'camera.json'
-                path.write_text(json.dumps(config), encoding='utf-8')
+                path.write_text(json.dumps(config), encoding='utf-8-sig' if shelf == 'N01' else 'utf-8')
                 self.inventory = ShelfInventory.load(path)
                 settled = self.settle(frame)
                 self.assertEqual(tuple(slot_states(settled)), SHELVES[shelf])
                 self.assertTrue(all(s['state'] == 'empty' for s in settled['slots']))
 
     def test_offline_calibration_inspection_and_labeled_preview(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(prefix='카메라-') as folder:
             folder = Path(folder)
-            photo = folder / 'empty.png'
-            cv2.imwrite(str(photo), self.reference)
-            config = folder / 'camera.json'
-            config.write_text(json.dumps(self.config), encoding='utf-8')
+            photo = folder / '빈선반.png'
+            self.assertTrue(save_calibration_image(photo, self.reference))
+            self.assertFalse(save_calibration_image(photo, self.reference))
+            config = folder / '카메라.json'
+            config.write_text(json.dumps({**self.config, 'empty_reference': photo.name}), encoding='utf-8-sig')
             report = inspect_reference(photo)
             self.assertEqual(report['frame_size'], [800, 480])
             self.assertEqual(sorted(m['id'] for m in report['markers']), [5, 6, 7, 8])
             self.assertTrue(all(m['shortest_side_px'] > 40 for m in report['markers']))
-            preview = folder / 'preview.png'
+            preview = folder / '확인.png'
             checked = check_config(config, preview)
             self.assertTrue(all(s['empty_reference_ready'] for s in checked['slots']))
             self.assertTrue(preview.is_file())

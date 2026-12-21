@@ -1,10 +1,12 @@
 """Publish fixed-camera marker telemetry and optionally calibrated shelf stock."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import time
 
 from vision.n02_publisher import MARKERS, make_sender, observation
@@ -41,6 +43,51 @@ def camera_device(root=Path('/sys/class/video4linux')):
         raise RuntimeError('Expected one Logitech C270 capture device, found %d. '
                            'Check ls -l /dev/v4l/by-id/ on Pi.' % len(devices))
     return devices[0]
+
+
+def camera_source(device, index, *, windows):
+    if index is not None and (type(index) is not int or not 0 <= index <= 99):
+        raise ValueError('--camera-index must be between 0 and 99')
+    if windows:
+        if device is not None or index is None:
+            raise ValueError('Windows camera capture requires an explicit --camera-index')
+        return index, 'camera%d' % index
+    source = str(Path(device).resolve()) if device else (
+        '/dev/video%d' % index if index is not None else camera_device())
+    if not source.startswith('/dev/video') or not Path(source).name[5:].isdigit():
+        raise ValueError('--device must identify a V4L2 capture device')
+    return source, Path(source).name
+
+
+@contextmanager
+def camera_lock(path, *, windows):
+    """Serialize publishers that own the same camera or the legacy N02 feed."""
+    if windows:
+        import msvcrt
+
+        with path.open('a+b') as handle:
+            if handle.tell() == 0:
+                handle.write(b'\0')
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise RuntimeError('A publisher for this camera is already running') from None
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with path.open('a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('A publisher for this camera is already running') from None
+        yield
 
 
 def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None):
@@ -95,67 +142,84 @@ def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None):
 
 def save_reference(cap, path):
     """An operator-requested local known-empty calibration image, not a stream."""
-    import cv2
+    from vision.shelf_inventory import save_calibration_image
     if path.exists():
         raise ValueError('Reference image already exists')
     for _ in range(30):
         if not cap.grab():
             raise RuntimeError('Camera frame unavailable')
     ok, image = cap.retrieve()
-    if not ok or image is None or not cv2.imwrite(str(path), image):
+    if not ok or image is None or not save_calibration_image(path, image):
         raise RuntimeError('Could not save calibration image')
     print('Reference image saved locally: %dx%d' % (image.shape[1], image.shape[0]), flush=True)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--start', action='store_true')
     mode.add_argument('--reference-out', type=Path, help='save one operator-confirmed empty reference image locally')
     parser.add_argument('--inventory-config', type=Path, help='calibrated fixed-camera shelf JSON')
-    parser.add_argument('--device', help='explicit V4L2 device path (otherwise detect the C270)')
-    parser.add_argument('--mqtt-host', default=os.getenv('MQTT_HOST', '127.0.0.1'))
-    parser.add_argument('--mqtt-port', type=int, default=os.getenv('MQTT_PORT', '1883'))
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument('--device', help='explicit V4L2 device path (otherwise detect the C270 on Linux)')
+    camera.add_argument('--camera-index', type=int, help='explicit USB camera index on Windows or Linux')
+    parser.add_argument('--windows-backend', choices=('dshow', 'msmf'), default='dshow',
+                        help='Windows OpenCV capture backend')
+    parser.add_argument('--mqtt-settings', type=Path, help='explicit MQTT settings for a PC USB camera')
+    parser.add_argument('--mqtt-host')
+    parser.add_argument('--mqtt-port', type=int)
     parser.add_argument('--clock-base', type=float, help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    if not 1 <= args.mqtt_port <= 65535:
-        parser.error('Invalid broker port')
+    args = parser.parse_args(argv)
     if args.reference_out and args.inventory_config:
         parser.error('--reference-out and --inventory-config are separate modes')
     import cv2
-    import fcntl
-    device = str(Path(args.device).resolve()) if args.device else camera_device()
-    if not device.startswith('/dev/video'):
-        parser.error('--device must identify a V4L2 capture device')
+    windows = sys.platform == 'win32'
+    try:
+        device, lock_name = camera_source(args.device, args.camera_index, windows=windows)
+    except ValueError as exc:
+        parser.error(str(exc))
+    backend = cv2.CAP_V4L2
+    if windows:
+        backend = cv2.CAP_DSHOW if args.windows_backend == 'dshow' else cv2.CAP_MSMF
     inventory = None
     if args.inventory_config is not None:
         from vision.shelf_inventory import ShelfInventory
         inventory = ShelfInventory.load(args.inventory_config)
     send = send_inventory = None
     if args.start:
-        connection = dict(host=args.mqtt_host, username=os.getenv('MQTT_USERNAME'),
-                          password=os.getenv('MQTT_PASSWORD'), tls_ca=os.getenv('MQTT_TLS_CA'))
+        settings = dict(os.environ)
+        if args.mqtt_settings is not None:
+            from dotenv import dotenv_values
+
+            settings.update({key: value for key, value in
+                             dotenv_values(args.mqtt_settings.resolve(strict=True), interpolate=False).items()
+                             if value is not None})
+        host = args.mqtt_host or settings.get('MQTT_HOST', '127.0.0.1')
+        try:
+            port = args.mqtt_port if args.mqtt_port is not None else int(settings.get('MQTT_PORT', '1883'))
+        except ValueError:
+            parser.error('Invalid broker port')
+        if not 1 <= port <= 65535:
+            parser.error('Invalid broker port')
+        connection = dict(host=host, username=settings.get('MQTT_USERNAME'),
+                          password=settings.get('MQTT_PASSWORD'), tls_ca=settings.get('MQTT_TLS_CA'))
         if inventory is None or inventory.shelf_id == 'N02':
-            send = make_sender(args.mqtt_port, **connection)
+            send = make_sender(port, **connection)
         if inventory is not None:
-            send_inventory = make_sender(args.mqtt_port, topic='vision/shelf/' + inventory.shelf_id,
+            send_inventory = make_sender(port, topic='vision/shelf/' + inventory.shelf_id,
                                          **connection)
     clock = time.time if args.clock_base is None else lambda: args.clock_base + time.monotonic()
     # Protect the capture device. The original N02 lock also prevents a race
     # with a marker-only sender from an older installation.
-    lock_dir = Path(os.environ.get('XDG_RUNTIME_DIR') or Path.home())
-    locks = [lock_dir / ('.agv-shelf-' + Path(device).name + '.lock')]
+    lock_dir = Path(tempfile.gettempdir()) if windows else Path(os.environ.get('XDG_RUNTIME_DIR') or Path.home())
+    locks = [lock_dir / ('.agv-shelf-' + lock_name + '.lock')]
     if inventory is None or inventory.shelf_id == 'N02':
         locks.append(lock_dir / '.n02-camera.lock')
     with ExitStack() as stack:
         for lock in locks:
-            handle = stack.enter_context(lock.open('a'))
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RuntimeError('A publisher for this camera is already running')
+            stack.enter_context(camera_lock(lock, windows=windows))
         print('%s C270: %s' % (inventory.shelf_id if inventory else 'N02', device), flush=True)
-        cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        cap = cv2.VideoCapture(device, backend)
         try:
             if not cap.isOpened():
                 raise RuntimeError('C270 unavailable: check camera permissions and other users')

@@ -22,7 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _pairs(items):
@@ -150,7 +153,7 @@ class LiveRuntime:
             self.twin = LiveTwin({r: v['twin_id'] for r, v in self.robots.items()})
             factory = transport_factory or LiveMqtt.from_env
             self.mqtt = factory(robots, cameras, on_message=self.on_message,
-                                on_disconnect=self.on_disconnect, enabled=True)
+                                on_disconnect=self.on_disconnect, on_invalid=self.on_invalid, enabled=True)
         except BaseException:
             self.lease.close()
             raise
@@ -203,51 +206,77 @@ class LiveRuntime:
                     self.inventory.mark_unknown(job['job_id'], 'live MQTT connection lost')
         self.wake.set()
 
+    def _invalidate_robot(self, robot, reason, *, connection=False, status='unknown'):
+        self.states.pop(robot, None)
+        if connection:
+            self.online.pop(robot, None)
+        self.twin.invalidate_robot(robot, status=status)
+        for leg in self.routes.active():
+            if leg['robot'] == robot:
+                self._block(leg, reason)
+        for job in self.inventory.snapshot()['jobs']:
+            if job['robot_id'] == robot and job['state'] in ('picking', 'carried', 'placing'):
+                self.inventory.mark_unknown(job['job_id'], reason)
+
+    def on_invalid(self, kind, source, generation):
+        """A live malformed packet invalidates that device's preceding evidence."""
+        with self.lock:
+            if generation != self.mqtt.generation or not self.mqtt.ready:
+                return
+            self.last_error = 'invalid live {} report from {}'.format(kind, source)
+            if kind == 'vision':
+                self.inventory.invalidate_observations(source)
+                self._project_inventory()
+            else:
+                self._invalidate_robot(source, self.last_error, connection=kind == 'conn')
+        self.wake.set()
+
     def on_message(self, kind, source, payload, generation):
         with self.lock:
+            if generation != self.mqtt.generation or not self.mqtt.ready:
+                return
             if kind == 'vision':
                 try:
                     self.inventory.ingest('vision/shelf/' + source, payload)
                 except ValueError as exc:
                     self.last_error = str(exc)
+                    self.inventory.invalidate_observations(source)
+                    self._project_inventory()
                     return
                 self._project_inventory()
             elif kind == 'conn':
+                previous = self.online.get(source)
                 self.online[source] = (generation, payload == 'online')
                 if payload != 'online':
-                    self.states.pop(source, None)
-                    self.twin.invalidate_robot(source)
-                    for leg in self.routes.active():
-                        if leg['robot'] == source:
-                            self._block(leg, 'physical robot disconnected')
-                    for job in self.inventory.snapshot()['jobs']:
-                        if job['robot_id'] == source and job['state'] in ('picking', 'carried', 'placing'):
-                            self.inventory.mark_unknown(job['job_id'], 'physical robot disconnected')
+                    self._invalidate_robot(source, 'physical robot disconnected', status='offline')
+                elif previous != (generation, True):
+                    # A state sample may reach us before the connection report.
+                    # Project it only when both belong to the current generation.
+                    state = self._current(source)
+                    if state is not None:
+                        self.twin.robot_state(source, state)
             elif kind == 'state':
-                if payload.get('map_id') != self.map_ref or not self._timestamp_fresh(payload.get('ts')):
-                    self.states.pop(source, None)
-                    self.twin.invalidate_robot(source)
-                    return
                 session = payload['robot_session']
                 if session in self.retired_sessions.get(source, set()):
                     return
                 prior_session = self.state_sessions.get(source)
+                previous = self.state_times.get((source, session))
+                # An out-of-order sample cannot refresh or invalidate a newer
+                # accepted sample. A new session or malformed newer state can.
+                if previous is not None and _finite(payload.get('ts')) and payload['ts'] <= previous:
+                    return
+                if payload.get('map_id') != self.map_ref or not self._timestamp_fresh(payload.get('ts')):
+                    self._invalidate_robot(source, 'physical state map or timestamp differs',
+                                           status='stale' if payload.get('map_id') == self.map_ref else 'unknown')
+                    return
                 if prior_session is not None and prior_session != session:
                     self.retired_sessions.setdefault(source, set()).add(prior_session)
-                    for leg in self.routes.active():
-                        if leg['robot'] == source:
-                            self._block(leg, 'physical robot session changed')
-                    for job in self.inventory.snapshot()['jobs']:
-                        if job['robot_id'] == source and job['state'] in ('picking', 'carried', 'placing'):
-                            self.inventory.mark_unknown(job['job_id'], 'physical robot session changed')
-                    self.twin.invalidate_robot(source)
-                previous = self.state_times.get((source, session))
-                if previous is not None and payload['ts'] <= previous:
-                    return
+                    self._invalidate_robot(source, 'physical robot session changed')
                 self.state_sessions[source] = session
                 self.state_times[source, session] = payload['ts']
                 self.states[source] = (generation, self.monotonic(), payload)
-                self.twin.robot_state(source, payload)
+                if self.online.get(source) == (generation, True):
+                    self.twin.robot_state(source, payload)
             elif kind in ('event', 'task', 'shelf'):
                 leg = self.routes.leg(payload['order_id'])
                 if leg is None or leg['robot'] != source or leg['session'] != payload['robot_session']:
@@ -264,22 +293,30 @@ class LiveRuntime:
     def _timestamp_fresh(self, stamp):
         return _finite(stamp) and -1 <= self.clock() - stamp <= self.state_max_age
 
+    def _state_fresh(self, row):
+        return (row[0] == self.mqtt.generation
+                and 0 <= self.monotonic() - row[1] <= self.state_max_age
+                and self._timestamp_fresh(row[2].get('ts')))
+
     def _current(self, robot):
         row = self.states.get(robot)
         generation = self.mqtt.generation
-        if (row is None or row[0] != generation or self.online.get(robot) != (generation, True)
-                or not 0 <= self.monotonic() - row[1] <= self.state_max_age
-                or not self._timestamp_fresh(row[2].get('ts'))):
+        if row is None or self.online.get(robot) != (generation, True) or not self._state_fresh(row):
             return None
         return row[2]
 
     @staticmethod
     def _at_idle(state, node, expected_order, carrying):
-        return (state is not None and state.get('status') == 'IDLE' and not state.get('error')
+        required = {'status', 'error', 'rejected', 'task', 'last_node', 'order_id', 'edge',
+                    'next_node', 'carrying', 'seq', 'released_until'}
+        return (isinstance(state, dict) and required.issubset(state)
+                and state.get('status') == 'IDLE' and not state.get('error')
                 and state.get('rejected') is None and state.get('task') is None
                 and state.get('last_node') == node and state.get('order_id') == expected_order
                 and state.get('edge') is None and state.get('next_node') is None
-                and state.get('carrying') == carrying)
+                and state.get('carrying') == carrying
+                and (state['seq'] is None and state['released_until'] is None if expected_order is None
+                     else type(state['seq']) is int and state['seq'] == 1 and state['released_until'] == node))
 
     def _register_robots(self):
         parked = self.routes.idle()
@@ -304,18 +341,34 @@ class LiveRuntime:
         return all(robot in self.routes.idle() and self._current(robot) is not None for robot in self.robots)
 
     def _settle(self):
+        parked = self.routes.idle()
         for leg in self.routes.active():
             if leg['state'] == 'blocked':
                 continue
             state = self._current(leg['robot'])
             if (leg['generation'] != self.mqtt.generation or state is None
-                    or state['robot_session'] != leg['session'] or state.get('error')
+                    or state['robot_session'] != leg['session'] or state.get('error') or state.get('status') == 'ERROR'
                     or self.clock() - leg['created'] > self.leg_timeout):
                 self._block(leg, 'physical state/connection expired or changed; route retained')
                 continue
             rejected = state.get('rejected') or {}
             if rejected.get('order_id') == leg['order_id']:
                 self._block(leg, 'physical robot rejected order')
+                continue
+            order = leg['order']
+            if state.get('order_id') == leg['order_id']:
+                if type(state.get('seq')) is not int or state['seq'] != 1 or state.get('released_until') != order['released_until']:
+                    self._block(leg, 'physical release changed beyond the reserved order')
+                    continue
+            else:
+                # The robot need not have received the new order yet. It may
+                # still report its previously verified parked state; it must
+                # never be moving or working under a different order.
+                previous = parked.get(leg['robot'])
+                carrying = order['action_at_end'].get('product_type') if leg['phase'] == 'place' else None
+                if (previous is None or previous['session'] != leg['session']
+                        or not self._at_idle(state, previous['node'], previous['last_order'], carrying)):
+                    self._block(leg, 'physical state differs from both previous idle and reserved order')
                 continue
             if leg['state'] != 'published':
                 continue
@@ -428,7 +481,8 @@ class LiveRuntime:
         try:
             if phase == 'pick':
                 self.inventory.claim_job(job['job_id'], robot, session, pickup, delivery,
-                                         allow_held_observation=self.routes.finished_reposition(job['job_id']))
+                                         allow_held_observation=self.routes.finished_reposition(
+                                             job['job_id'], robot=robot, session=session, generation=generation))
             else:
                 self.inventory.mark_delivery_dispatched(job['job_id'])
         except ValueError:
@@ -485,6 +539,10 @@ class LiveRuntime:
         """Leave a source spur after observing it; the existing robot needs a moving order."""
         if self.routes.finished_reposition(job['job_id']):
             return None
+        try:
+            self.inventory.verify_pickup_claim(job['job_id'])
+        except ValueError:
+            return None
         for robot, parked in self.routes.idle().items():
             if parked['node'] != job['source_node']:
                 continue
@@ -510,13 +568,33 @@ class LiveRuntime:
                 leg = self.routes.leg(order['order_id'])
                 parked = self.routes.idle().get(robot)
                 state = self._current(robot)
+                if leg is None:
+                    return False
                 carrying = order['action_at_end'].get('product_type') if leg['phase'] == 'place' else None
                 capability = 'observe' if leg['phase'] == 'observe' else 'pick_place'
-                return bool(self.dispatch_enabled and not self.stopped.is_set() and leg['state'] == 'uncertain'
-                            and parked and self.mqtt.generation == generation
-                            and self._at_idle(state, parked['node'], parked['last_order'], carrying)
-                            and state['robot_session'] == leg['session']
-                            and (state.get('task_capabilities') or {}).get(capability) is True)
+                if not (self.dispatch_enabled and not self.stopped.is_set() and leg['state'] == 'uncertain'
+                        and parked and self.mqtt.generation == generation
+                        and self._at_idle(state, parked['node'], parked['last_order'], carrying)
+                        and state['robot_session'] == leg['session']
+                        and (state.get('task_capabilities') or {}).get(capability) is True):
+                    return False
+                # Camera or shelf evidence can change while the fresh MQTT
+                # publisher is connecting. Recheck the exact physical claims
+                # under the same enqueue fence as the robot position.
+                try:
+                    if leg['phase'] == 'pick':
+                        self.inventory.verify_pickup_claim(leg['job_id'], robot_id=robot,
+                            robot_session=leg['session'], order_id=leg['order_id'],
+                            allow_held_observation=self.routes.finished_reposition(leg['job_id'],
+                                robot=robot, session=leg['session'], generation=generation))
+                    elif leg['phase'] == 'place':
+                        self.inventory.verify_delivery_claim(leg['job_id'], robot, leg['session'], leg['order_id'])
+                    elif leg['phase'] == 'reposition':
+                        self.inventory.verify_pickup_claim(leg['job_id'])
+                except ValueError as exc:
+                    self.last_error = str(exc)
+                    return False
+                return True
         try:
             result = self.mqtt.publish_order(robot, order, expected_generation=generation, can_publish=still_ready,
                                              publish_guard=lambda: self.lock)
@@ -536,6 +614,10 @@ class LiveRuntime:
         with self.lock:
             if not self.mqtt.ready:
                 return
+            for robot, row in tuple(self.states.items()):
+                if not self._state_fresh(row):
+                    status = 'offline' if self.online.get(robot) == (row[0], False) else 'stale'
+                    self._invalidate_robot(robot, 'physical state expired; route retained', status=status)
             self._settle()
             self._project_inventory()
             if (not self.dispatch_enabled or not self._register_robots()
@@ -548,6 +630,19 @@ class LiveRuntime:
                         break
             if not command:
                 pending = self.inventory.pending_jobs()
+                active_repositions = {leg['job_id'] for leg in self.routes.active() if leg['phase'] == 'reposition'}
+                for job in pending:
+                    if job['job_id'] in active_repositions:
+                        continue
+                    try:
+                        self.inventory.verify_pickup_claim(job['job_id'],
+                            allow_held_observation=self.routes.finished_reposition(job['job_id']))
+                    except ValueError:
+                        # Unassigned pairs have no pickup publication attempt.
+                        # Expired/contradictory claims must not prevent further
+                        # shelf observation or block all subsequent jobs.
+                        self.inventory.cancel_reserved(job['job_id'])
+                pending = self.inventory.pending_jobs()
                 if not pending:
                     # Customer vacancies have priority over upstream sorting.
                     for product in PRODUCT_SHELVES:
@@ -559,6 +654,8 @@ class LiveRuntime:
                         job = self.inventory.plan_replenishment(threshold=self.target)
                         pending = [job] if job is not None else []
                 for job in pending:
+                    if job['job_id'] in active_repositions:
+                        continue
                     command = self._prepare(job, 'pick')
                     if command:
                         break
@@ -566,7 +663,7 @@ class LiveRuntime:
                         command = self._prepare_reposition(job)
                         if command:
                             break
-                if not command and not pending:
+                if not command and not self.inventory.pending_jobs():
                     command = self._prepare_observation()
         if command:
             self._publication(command)

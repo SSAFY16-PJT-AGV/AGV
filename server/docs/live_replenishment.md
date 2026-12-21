@@ -11,6 +11,8 @@
 
 ## 실행 구성
 
+Pi가 없는 현장에서는 [직접 MQTT 브로커·PC USB 카메라 연결](pi_free_field.md) 절차를 사용한다.
+
 서버 의존성은 기존 `server/requirements.txt`를 사용한다. 실제 장비에 연결하기
 전에는 [예시 설정](../examples/live_replenishment.json)의 `dispatch_enabled`
 를 `false`로 유지한다. 예시의 시작 노드와 진입 간선은 실제 로봇의 배치·방향을

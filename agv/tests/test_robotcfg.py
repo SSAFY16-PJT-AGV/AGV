@@ -114,7 +114,9 @@ class TestWrite(_Sandbox):
         self.assertIn("physical-1", d["_note"])
         bak = R.update(p, lambda u: u["geom"].update({"ctrl_ahead_mm": 150}), "physical-1")
         self.assertTrue(os.path.exists(bak))
+        self.assertEqual(R.read_json(bak), d)
         self.assertEqual(R.read_json(p)["geom"]["ctrl_ahead_mm"], 150)
+        self.assertFalse(os.path.exists(p + ".tmp"))
         self.assertEqual(R.read_json(R.BASE_PATH)["geom"]["ctrl_ahead_mm"], 116)   # 공통 파일은 그대로
 
     def test_save_pose_goes_to_robot_file(self):

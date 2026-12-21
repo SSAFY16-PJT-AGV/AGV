@@ -112,8 +112,28 @@ def _robot(data, kind):
     if not _identifier(data.get('robot_session')) or not _identifier(data.get('map_id')):
         raise ValueError('robot session and map are required')
     if kind == 'state':
-        if (not _number(data.get('ts')) or data.get('status') not in ('IDLE', 'MOVING', 'WAITING', 'WORKING', 'ERROR')
+        required = {'ts', 'map_id', 'robot_session', 'status', 'last_node', 'edge', 'next_node',
+                    'carrying', 'task', 'order_id', 'seq', 'released_until', 'error', 'rejected'}
+        edge = data.get('edge')
+        order, seq, released = data.get('order_id'), data.get('seq'), data.get('released_until')
+        capabilities = data.get('task_capabilities')
+        if (not required.issubset(data)
+                or not _number(data.get('ts')) or data.get('status') not in ('IDLE', 'MOVING', 'WAITING', 'WORKING', 'ERROR')
                 or (data.get('last_node') is not None and not _identifier(data['last_node']))
+                or (data.get('next_node') is not None and not _identifier(data['next_node']))
+                or (edge is not None and (not isinstance(edge, list) or len(edge) != 2
+                                           or any(not _identifier(node) for node in edge)))
+                or (data['carrying'] is not None and (not isinstance(data['carrying'], str)
+                                                     or data['carrying'] not in PRODUCT_MARKERS))
+                or (data['task'] is not None and not isinstance(data['task'], dict))
+                or (data['error'] is not None and not isinstance(data['error'], str))
+                or (data['rejected'] is not None and not isinstance(data['rejected'], dict))
+                or (order is None and (seq is not None or released is not None))
+                or (order is not None and (not _identifier(order) or type(seq) is not int
+                                           or seq < 1 or not _identifier(released)))
+                or (capabilities is not None and (not isinstance(capabilities, dict)
+                    or set(capabilities) != {'observe', 'pick_place'}
+                    or any(type(value) is not bool for value in capabilities.values())))
                 or (data.get('battery') is not None and not (_number(data['battery']) and data['battery'] <= 1))):
             raise ValueError('invalid robot state')
         return
@@ -160,13 +180,15 @@ class LiveMqtt:
     """Field transport with an explicit allowlist and reconnect generation.
 
     ``on_message(kind, source, payload, generation)`` is called for live,
-    structurally validated packets. ``source`` is the robot ID or shelf ID.
+    structurally validated packets, plus retained connection reports.
+    ``source`` is the robot ID or shelf ID. Retained connection reports are
+    transport observations only; a robot still needs a fresh live state.
     Callers must check that generation, session, order and occupancy still
     match their journal. ``on_disconnect(generation)`` invalidates old proofs.
     The callback must be quick and persist QoS 1 effects before returning.
     """
     def __init__(self, host, port, robots, cameras, *, on_message, on_disconnect,
-                 enabled=False, security=None, client_factory=None):
+                 enabled=False, security=None, client_factory=None, on_invalid=None):
         if enabled is not True:
             raise ValueError('explicit live MQTT enablement required')
         if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
@@ -177,7 +199,8 @@ class LiveMqtt:
         if (not isinstance(cameras, dict) or not cameras
                 or any(not _shelf_id(shelf) or not _device_id(camera) for shelf, camera in cameras.items())):
             raise ValueError('explicit camera-to-shelf allowlist required')
-        if not callable(on_message) or not callable(on_disconnect):
+        if (not callable(on_message) or not callable(on_disconnect)
+                or on_invalid is not None and not callable(on_invalid)):
             raise ValueError('live MQTT callbacks are required')
         self.host, self.port = host, port
         self.robots, self.cameras = frozenset(robots), dict(cameras)
@@ -187,7 +210,7 @@ class LiveMqtt:
         username, _password, tls_ca = self.security
         if host.lower() not in ('127.0.0.1', '::1', 'localhost') and not (username and tls_ca):
             raise ValueError('non-loopback live broker requires MQTT_USERNAME and MQTT_TLS_CA')
-        self._on_packet, self._on_lost = on_message, on_disconnect
+        self._on_packet, self._on_lost, self._on_invalid = on_message, on_disconnect, on_invalid
         self._factory = client_factory or _new_client
         self._topics = {f'agv/{robot}/{kind}': (kind, robot, qos)
                         for robot in self.robots for kind, qos in ROBOT_TOPICS.items()}
@@ -199,6 +222,7 @@ class LiveMqtt:
         self._ready = threading.Event()
         self._generation = 0
         self._pending_mid = None
+        self._early_conn = {}
         self._attempts = set()
 
     @classmethod
@@ -253,6 +277,7 @@ class LiveMqtt:
                 return None
             self._connected = False
             self._pending_mid = None
+            self._early_conn.clear()
             self._ready.clear()
             self._generation += 1
             generation = self._generation
@@ -294,6 +319,7 @@ class LiveMqtt:
         self._break_connection(client)
 
     def _subscribed_callback(self, client, _userdata, mid, reasons, _properties):
+        reports = None
         with self._lock:
             if client is not self._receiver or not self._connected or mid != self._pending_mid:
                 return
@@ -301,9 +327,18 @@ class LiveMqtt:
             if (len(reasons) == len(self._subscriptions)
                     and all(not reason.is_failure and reason.value == qos
                             for reason, (_topic, qos) in zip(reasons, self._subscriptions))):
+                reports = tuple(self._early_conn.items())
+                self._early_conn.clear()
+                generation = self._generation
                 self._ready.set()
-                return
-        self._break_connection(client)
+        if reports is None:
+            self._break_connection(client)
+            return
+        try:
+            for robot, value in reports:
+                self._on_packet('conn', robot, value, generation)
+        except Exception:
+            self._break_connection(client)
 
     def _disconnected_callback(self, client, _userdata, _flags, _reason, _properties):
         self._invalidate(client)
@@ -325,15 +360,33 @@ class LiveMqtt:
         with self._lock:
             ready = client is self._receiver and self.ready
             generation = self._generation
+            pending = client is self._receiver and self._connected and self._pending_mid is not None
+        name = getattr(message, 'topic', None)
+        topic = self._topics.get(name) if isinstance(name, str) else None
         if not ready:
-            # SUBACK may lag a retained replay. Discard retained data, but do
-            # not acknowledge a live event before the subscription is granted.
+            # MQTT permits retained or live publications before SUBACK. A
+            # robot may already be online when we start, and its conn message
+            # is published only on connect. Buffer this observational report
+            # for the pending generation, but never use an early state/order.
+            if (pending and topic is not None and topic[0] == 'conn'
+                    and type(message.retain) is bool and type(message.qos) is int and message.qos == 1
+                    and message.payload in (b'online', b'offline')):
+                buffered = False
+                with self._lock:
+                    if (client is self._receiver and self._pending_mid is not None
+                            and self._generation == generation):
+                        self._early_conn[topic[1]] = message.payload.decode('ascii')
+                        buffered = True
+                if buffered:
+                    self._ack(client, message)
+                    return
+            # Other retained data is historical, not a live observation.
             if client is self._receiver and message.retain is True:
                 self._ack(client, message)
             return
         try:
-            topic = self._topics.get(message.topic)
-            if (topic is None or message.retain is not False
+            if (topic is None or type(message.retain) is not bool
+                    or message.retain and topic[0] != 'conn'
                     or type(message.qos) is not int or message.qos != topic[2]
                     or not isinstance(message.payload, bytes) or not 0 < len(message.payload) <= MAX_PAYLOAD):
                 raise ValueError('invalid or non-live MQTT delivery')
@@ -349,9 +402,17 @@ class LiveMqtt:
                 else:
                     _robot(data, kind)
         except (AttributeError, TypeError, ValueError, RecursionError, OverflowError):
-            # Malformed deliveries are discarded; they never reach the runtime.
-            if client is self._receiver:
-                self._ack(client, message)
+            # A malformed *live* report from an allowed topic invalidates its
+            # previous evidence. It may not leave a stale good observation as
+            # authorization to enqueue another movement.
+            try:
+                if (self._on_invalid is not None and topic is not None and message.retain is False
+                        and type(message.qos) is int and message.qos == topic[2]):
+                    self._on_invalid(topic[0], topic[1], generation)
+                if client is self._receiver:
+                    self._ack(client, message)
+            except Exception:
+                self._break_connection(client)
             return
         with self._lock:
             if client is not self._receiver or not self.ready or generation != self._generation:

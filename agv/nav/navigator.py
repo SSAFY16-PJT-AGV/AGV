@@ -49,6 +49,7 @@ ExploreRunner가 탐색 정책(topo/explorer.py)과 똑같이 부른다(on_patch
 표준 라이브러리만 쓴다. Python 3.6 호환.
 """
 import collections
+import math
 
 from .navmap import FWD, REV
 
@@ -98,6 +99,7 @@ class Navigator(object):
         self._stop = None
         self._early = None          # 미리 정지를 요청한 목표 패치(on_patch_early)
         self._dead_now = None
+        self._patch_tee = None       # most recent observed shelf tee (patch, edge, patch odo, tee odo)
         self._choice_ctx = None
         self._pre_split = None
         self.spur = None            # 스퍼 진입 상태 {state: armed|entering|parked|exiting, parent, side, pos, hyps}
@@ -357,6 +359,7 @@ class Navigator(object):
     def _after_new_target(self):
         self._stop = None
         self._early = None
+        self._patch_tee = None
         self._patches_seen = 0
         if self.spur is not None and self.spur["state"] == "armed":
             self.spur = None
@@ -756,7 +759,7 @@ class Navigator(object):
             if self.spur["hyps"] is None:
                 self.spur["hyps"] = list(self.hyps)
             return
-        self._check_arrival(odo, kind)
+        self._check_arrival(odo, kind, side)
 
     def on_patch_early(self, color, pos):
         """runner가 교차 판정 때문에 패치 기록을 보류할 때 부른다. 목표 패치면 정지 위치만 먼저 정한다.
@@ -778,7 +781,7 @@ class Navigator(object):
         self._note("nav_reached_early", node=t)
         self._request_stop(pos, t)
 
-    def _check_arrival(self, odo, kind=None):
+    def _check_arrival(self, odo, kind=None, side=None):
         if self.target is None or self._stop is not None:
             return
         if kind == "patch":
@@ -809,6 +812,13 @@ class Navigator(object):
             if self.spur is None and just and best[0].last == par and self._route_reached(par):
                 self._arm_spur(par, odo)
                 return
+            if (self.spur is not None and self.spur["state"] == "armed" and self.spur["parent"] == par
+                    and self._route_reached(par) and best and all(h.last == par for h in best)
+                    and 0 <= odo - self.spur["pos"] < SPUR_WINDOW_MM):
+                # The early patch event may already have armed the expected
+                # terminal spur. Its mainline continuation is outside the route;
+                # wait for the tee under the existing spur deadline.
+                return
         elif just and best[0].last == self.target and self._route_reached(self.target):
             node = self.target
             if self._early == node:          # 이미 정지를 요청함
@@ -824,6 +834,17 @@ class Navigator(object):
             # 정해진 경로를 벗어남: 예약 안 된 길로 더 가지 않게 바로 선다.
             # 노드에 서 있는 동안(at_node) 늦게 처리된 이벤트(교차 판정으로 보류됐던 스퍼 등)는 보지 않는다
             if all(h.edge not in self.allowed for h in best):
+                u = self._uturn
+                if (kind == "tee" and u is not None and not self._strict_repeat and u["edge"] in self.allowed
+                        and self.route[self._route_pos] == u["node"]
+                        and side is not None and side == self.m.spur_side_at(u["node"], self.m.dir(u["came"]))
+                        and all(h.last == u["node"] and h.came == u["came"] and h.s0 is not None
+                                and -self.stop_offset_mm <= odo - h.s0 <= self.stop_offset_mm + 30.0
+                                for h in best)):
+                    # A delayed patch tee may arrive before the scheduled turn
+                    # at the patch centre. The outgoing route edge becomes
+                    # valid only when the runner actually reports uturned().
+                    return
                 self._request_stop(None, best[0].last or self.target, reason="nav_off_route")
                 self._stop["hold"] = True
                 self._note("nav_off_route", edges=[h.edge for h in best])
@@ -847,6 +868,13 @@ class Navigator(object):
         if sp is not None and sp["state"] == "entering" and sp["hyps"] is None:
             sp["hyps"] = list(self.hyps)
         self._observe("tee", odo, side=side)
+        best = self._best()
+        if len(best) == 1 and not self._spur_busy():
+            h = best[0]
+            if (h.last is not None and h.s0 is not None and self.m.kind(h.last) == "patch"
+                    and side is not None and side == self.m.spur_side_at(h.last, self.m.dir(h.edge))
+                    and 0 <= odo - h.s0 < ABSORB_MM):
+                self._patch_tee = (h.last, h.edge, h.s0, odo)
 
     def on_split(self, choice, odo):
         if self._spur_busy():
@@ -881,6 +909,34 @@ class Navigator(object):
         d, self._dead_now = self._dead_now, None
         return d
 
+    def _reverse_split_after_tee(self, h, odo):
+        """Separate an already observed shelf tee from the nearby reverse junction.
+
+        A forward merge can be obscured by its following patch, so its mapped edge
+        length may be far shorter than the physical distance from the shelf tee.
+        Use the mapped node positions and a distinct tee observation only when
+        the explicit next route node is that reverse split.
+        """
+        tee = self._patch_tee
+        if (tee is None or tee[:3] != (h.last, h.edge, h.s0)
+                or self.route is None or self._strict_repeat
+                or self._route_pos >= self._target_i or self.route[self._route_pos] != h.last
+                or self.m.dir(h.edge) != REV):
+            return False
+        edge = self.m.edges[h.edge]
+        node = edge["to"]
+        if (node != self.route[self._route_pos + 1] or self.m.kind_seen(node, REV) != "split"
+                or edge["len"] >= MERGE_ON_PATCH_MM):
+            return False
+        a, b = self.m.nodes[h.last]["pos"], self.m.nodes[node]["pos"]
+        if a is None or b is None:
+            return False
+        gap = math.hypot(b[0] - a[0], b[1] - a[1])
+        delta = odo - tee[3]
+        # Distinct observations need at least 30 mm separation; tolerate
+        # odometry and detector timing variation relative to the mapped gap.
+        return 30.0 <= gap <= ABSORB_MM and max(30.0, 0.5 * gap) <= delta <= 1.5 * gap
+
     def choose_split(self, odo):
         """갈림길(또는 V자)을 앞에서 봤을 때 갈 쪽. 목표 갈림길 앞에서 대기해야 하면 None."""
         if self._strict_repeat and self._sequence_resume_split:
@@ -910,6 +966,9 @@ class Navigator(object):
             return self.default_side
         interps = []
         for h in self.hyps:
+            if self._reverse_split_after_tee(h, odo):
+                interps.append((h.cost, "split", self.m.edges[h.edge]["to"], h.edge))
+                continue
             d = None if h.s0 is None else odo - h.s0
             hd = self.m.dir(h.edge)
             if h.last is not None and self.m.spur_side_at(h.last, hd) and self.m.kind(h.last) == "patch" \

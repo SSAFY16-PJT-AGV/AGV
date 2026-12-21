@@ -8,6 +8,7 @@ import hashlib
 import json
 
 from server.allocation_store import AllocationStore, AllocationConflict
+from server.field_map_planner import validate_field_route
 from server.field_robot_contract import validate_field_robot_order
 from server.route_occurrence import plan_occurrence_segment, occurrence_clearance
 
@@ -36,6 +37,11 @@ class LiveRouteStore(AllocationStore):
                 db.execute("INSERT INTO allocation_meta VALUES ('live_route_mode','v1')")
             elif mode != ('v1',):
                 raise AllocationConflict('unsupported live route journal')
+            active_map = db.execute("SELECT value FROM allocation_meta WHERE key='active_map'").fetchone()
+            fingerprint = db.execute("SELECT value FROM allocation_meta WHERE key='map_fingerprint'").fetchone()
+            if (active_map is not None and active_map != (self.map_ref,)
+                    or fingerprint is not None and fingerprint != (self.fingerprint,)):
+                raise AllocationConflict('live route map identity differs from the durable journal')
             db.execute('CREATE TABLE IF NOT EXISTS live_idle (robot TEXT PRIMARY KEY, session TEXT NOT NULL, '
                        'node TEXT NOT NULL UNIQUE, incoming TEXT NOT NULL, last_order TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS live_legs (order_id TEXT PRIMARY KEY, '
@@ -87,6 +93,13 @@ class LiveRouteStore(AllocationStore):
         nodes = list(route.nodes)
         if len(nodes) < 2 or len(set(nodes)) != len(nodes):
             raise AllocationConflict('physical whole-leg route must be simple and nonempty')
+        try:
+            if route.map_ref != self.map_ref:
+                raise ValueError('route uses another map')
+            validate_field_route(self.map, map_ref=self.map_ref, incoming_edge=route.incoming_edge,
+                                 nodes=route.nodes, edge_ids=route.edge_ids)
+        except ValueError as exc:
+            raise AllocationConflict('physical route direction evidence is inconsistent') from exc
         segment = plan_occurrence_segment(self.map, nodes, 0)
         if segment.released_until != nodes[-1]:
             raise AllocationConflict('live route requires one complete reserved leg')
@@ -134,10 +147,17 @@ class LiveRouteStore(AllocationStore):
             ids = [r[0] for r in db.execute("SELECT order_id FROM live_legs WHERE state!='finished'")]
         return [self.leg(order_id) for order_id in ids]
 
-    def finished_reposition(self, job_id):
+    def finished_reposition(self, job_id, *, robot=None, session=None, generation=None):
         with closing(self._connect()) as db:
-            return db.execute("SELECT 1 FROM live_legs WHERE job_id=? AND phase='reposition' AND state='finished'",
-                              (job_id,)).fetchone() is not None
+            query = "SELECT 1 FROM live_legs WHERE job_id=? AND phase='reposition' AND state='finished'"
+            parameters = (job_id,)
+            binding = (robot, session, generation)
+            if binding != (None, None, None):
+                if any(value is None for value in binding):
+                    raise ValueError('reposition evidence needs robot, session and generation')
+                query += ' AND robot=? AND session=? AND generation=?'
+                parameters += binding
+            return db.execute(query, parameters).fetchone() is not None
 
     def attempt(self, order_id):
         leg = self.leg(order_id)
@@ -254,10 +274,16 @@ class LiveRouteStore(AllocationStore):
     def finish(self, order_id, event, state, result):
         leg = self.verify_completion(order_id, event, state, result)
         with self._write() as db:
-            outbox = db.execute('SELECT state FROM allocation_outbox WHERE task_id=?', (order_id,)).fetchone()
+            outbox = db.execute('SELECT state,payload FROM allocation_outbox WHERE task_id=?', (order_id,)).fetchone()
             actual = set(db.execute('SELECT kind,resource_id FROM allocation_occupancy WHERE task_id=?',
                                     (order_id,)).fetchall())
-            if outbox != ('acked',) or actual != set(leg['resources']):
+            current = db.execute('SELECT state,route,resources,robot,session,generation,incoming FROM live_legs '
+                                 'WHERE order_id=?', (order_id,)).fetchone()
+            if (outbox is None or outbox[0] != 'acked' or json.loads(outbox[1]) != leg['order']
+                    or actual != set(leg['resources']) or current is None or current[0] != 'published'
+                    or json.loads(current[1]) != leg['order'] or _json(leg['resources']) != current[2]
+                    or current[3:] != (leg['robot'], leg['session'], leg['generation'], leg['incoming'])
+                    or db.execute('SELECT status FROM tasks WHERE task_id=?', (order_id,)).fetchone() != ('ASSIGNED',)):
                 raise AllocationConflict('live order and reserved route disagree')
             end = leg['order']['released_until']
             # The durable parked node takes over the full route's final node.
@@ -270,4 +296,6 @@ class LiveRouteStore(AllocationStore):
             db.execute('DELETE FROM allocation_outbox WHERE task_id=?', (order_id,))
             db.execute('DELETE FROM allocation_jobs WHERE task_id=?', (order_id,))
             db.execute("UPDATE tasks SET status='DONE' WHERE task_id=?", (order_id,))
-            db.execute("UPDATE live_legs SET state='finished' WHERE order_id=? AND state='published'", (order_id,))
+            if db.execute("UPDATE live_legs SET state='finished' WHERE order_id=? AND state='published'",
+                          (order_id,)).rowcount != 1:
+                raise AllocationConflict('live leg changed during completion')

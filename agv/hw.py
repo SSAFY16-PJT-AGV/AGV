@@ -124,6 +124,11 @@ class JetbotMotors(object):
         self.trim = trim            # 직진 시 한쪽으로 쏠리면 보정(+면 왼쪽을 더 세게)
 
     def set(self, left, right):
+        if left == 0.0 and right == 0.0:
+            # A hold, shutdown or camera failure must not be turned into a
+            # rotation by the configured straight-line trim.
+            self.stop()
+            return
         self.robot.set_motors(self.sl * (left + self.trim), self.sr * (right - self.trim))
 
     def stop(self):

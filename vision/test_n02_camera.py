@@ -1,5 +1,9 @@
 """Synthetic N02 frames only. No camera, broker or OpenCV contrib required."""
 import unittest
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 try:
     import cv2
@@ -51,3 +55,43 @@ class CameraTests(unittest.TestCase):
     def test_empty_frame(self):
         from vision.n02_camera import detect_markers
         self.assertEqual(detect_markers(np.full((720, 1280, 3), 255, np.uint8)), [])
+
+    def test_pc_camera_requires_an_explicit_index(self):
+        from vision.n02_camera import camera_source
+
+        self.assertEqual(camera_source(None, 1, windows=True), (1, 'camera1'))
+        self.assertEqual(camera_source(None, 1, windows=False), ('/dev/video1', 'video1'))
+        for device, index in ((None, None), (None, -1), ('/dev/video0', None)):
+            with self.assertRaises(ValueError):
+                camera_source(device, index, windows=True)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows camera locking')
+    def test_windows_camera_lock_prevents_duplicate_publishers(self):
+        from vision.n02_camera import camera_lock
+
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / 'camera.lock'
+            with camera_lock(lock, windows=True):
+                with self.assertRaises(RuntimeError):
+                    with camera_lock(lock, windows=True):
+                        self.fail('duplicate publisher obtained the lock')
+            with camera_lock(lock, windows=True):
+                pass
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows camera backend')
+    def test_windows_reference_uses_selected_usb_camera_and_existing_calibration(self):
+        from vision import n02_camera
+
+        capture = Mock()
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(n02_camera.tempfile, 'gettempdir', return_value=folder), \
+                patch.object(cv2, 'VideoCapture', return_value=capture) as camera, \
+                patch.object(n02_camera, 'save_reference') as reference, \
+                patch.object(n02_camera, 'make_sender') as sender:
+            output = Path(folder) / 'empty.png'
+            n02_camera.main(['--camera-index', '1', '--windows-backend', 'msmf',
+                             '--reference-out', str(output)])
+        camera.assert_called_once_with(1, cv2.CAP_MSMF)
+        reference.assert_called_once_with(capture, output)
+        capture.release.assert_called_once()
+        sender.assert_not_called()

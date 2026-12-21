@@ -19,6 +19,7 @@ from server.tools.twin_multi_test import isolated_environment
 
 ROOT = Path(__file__).resolve().parents[2]
 PATCH = ROOT / 'server/docs/field_nav_sequence_limited.patch'
+TEAM = os.getenv('AGV_FIELD_PATCH_REPO') or os.getenv('AGV_FIELD_REPO')
 
 BROKER = r'''
 import asyncio, logging, os, sys
@@ -82,11 +83,11 @@ finally:
 '''
 
 
-@unittest.skipUnless(os.environ.get('AMQTT_TEST_PATH') and os.environ.get('AGV_FIELD_REPO'),
-                     'requires isolated aMQTT and the team field-run source')
+@unittest.skipUnless(os.environ.get('AMQTT_TEST_PATH') and TEAM,
+                     'requires isolated aMQTT and AGV_FIELD_PATCH_REPO at original ef9e600')
 class FieldRobotAclBehaviorTest(unittest.TestCase):
     def test_denied_event_may_receive_puback_without_reaching_subscriber(self):
-        source = Path(os.environ['AGV_FIELD_REPO']).resolve()
+        source = Path(TEAM).resolve()
         deps = Path(os.environ['AMQTT_TEST_PATH']).resolve()
         with tempfile.TemporaryDirectory(prefix='field-acl-test-') as temp, ExitStack() as cleanup:
             root = Path(temp)

@@ -68,10 +68,16 @@
 ```powershell
 $env:TEMP = (Resolve-Path .venv).Path
 $env:TMP = $env:TEMP
-$env:AGV_FIELD_REPO = 'C:\팀코드경로'
+$env:AGV_FIELD_PATCH_REPO = 'C:\팀코드-ef9e600-독립사본'
 $env:AGV_FIELD_MAT_DEPS = 'C:\가상매트의존성경로'
 .\.venv\Scripts\python -m unittest server.tests.test_field_navigator_sequence -v
 ```
+
+AGV_FIELD_PATCH_REPO에는 위의 패치 적용 전 커밋을 지정한다. 설정하지 않으면
+기존 AGV_FIELD_REPO를 사용한다. 반복 경로 회귀 시험과 로봇의 일회 발행·ACL
+동작 시험도 같은 패치 원본 경로를 사용한다. 통합 시험에서 후속 브랜치의
+재동기화 기능을 함께 검증할 경우 AGV_FIELD_REPO에는 해당 소스 사본을 별도로
+지정한다.
 
 합성 분기·교차·유턴·조기 연장·중복·관측 누락·발행 오류 사례와 팀 가상
 매트의 `P_orange → P_purple → P_orange` 두 구간 왕복(세 가지 시드)을

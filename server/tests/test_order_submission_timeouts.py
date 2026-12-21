@@ -13,6 +13,9 @@ class OrderSubmissionTimeoutTests(unittest.TestCase):
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(0,'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const els=new Map();
+const values=new Map();
+const storage={get length(){return values.size},key(i){return [...values.keys()][i]??null},
+ getItem(k){return values.has(k)?values.get(k):null},setItem(k,v){values.set(k,String(v))},removeItem(k){values.delete(k)}};
 function node(id=''){return {id,value:'',disabled:false,hidden:false,textContent:'',children:[],handlers:{},
  classList:{toggle(){}},addEventListener(t,f){this.handlers[t]=f},setAttribute(){},
  replaceChildren(){this.children=[]},appendChild(x){this.children.push(x)}}}
@@ -21,9 +24,12 @@ let timers=[],posts=0,directPosts=0,fail=false,answers={'id-1':'pending','id-2':
 const status={mode:'fleet',action_source:'synthetic',accepting_orders:true,accepting_queued_orders:true,
  connected:true,unreal_connected:true,stale:false,robots:[{robot_id:'sim-r1',status:'idle',phase:'idle',route:[]}]};
 const response=value=>({ok:true,status:200,json:async()=>value});
-const context={document:{getElementById:el,createElement:()=>node(),createElementNS:()=>node(),querySelector:()=>el('intro')},
+const context={localStorage:storage,document:{getElementById:el,createElement:()=>node(),createElementNS:()=>node(),querySelector:()=>el('intro')},
  crypto:{randomUUID:()=> 'key-'+posts},setInterval(fn){timers.push(fn)},fetch:async(url,options)=>{
- if(url.endsWith('/product-orders')){posts++;return response({status:'pending',request_id:'id-'+posts});}
+ if(url.endsWith('/product-orders')){
+   const key=options.headers['Idempotency-Key'];
+   assert(values.has('agv-demo-submission-v1:'+key),'key must be stored before POST');
+   posts++;return response({status:'pending',request_id:'id-'+posts});}
  if(url.includes('/submissions/')){const id=url.split('/').pop();if(fail)throw Error('offline');
    if(answers[id]==='completed')return response({status:'completed',request_id:id,result:{status:'moving'}});
    if(answers[id]==='error')return response({status:'error',request_id:id,error_type:'ShelfFull'});
@@ -40,7 +46,7 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const submit=()=>el('product-form').handlers.submit({preventDefault(){}});
 (async()=>{await flush();await flush();el('product').value='red';
  await submit();await flush();await submit();await flush();
- assert.strictEqual(posts,2);assert.strictEqual(el('submit-product').disabled,false);
+ assert.strictEqual(posts,2);assert.strictEqual(values.size,2);assert.strictEqual(el('submit-product').disabled,false);
  fail=true;await timers[1]();
  assert.strictEqual(el('submit-product').disabled,true,'failed pending lookups must block another order');
  assert.strictEqual(el('submit-order').disabled,true);
@@ -49,10 +55,13 @@ const submit=()=>el('product-form').handlers.submit({preventDefault(){}});
  await el('order-form').handlers.submit({preventDefault(){}});
  assert.strictEqual(directPosts,0,'direct node order must also be blocked');
  assert(el('product-feedback').textContent.includes('새로고침'));
+ assert.strictEqual(values.size,2,'lookup failures must retain both original keys');
  fail=false;answers['id-1']='completed';answers['id-2']='pending';await timers[1]();
  assert.strictEqual(el('submit-product').disabled,true,'one resolved order must not clear another uncertain one');
+ assert.deepStrictEqual([...values.keys()],['agv-demo-submission-v1:key-1']);
  answers['id-2']='error';await timers[1]();
  assert.strictEqual(el('submit-product').disabled,false,'resolved success and failure release their own holds');
+ assert.strictEqual(values.size,0);
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
         result = subprocess.run([shutil.which('node'), '-e', script], input=HTML_PAGE,
@@ -65,6 +74,9 @@ const submit=()=>el('product-form').handlers.submit({preventDefault(){}});
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(0,'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const els=new Map();
+const values=new Map();
+const storage={get length(){return values.size},key(i){return [...values.keys()][i]??null},
+ getItem(k){return values.has(k)?values.get(k):null},setItem(k,v){values.set(k,String(v))},removeItem(k){values.delete(k)}};
 function node(id='') {return {id,value:'',disabled:false,hidden:false,textContent:'',children:[],handlers:{},
  classList:{toggle(){}},addEventListener(t,f){this.handlers[t]=f},setAttribute(){},
  replaceChildren(){this.children=[]},appendChild(x){this.children.push(x)}}}
@@ -73,10 +85,14 @@ let now=0, timers=[], posts=0, lookups=[], releasePost, releaseFirstLookup;
 const status={mode:'fleet',action_source:'synthetic',accepting_orders:true,connected:true,unreal_connected:true,
  stale:false,robots:[{robot_id:'sim-r1',status:'idle',phase:'idle',route:[]}]};
 const response=value=>({ok:true,status:200,json:async()=>value});
-const context={Date:class extends Date{static now(){return now}},
+const context={localStorage:storage,Date:class extends Date{static now(){return now}},
  document:{getElementById:el,createElement:()=>node(),createElementNS:()=>node(),querySelector:()=>el('intro')},
  crypto:{randomUUID:()=> 'client-idempotency-key'},setInterval(fn){timers.push(fn)},fetch:async(url,options)=>{
- if(url.endsWith('/product-orders')) {posts++;return await new Promise(resolve=>{
+ if(url.endsWith('/product-orders')) {
+   const key=options.headers['Idempotency-Key'];
+   assert.strictEqual(key,'client-idempotency-key');
+   assert(values.has('agv-demo-submission-v1:'+key),'key must be stored before POST');
+   posts++;return await new Promise(resolve=>{
    releasePost=()=>resolve(response({status:'pending',request_id:'server-request-id'}));});}
  if(url.includes('/submissions/')) {lookups.push(url); if(lookups.length===1)return await new Promise(resolve=>{
    releaseFirstLookup=()=>resolve(response({status:'unknown',request_id:'server-request-id'}));});
@@ -96,17 +112,21 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
  assert(el('product-feedback').textContent.includes('확인할 수 없습니다'));
  assert(el('product-feedback').textContent.includes('새로고침'));
  assert.strictEqual(el('submit-product').disabled,true);
+ assert.strictEqual(values.size,1,'a hung POST must retain the original key');
  await el('product-form').handlers.submit({preventDefault(){}});assert.strictEqual(posts,1);
  releasePost();await submit;await flush();
  assert.deepStrictEqual(lookups,['/order-demo/api/submissions/server-request-id']);
  now=24000;await timers[1]();
  assert(el('product-feedback').textContent.includes('확인'));
  assert.strictEqual(el('submit-product').disabled,true,'delayed fleet lookup must block a duplicate order');
+ assert.strictEqual(values.size,1,'a hung lookup must retain the original key');
  await timers[1]();await flush();
  assert.strictEqual(lookups.length,2);
  assert.strictEqual(el('submit-product').disabled,false);
+ assert.strictEqual(values.size,0,'only confirmed completion clears the key');
  releaseFirstLookup();await flush();await flush();
  assert.strictEqual(el('submit-product').disabled,false,'late unknown response must not override newer completion');
+ assert.strictEqual(values.size,0,'late responses must not restore a confirmed key');
  assert.strictEqual(posts,1,'the POST must never be reissued');
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''

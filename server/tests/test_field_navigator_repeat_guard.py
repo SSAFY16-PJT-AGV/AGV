@@ -1,7 +1,8 @@
 """Optional team-source test for the conservative repeated-route patch.
 
 This exercises a fresh temporary copy, never the user's robot checkout or
-hardware. Set AGV_FIELD_REPO to the field-run source snapshot to enable it.
+hardware. Set AGV_FIELD_PATCH_REPO to the original field-run source snapshot
+ef9e600, or use AGV_FIELD_REPO when running the historical tests by themselves.
 """
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 PATCH = ROOT / 'server/docs/field_nav_repeat_guard.patch'
-TEAM = os.getenv('AGV_FIELD_REPO')
+TEAM = os.getenv('AGV_FIELD_PATCH_REPO') or os.getenv('AGV_FIELD_REPO')
 
 SCRIPT = r'''
 import copy
@@ -75,7 +76,7 @@ assert ctl.rejected is None and ctl.book.current is not None and runner.resumes 
 '''
 
 
-@unittest.skipUnless(TEAM, 'set AGV_FIELD_REPO to team field-run checkout')
+@unittest.skipUnless(TEAM, 'set AGV_FIELD_PATCH_REPO to original ef9e600 field-run checkout')
 class TeamNavigatorRepeatGuardTests(unittest.TestCase):
     def test_patch_rejects_repeat_without_starting_and_accepts_unique_route(self):
         source = Path(TEAM).resolve() / 'agv'

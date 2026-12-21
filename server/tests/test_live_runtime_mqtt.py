@@ -190,6 +190,7 @@ class LiveRuntimeMqttTest(unittest.TestCase):
                 cameras={'N02': 'camera-test', 'N06': 'camera-test'}, dispatch_enabled=True,
                 auto_observe=False, inventory_max_age=30, state_max_age=10)), encoding='utf-8')
             os.environ['AGV_LIVE_CONFIG'] = str(config)
+            os.environ['AGV_N02_CAMERA'] = '1'
             from server.main import app
             http = cleanup.enter_context(TestClient(app, client=('127.0.0.1', 32001), base_url='http://127.0.0.1'))
             runtime = app.state.live_runtime
@@ -247,8 +248,17 @@ class LiveRuntimeMqttTest(unittest.TestCase):
             response = http.get('/live/status')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['inventory']['jobs'][0]['state'], 'completed')
-            with http.websocket_connect('ws://127.0.0.1/ws/digital-twin') as socket:
-                self.assertEqual(socket.receive_json()['type'], 'shelf.inventory')
+            with http.websocket_connect('ws://127.0.0.1/ws/vision/n02') as diagnostic:
+                self.assertEqual(diagnostic.receive_json()['type'], 'vision.observation')
+                control = http.get('/control/status').json()
+                self.assertTrue(control['live_twin_enabled'])
+                self.assertFalse(control['enabled'])
+                self.assertEqual((control['peers'], control['vision_peers']), (0, 1))
+                with http.websocket_connect('ws://127.0.0.1/ws/digital-twin') as socket:
+                    self.assertEqual(socket.receive_json()['type'], 'shelf.inventory')
+                    control = http.get('/control/status').json()
+                    self.assertTrue(control['live']['mqtt']['ready'])
+                    self.assertEqual((control['peers'], control['vision_peers']), (1, 1))
 
             _revision, messages = runtime.twin.events_since(0)
             actions = [(i, msg['data']) for i, msg in enumerate(messages) if msg['type'] == 'robot.action']

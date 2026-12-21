@@ -1,6 +1,7 @@
 """Drive the real shelf vision pipeline with deterministic, synthetic images.
 
-Only use this fixture with a demo-owned loopback MQTT broker. It subscribes to
+Only use this fixture with a demo-owned MQTT broker. LAN tests require TLS and
+dedicated credentials. It subscribes to
 its demo robots' orders before publishing, stops on the scenario pickup order and
 never sends shelf observations after that stop signal. No camera is opened.
 """
@@ -13,6 +14,7 @@ import time
 import uuid
 
 from vision.shelf_inventory import PRODUCTS, SHELVES, ShelfInventory
+from sim.live_demo_network import isolated_mqtt_settings
 
 
 CAMERAS = {'N02': 'demo-n02', 'N06': 'demo-n06'}
@@ -125,17 +127,18 @@ def _pickup_order(message, topics, scenario='customer-milk'):
 
 
 def run(mqtt_port, robot_ids, *, camera_ids=None, stop_event=None, timeout=60.0,
-        scenario='customer-milk'):
+        scenario='customer-milk', broker_host=LOOPBACK, broker_tls=False):
     """Publish fresh detector observations until a subscribed robot starts pickup.
 
-    The caller must own the isolated broker at this port. Neither global MQTT
-    environment settings nor an arbitrary hostname are accepted here.
+    The caller must own the isolated broker at this port. The default is loopback;
+    a private LAN address requires explicitly enabled test TLS credentials.
     """
     _demo_port(mqtt_port)
+    connection = isolated_mqtt_settings(broker_host, tls=broker_tls)
     if isinstance(robot_ids, str):
         robot_ids = (robot_ids,)
     if (not isinstance(robot_ids, (list, tuple, set, frozenset)) or not robot_ids
-            or any(not isinstance(robot, str) or re.fullmatch(r'physical-[A-Za-z0-9_.-]{1,52}', robot) is None
+            or any(not isinstance(robot, str) or re.fullmatch(r'physical-test-[A-Za-z0-9_.-]{1,36}', robot) is None
                    for robot in robot_ids)):
         raise ValueError('explicit demo robot IDs are required')
     if type(timeout) not in (int, float) or not 1 <= timeout <= 600:
@@ -160,6 +163,9 @@ def run(mqtt_port, robot_ids, *, camera_ids=None, stop_event=None, timeout=60.0,
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                          client_id='demo-camera-' + uuid.uuid4().hex[:12],
                          protocol=mqtt.MQTTv311, reconnect_on_failure=False)
+    if connection['username']:
+        client.username_pw_set(connection['username'], connection['password'])
+        client.tls_set(ca_certs=connection['tls_ca'])
 
     def on_connect(c, _userdata, _flags, reason, _properties):
         if reason.is_failure or c.subscribe([(topic, 1) for topic in sorted(topics)])[0] != mqtt.MQTT_ERR_SUCCESS:
@@ -209,7 +215,7 @@ def run(mqtt_port, robot_ids, *, camera_ids=None, stop_event=None, timeout=60.0,
     client.connect_timeout = 3
     started = False
     try:
-        if client.connect(LOOPBACK, mqtt_port, keepalive=10) != mqtt.MQTT_ERR_SUCCESS:
+        if client.connect(connection['host'], mqtt_port, keepalive=10) != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError('demo camera MQTT connect failed')
         if client.loop_start() != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError('demo camera MQTT loop failed')
@@ -243,9 +249,11 @@ def run(mqtt_port, robot_ids, *, camera_ids=None, stop_event=None, timeout=60.0,
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--isolated-loopback', required=True, action='store_true',
+    parser.add_argument('--isolated-loopback', '--isolated-test-broker', required=True, action='store_true',
                         help='confirm the port belongs to the separately started demo broker')
     parser.add_argument('--mqtt-port', required=True, type=int)
+    parser.add_argument('--broker-host', default=LOOPBACK)
+    parser.add_argument('--broker-tls', action='store_true')
     parser.add_argument('--robot-id', required=True, action='append')
     parser.add_argument('--scenario', choices=tuple(SCENARIOS), default='customer-milk')
     parser.add_argument('--camera-n02', default=CAMERAS['N02'])
@@ -257,7 +265,8 @@ def main(argv=None):
     result = run(args.mqtt_port, args.robot_id,
                  camera_ids={shelf: getattr(args, 'camera_' + shelf.lower())
                              for shelf in SCENARIOS[args.scenario]['cameras']},
-                 timeout=args.timeout, scenario=args.scenario)
+                 timeout=args.timeout, scenario=args.scenario, broker_host=args.broker_host,
+                 broker_tls=args.broker_tls)
     print(json.dumps(result, ensure_ascii=False), flush=True)
 
 

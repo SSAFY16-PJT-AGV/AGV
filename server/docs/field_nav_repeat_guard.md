@@ -30,9 +30,13 @@ git -C $team apply "$server\server\docs\field_nav_repeat_guard.patch"
 확인한다. 테스트는 지정된 팀 원본을 수정하지 않는다.
 
 ```powershell
-$env:AGV_FIELD_REPO = 'C:\팀코드경로'
+$env:AGV_FIELD_PATCH_REPO = 'C:\팀코드-ef9e600-독립사본'
 .\.venv\Scripts\python -m unittest server.tests.test_field_navigator_repeat_guard -v
 ```
+
+AGV_FIELD_PATCH_REPO에는 위의 패치 적용 전 커밋을 지정한다. 이 변수가 없으면
+기존 AGV_FIELD_REPO를 사용한다. 여러 팀 버전을 함께 사용하는 통합 시험에서는
+패치 시험과 나머지 팀 소스 시험의 경로를 각각 설정한다.
 
 반복 방문을 실제로 지원하려면 각 위치 가설과 진행 이력에 방문 순번을
 포함해 분기·유턴·스퍼·미관측 노드 처리 전체에서 순서를 검증해야 한다.

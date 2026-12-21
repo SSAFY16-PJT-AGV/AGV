@@ -330,10 +330,16 @@ class LiveInventory:
             return [self._job(db, row[0]) for row in db.execute(
                 "SELECT job_id FROM live_inventory_jobs WHERE state='reserved' ORDER BY created_at,job_id")]
 
-    def invalidate_observations(self):
-        """Discard freshness after a transport outage without releasing claims."""
+    def invalidate_observations(self, shelf_id=None):
+        """Discard one shelf's or all shelves' freshness without releasing claims."""
+        if shelf_id is not None and shelf_id not in SHELVES:
+            raise ValueError('unknown physical shelf')
         with self._write() as db:
-            db.execute('UPDATE live_inventory_slots SET fresh=0')
+            if shelf_id is None:
+                db.execute('UPDATE live_inventory_slots SET fresh=0')
+            else:
+                db.executemany('UPDATE live_inventory_slots SET fresh=0 WHERE slot_id=?',
+                               [(slot,) for slot, layout in LAYOUT.items() if layout['shelf_id'] == shelf_id])
 
     def snapshot(self):
         with closing(self._connect()) as db:
@@ -412,6 +418,42 @@ class LiveInventory:
                 or require_observation and not row['fresh']):
             raise ValueError('claimed physical slot no longer has matching fresh observation')
 
+    def _check_pick_pair(self, db, job, allow_held_observation):
+        if type(allow_held_observation) is not bool:
+            raise ValueError('held-observation authorization must be explicit')
+        if allow_held_observation and not 0 <= self._now() - job['created_at'] <= 120:
+            raise ValueError('held physical slot reservation expired')
+        self._check_slot(db, job['source_slot_id'], job, state='occupied', product=job['product_type'],
+                         require_fresh=not allow_held_observation, require_observation=True)
+        self._check_slot(db, job['destination_slot_id'], job, state='empty', product=None,
+                         require_fresh=not allow_held_observation, require_observation=True)
+
+    def verify_pickup_claim(self, job_id, *, allow_held_observation=False,
+                            robot_id=None, robot_session=None, order_id=None):
+        """Recheck an unassigned pair, or its exact bound pickup before enqueue."""
+        with closing(self._connect()) as db:
+            db.execute('BEGIN')
+            job = self._job(db, job_id)
+            binding = (robot_id, robot_session, order_id)
+            if binding == (None, None, None):
+                if job['state'] != 'reserved':
+                    raise ValueError('physical job is not queued')
+            elif (any(value is None for value in binding) or job['state'] != 'picking'
+                  or binding != (job['robot_id'], job['robot_session'], job['pickup_order_id'])):
+                raise ValueError('physical pickup claim binding changed')
+            self._check_pick_pair(db, job, allow_held_observation)
+
+    def verify_delivery_claim(self, job_id, robot_id, robot_session, order_id):
+        """Recheck the exact carried item's exclusive empty destination before enqueue."""
+        with closing(self._connect()) as db:
+            db.execute('BEGIN')
+            job = self._job(db, job_id)
+            if (job['state'] != 'placing' or (robot_id, robot_session, order_id) !=
+                    (job['robot_id'], job['robot_session'], job['delivery_order_id'])):
+                raise ValueError('physical delivery claim binding changed')
+            self._check_slot(db, job['destination_slot_id'], job, state='empty', product=None,
+                             require_fresh=False, require_observation=True)
+
     def claim_job(self, job_id, robot_id, robot_session, pickup_order_id, delivery_order_id,
                   *, allow_held_observation=False):
         """Bind a queued pair to one robot and persist the pickup attempt before sending."""
@@ -426,8 +468,6 @@ class LiveInventory:
             job = self._job(db, job_id)
             if job['state'] != 'reserved':
                 raise ValueError('physical job is not queued')
-            if allow_held_observation and not 0 <= self._now() - job['created_at'] <= 120:
-                raise ValueError('held physical slot reservation expired')
             if db.execute("SELECT 1 FROM live_inventory_jobs WHERE robot_id=? AND state IN "
                           "('picking','carried','placing','unknown')", (robot_id,)).fetchone():
                 raise ValueError('robot already owns an active physical job')
@@ -439,10 +479,7 @@ class LiveInventory:
             # using the bounded slot claims. Transport invalidation or a newer
             # unknown/contradictory observation still prevents the pickup. The
             # real robot checks these slots again before its physical action.
-            self._check_slot(db, job['source_slot_id'], job, state='occupied', product=job['product_type'],
-                             require_fresh=not allow_held_observation, require_observation=True)
-            self._check_slot(db, job['destination_slot_id'], job, state='empty', product=None,
-                             require_fresh=not allow_held_observation, require_observation=True)
+            self._check_pick_pair(db, job, allow_held_observation)
             db.execute("UPDATE live_inventory_jobs SET state='picking',robot_id=?,robot_session=?,"
                        'pickup_order_id=?,delivery_order_id=? WHERE job_id=?',
                        (robot_id, robot_session, pickup_order_id, delivery_order_id, job_id))
@@ -459,7 +496,7 @@ class LiveInventory:
             # The robot must still verify vacancy before unloading; any newer
             # conflicting observation here blocks dispatch.
             self._check_slot(db, job['destination_slot_id'], job, state='empty', product=None,
-                             require_fresh=False)
+                             require_fresh=False, require_observation=True)
             db.execute("UPDATE live_inventory_jobs SET state='placing' WHERE job_id=?", (job_id,))
             return self._job(db, job_id)
 
@@ -518,15 +555,34 @@ class LiveInventory:
             # Explicit robot result is stronger than a pre-action cached frame,
             # but never overwrite a more recent, contradictory observation.
             current = db.execute('SELECT * FROM live_inventory_slots WHERE slot_id=?', (slot,)).fetchone()
-            if (current['observed_at'] is not None and current['observed_at'] >= payload['ts']
+            newer_observation = current['observed_at'] is not None and current['observed_at'] >= payload['ts']
+            # An occluded fixed camera can say only that it did not determine
+            # the slot contents. A correlated, verified arm result may still
+            # finish, while this newer unknown observation remains ineligible
+            # for planning until the camera can see the slot again.
+            camera_unknown = (newer_observation and current['state'] == 'unknown'
+                              and isinstance(current['observer'], str) and current['observer'].startswith('camera:'))
+            if camera_unknown:
+                # A later occlusion also must not hide the most recent known
+                # camera contradiction after the arm's verification timestamp.
+                frames = db.execute('SELECT payload FROM live_inventory_frames WHERE observer=? AND shelf_id=? '
+                                    'AND captured_at>=? ORDER BY captured_at DESC',
+                                    (current['observer'], shelf, payload['ts']))
+                for frame in frames:
+                    prior = _slots(shelf, json.loads(frame['payload'])['slots'])[slot]
+                    if prior[0] != 'unknown':
+                        camera_unknown = prior == (state, product, marker)
+                        break
+            if (newer_observation and not camera_unknown
                     and (current['state'], current['product_type'], current['marker_id']) != (state, product, marker)):
                 db.execute("UPDATE live_inventory_jobs SET state='unknown',reason=? WHERE job_id=?",
                            ('newer shelf observation contradicts task result', job['job_id']))
                 return self._job(db, job['job_id'])
             stamp = payload['ts']
-            db.execute('UPDATE live_inventory_slots SET state=?,product_type=?,marker_id=?,observed_at=?,observer=?,'
-                       'fresh=? WHERE slot_id=? AND (observed_at IS NULL OR observed_at <= ?)',
-                       (state, product, marker, stamp, 'task:' + robot_id, int(now - stamp <= self.max_age), slot, stamp))
+            if not camera_unknown:
+                db.execute('UPDATE live_inventory_slots SET state=?,product_type=?,marker_id=?,observed_at=?,observer=?,'
+                           'fresh=? WHERE slot_id=? AND (observed_at IS NULL OR observed_at <= ?)',
+                           (state, product, marker, stamp, 'task:' + robot_id, int(now - stamp <= self.max_age), slot, stamp))
             db.execute('UPDATE live_inventory_jobs SET state=?,reason=NULL WHERE job_id=?',
                        ('carried' if pick else 'completed', job['job_id']))
             if not pick:

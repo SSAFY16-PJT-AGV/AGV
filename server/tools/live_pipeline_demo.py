@@ -7,6 +7,7 @@ Never directs orders to hardware or to an existing broker.
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,10 @@ from urllib.error import URLError
 
 from websockets.sync.client import connect
 
+from server.tools.live_test_broker import start_mosquitto
 from server.tools.twin_multi_test import (BROKER_SCRIPT, HTTP, ROOT, isolated_environment,
                                          stop_process, wait_for_ready_log)
+from sim.live_demo_network import PRIVATE_NETWORKS
 
 
 ROBOT_ID = 'physical-test-1'
@@ -41,9 +44,9 @@ SCENARIOS = {
 }
 
 
-def _port():
+def _port(host='127.0.0.1'):
     with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
+        sock.bind((host, 0))
         return sock.getsockname()[1]
 
 
@@ -118,7 +121,7 @@ def _summary_state(status):
 
 
 def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_seconds=0, web_port=None,
-        scenario='warehouse-milk', unreal_auth=False):
+        scenario='warehouse-milk', unreal_auth=False, mosquitto=None, openssl=None, broker_host='127.0.0.1'):
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=False)
     spec = SCENARIOS[scenario]
@@ -127,10 +130,13 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_se
     token = os.environ.get('AGV_TWIN_UNREAL_TOKEN', '') if unreal_auth else ''
     if unreal_auth and not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token):
         raise ValueError('set a new AGV_TWIN_UNREAL_TOKEN for the isolated Unreal test')
-    broker_port = _port()
+    address = ipaddress.IPv4Address(broker_host)
+    if broker_host != '127.0.0.1' and (not mosquitto or not any(address in network for network in PRIVATE_NETWORKS)):
+        raise ValueError('LAN test MQTT requires a local private IP and test-owned TLS Mosquitto')
+    broker_port = _port(broker_host)
     web_port = web_port or _port()
     while web_port == broker_port:
-        broker_port = _port()
+        broker_port = _port(broker_host)
     url = f'http://127.0.0.1:{web_port}'
     ws_url = f'ws://127.0.0.1:{web_port}/ws/digital-twin'
     config = out / 'live.json'
@@ -147,14 +153,14 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_se
                                  if not key.lower().startswith('agv_')})
     site = sysconfig.get_paths()['purelib']
     env.update({'PYTHONPATH': os.pathsep.join((str(ROOT), site)), 'PYTHONUTF8': '1',
-                'PYTHONUNBUFFERED': '1', 'MQTT_HOST': '127.0.0.1', 'MQTT_PORT': str(broker_port),
+                'PYTHONUNBUFFERED': '1', 'MQTT_HOST': broker_host, 'MQTT_PORT': str(broker_port),
                 'AGV_LIVE_CONFIG': str(config), 'AGV_N02_CAMERA': '1', 'AGV_MAP_TRACKING': '1',
                 'AGV_JETSON_01': ROBOT_ID, 'PYTHON_DOTENV_DISABLED': '1'})
     broker_env = dict(env)
     twin_env = dict(env)
     if unreal_auth:
         twin_env['AGV_TWIN_UNREAL_TOKEN'] = token
-    if broker_deps:
+    if broker_deps and not mosquitto:
         broker_deps = Path(broker_deps).resolve()
         if not (broker_deps / 'amqtt').is_dir():
             raise ValueError('invalid isolated aMQTT dependency directory')
@@ -163,16 +169,29 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_se
     summary = {'mode': 'virtual-camera-virtual-jetank-native-twin-protocol', 'passed': False, 'scenario': scenario,
                'native_origin_auth': unreal_auth,
                'started_at': datetime.now(timezone.utc).isoformat(),
-               'broker': f'127.0.0.1:{broker_port}', 'server': url, 'websocket': ws_url,
+               'broker': f'{broker_host}:{broker_port}', 'broker_type': 'mosquitto' if mosquitto else 'amqtt',
+               'mqtt_tls': bool(mosquitto), 'server': url, 'websocket': ws_url,
                'source_slot': spec['source_slot'], 'destination_slot': spec['destination_slot'], 'product_type': spec['product']}
     _write(out / 'run.json', summary)
     try:
         with ExitStack() as stack:
-            broker = _start(stack, ['-c', BROKER_SCRIPT, str(broker_port)], broker_env, out / 'broker.log')
-            wait_for_ready_log(broker, out / 'broker.log',
-                               '[AGV_ISOLATED_BROKER_READY]:' + str(broker.pid), 'broker', 30)
-            server = _start(stack, ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', str(web_port),
-                                    '--workers', '1', '--no-proxy-headers'], twin_env, out / 'server.log')
+            if mosquitto:
+                broker, credentials = start_mosquitto(stack, out, executable=mosquitto, openssl=openssl,
+                                                      host=broker_host, port=broker_port, robot=ROBOT_ID,
+                                                      shelves=spec['cameras'])
+                server_args = ['-m', 'server.tools.direct_control', '--web-port', str(web_port)]
+                server_env = {**twin_env, **credentials['controller']}
+                robot_env = {**env, **credentials['robot']}
+                camera_env = {**env, **credentials['camera']}
+                broker_args = ['--broker-host', broker_host, '--broker-tls']
+            else:
+                broker = _start(stack, ['-c', BROKER_SCRIPT, str(broker_port)], broker_env, out / 'broker.log')
+                wait_for_ready_log(broker, out / 'broker.log',
+                                   '[AGV_ISOLATED_BROKER_READY]:' + str(broker.pid), 'broker', 30)
+                server_args = ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', str(web_port),
+                               '--workers', '1', '--no-proxy-headers']
+                server_env, robot_env, camera_env, broker_args = twin_env, env, env, []
+            server = _start(stack, server_args, server_env, out / 'server.log')
             wait_for_ready_log(server, out / 'server.log', 'INFO:     Started server process [{}]'.format(server.pid), 'server', 30)
             wait_for_ready_log(server, out / 'server.log', f'INFO:     Uvicorn running on {url} (Press CTRL+C to quit)', 'server', 30)
             services = {'broker': broker, 'server': server}
@@ -189,7 +208,7 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_se
                                    '--robot-id', ROBOT_ID, '--start', spec['start'], '--incoming-edge', spec['edge'],
                                    '--inventory', str(inventory), '--out', str(out / 'robot'),
                                    '--max-time', str(timeout + start_delay + hold_seconds + 90), '--speed', str(speed),
-                                   '--stop-file', str(out / 'robot.stop')], env, out / 'robot.log')
+                                   '--stop-file', str(out / 'robot.stop'), *broker_args], robot_env, out / 'robot.log')
             _wait(lambda: bool(_get(url + '/live/status')['robots'].get(ROBOT_ID)),
                   {**services, 'robot': robot, 'twin': probe}, 45, 'virtual JETANK real MQTT state')
             if start_delay:
@@ -198,7 +217,8 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_se
                 _wait(lambda: time.monotonic() >= observation_start, {**services, 'robot': robot, 'twin': probe},
                       start_delay + 2, 'start of observations')
             camera = _start(stack, ['-m', 'vision.live_demo_camera', '--mqtt-port', str(broker_port),
-                                    '--robot-id', ROBOT_ID, '--isolated-loopback', '--scenario', spec['camera_scenario']], env, out / 'camera.log')
+                                    '--robot-id', ROBOT_ID, '--isolated-test-broker', '--scenario', spec['camera_scenario'],
+                                    *broker_args], camera_env, out / 'camera.log')
             summary['processes'] = {'broker': broker.pid, 'server': server.pid, 'robot': robot.pid,
                                     'camera': camera.pid, 'twin': probe.pid}
             _write(out / 'run.json', summary)
@@ -292,6 +312,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=None)
     parser.add_argument('--broker-deps', type=Path, default=None)
+    parser.add_argument('--mosquitto-exe', type=Path, help='run the demo with a private TLS/ACL Mosquitto broker')
+    parser.add_argument('--openssl-exe', type=Path, help='OpenSSL used to create a temporary test certificate')
+    parser.add_argument('--broker-host', default='127.0.0.1', help='local interface IP for the test-owned broker')
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--speed', type=float, default=3.0)
     parser.add_argument('--start-delay', type=int, default=0)
@@ -305,7 +328,8 @@ def main():
     print('검증 로그:', out.resolve(), flush=True)
     run(out, broker_deps=broker_deps, timeout=args.timeout, speed=args.speed,
         start_delay=args.start_delay, hold_seconds=args.hold_seconds,
-        web_port=args.web_port, scenario=args.scenario, unreal_auth=args.unreal_auth)
+        web_port=args.web_port, scenario=args.scenario, unreal_auth=args.unreal_auth,
+        mosquitto=args.mosquitto_exe, openssl=args.openssl_exe, broker_host=args.broker_host)
 
 
 if __name__ == '__main__':

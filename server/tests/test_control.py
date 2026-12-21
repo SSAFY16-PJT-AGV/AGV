@@ -55,3 +55,27 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(robot()['position'])
             sample['connected'] = False
             self.assertFalse(robot()['fresh'])
+
+    def test_live_native_peers_are_distinct_from_legacy_observation_peers(self):
+        class Service:
+            def snapshot(self):
+                return dict(robots={}, connected=True, ready=True)
+
+            def vision_snapshot(self):
+                return {'shelf_id': 'N02', 'state': 'waiting'}
+
+        state = SimpleNamespace(mqtt_service=Service(), twin_peers={1, 2}, vision_peers={3})
+        request = SimpleNamespace(app=SimpleNamespace(state=state))
+        with patch.dict(os.environ, {}, clear=True):
+            legacy = json.loads(status(request).body)
+            self.assertFalse(legacy['enabled'])
+            self.assertFalse(legacy['live_twin_enabled'])
+            self.assertEqual(legacy['vision_peers'], 1)
+            state.live_runtime = SimpleNamespace(snapshot=lambda: {'mqtt': {'connected': False, 'ready': False},
+                                                                   'dispatch_enabled': True})
+            actual = json.loads(status(request).body)
+            self.assertFalse(actual['enabled'], 'preserve the existing simulation mapping flag')
+            self.assertTrue(actual['live_twin_enabled'])
+            self.assertEqual((actual['peers'], actual['vision_peers']), (2, 1))
+            self.assertTrue(actual['ready'], 'retain independent legacy observer readiness')
+            self.assertFalse(actual['live']['mqtt']['ready'], 'native dispatch has its own transport status')

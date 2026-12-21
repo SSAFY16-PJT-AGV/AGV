@@ -9,13 +9,13 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TEAM = os.getenv("AGV_FIELD_REPO")
+TEAM = os.getenv("AGV_FIELD_PATCH_REPO") or os.getenv("AGV_FIELD_REPO")
 MAT_DEPS = os.getenv("AGV_FIELD_MAT_DEPS")
 PATCH = ROOT / "server/docs/field_nav_sequence_limited.patch"
 CASES = ROOT / "server/tests/field_nav_sequence_cases.py"
 
 
-@unittest.skipUnless(TEAM and MAT_DEPS, "set AGV_FIELD_REPO and AGV_FIELD_MAT_DEPS")
+@unittest.skipUnless(TEAM and MAT_DEPS, "set AGV_FIELD_PATCH_REPO and AGV_FIELD_MAT_DEPS")
 class TeamNavigatorSequenceRegressions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

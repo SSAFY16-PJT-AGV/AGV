@@ -15,12 +15,12 @@ from server.tools.twin_multi_test import isolated_environment
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TEAM = os.environ.get('AGV_FIELD_REPO')
+TEAM = os.getenv('AGV_FIELD_PATCH_REPO') or os.getenv('AGV_FIELD_REPO')
 BROKER_DEPS = os.environ.get('AMQTT_TEST_PATH')
 PATCH = ROOT / 'server/docs/field_nav_sequence_limited.patch'
 
 
-@unittest.skipUnless(TEAM and BROKER_DEPS, 'requires team source and isolated aMQTT')
+@unittest.skipUnless(TEAM and BROKER_DEPS, 'requires AGV_FIELD_PATCH_REPO at original ef9e600 and isolated aMQTT')
 class FieldRobotOneShotMqttTest(unittest.TestCase):
     def test_paho_reconnect_replays_an_unacknowledged_qos1_packet(self):
         # A tiny owned broker deliberately omits PUBACK, then records the

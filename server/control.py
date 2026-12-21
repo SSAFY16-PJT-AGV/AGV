@@ -57,12 +57,13 @@ def status(request: Request):
                            if fresh and isinstance(state, dict) else {},
                            position=projected['data'] if projected else None))
     camera = service.vision_snapshot() if hasattr(type(service), 'vision_snapshot') else None
+    live = getattr(app.state, 'live_runtime', None)
     result = dict(connected=summary['connected'], ready=summary['ready'],
                              vision=camera, vision_peers=len(getattr(app.state, 'vision_peers', ())),
                              enabled=enabled, peers=len(getattr(app.state, 'twin_peers', ())),
+                             live_twin_enabled=live is not None,
                              source=getattr(app.state, 'control_source', 'mqtt'),
                              robots=robots)
-    live = getattr(app.state, 'live_runtime', None)
     if live is not None:
         result['live'] = live.snapshot()
     return JSONResponse(result, headers=HEADERS)
@@ -72,16 +73,18 @@ def status(request: Request):
 async def vision_socket(ws: WebSocket):
     # Native Unreal builds may set a loopback Origin. Require their custom header
     # in that case and never authorize a cross-origin browser by its Origin alone.
-    origins = ws.headers.getlist('origin')
-    if origins and (origins != ['http://127.0.0.1'] or
-                    ws.headers.getlist('x-agv-vision-client') != ['unreal-n02']):
-        await ws.close(code=1008)
-        return
     scope = dict(ws.scope, type='http', scheme='http',
                  headers=[(k, v) for k, v in ws.scope['headers'] if k.lower() != b'origin'])
     try:
         require_local_observation_access(Request(scope))
     except HTTPException:
+        await ws.close(code=1008)
+        return
+    origins = ws.headers.getlist('origin')
+    local_origins = {'http://127.0.0.1', 'http://[::1]',
+                     'http://' + ws.headers.getlist('host')[0].lower()}
+    if origins and (len(origins) != 1 or origins[0] not in local_origins or
+                    ws.headers.getlist('x-agv-vision-client') != ['unreal-n02']):
         await ws.close(code=1008)
         return
     service = ws.app.state.mqtt_service

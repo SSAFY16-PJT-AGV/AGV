@@ -80,7 +80,9 @@ def field_order():
 def robot_state():
     return dict(ts=2., map_id='mat_ssafy_v3@v0', robot_session='session-1', last_node='D02',
                 edge=None, next_node=None, progress=None, pose=dict(x=343., y=1016., th=None),
-                status='WORKING', battery=None, carrying=None)
+                status='WORKING', battery=None, carrying=None, task={'phase': 'look_before'},
+                order_id='T1', seq=1, released_until='D02', error=None, rejected=None,
+                task_capabilities={'observe': True, 'pick_place': True})
 
 
 def task_result():
@@ -127,6 +129,52 @@ class LiveMqttTest(unittest.TestCase):
         self.deliver(packet('vision/shelf/N02', camera_frame()))
         self.assertEqual(self.received[0], ('vision', 'N02', camera_frame(), self.service.generation))
         self.assertEqual(self.receiver.acks[-1], (5, 1))
+
+    def test_existing_robot_retained_connection_is_delivered_after_suback_only(self):
+        self.deliver(packet('agv/physical-1/conn', b'online', retain=True, mid=7))
+        self.deliver(packet('agv/physical-1/state', robot_state(), qos=0, retain=True))
+        self.assertFalse(self.received)
+        self.receiver.grant()
+        self.assertEqual(self.received, [('conn', 'physical-1', 'online', self.service.generation)])
+        self.assertIn((7, 1), self.receiver.acks)
+        self.deliver(packet('agv/physical-1/conn', b'offline', retain=True, mid=8))
+        self.assertEqual(self.received[-1], ('conn', 'physical-1', 'offline', self.service.generation))
+        self.deliver(packet('agv/physical-1/task', task_result(), retain=True))
+        self.assertEqual(len(self.received), 2)
+
+    def test_early_connection_is_discarded_when_subscription_is_rejected(self):
+        self.deliver(packet('agv/physical-1/conn', b'online', retain=True))
+        grants = [reason(qos) for _topic, qos in self.receiver.subscriptions]
+        grants[0] = reason(128)
+        self.receiver.on_subscribe(self.receiver, None, 32, grants, None)
+        self.receiver.connected = True
+        self.receiver.on_connect(self.receiver, None, None, reason(), None)
+        self.receiver.grant()
+        self.assertFalse(self.received)
+
+    def test_invalid_live_allowed_packet_revokes_previous_evidence(self):
+        invalid = []
+        self.service._on_invalid = lambda *args: invalid.append(args)
+        self.receiver.grant()
+        self.deliver(packet('vision/shelf/N02', b'invalid-json'))
+        self.deliver(packet('agv/physical-1/state', b'invalid-json', qos=0))
+        self.deliver(packet('vision/shelf/N02', b'invalid-json', retain=True))
+        self.deliver(packet('vision/shelf/N01', b'invalid-json'))
+        self.assertEqual(invalid, [('vision', 'N02', self.service.generation),
+                                   ('state', 'physical-1', self.service.generation)])
+        self.assertFalse(self.received)
+
+    def test_missing_physical_idle_fields_cannot_be_accepted_as_empty_robot(self):
+        invalid = []
+        self.service._on_invalid = lambda *args: invalid.append(args)
+        self.receiver.grant()
+        incomplete = robot_state()
+        incomplete.pop('carrying')
+        self.deliver(packet('agv/physical-1/state', incomplete, qos=0))
+        bad_seq = dict(robot_state(), seq=True)
+        self.deliver(packet('agv/physical-1/state', bad_seq, qos=0))
+        self.assertFalse(self.received)
+        self.assertEqual(invalid, [('state', 'physical-1', self.service.generation)] * 2)
 
     def test_rejects_malformed_retained_forged_and_downgraded_messages(self):
         self.receiver.grant()
@@ -271,17 +319,40 @@ class LiveTwinTest(unittest.TestCase):
         self.assertEqual((data['x'], data['y']), (.343, 1.016))
         self.assertIsNone(data['battery'])
         self.assertFalse(data['battery_known'])
+        self.assertTrue(data['position_valid'])
         self.now += 2
-        self.assertEqual(self.twin.events_since(), (revision, []))
-        self.assertEqual(self.twin.events_since(0), (revision, []))
+        stale_revision, messages = self.twin.events_since()
+        self.assertEqual(stale_revision, revision + 1)
+        unavailable = messages[0]['data']
+        self.assertEqual(unavailable['status'], 'stale')
+        self.assertFalse(unavailable['position_valid'])
+        self.assertEqual(unavailable['current_node'], '')
+        self.assertTrue({'x', 'y', 'yaw', 'carrying'}.isdisjoint(unavailable))
+        self.assertEqual(self.twin.events_since(0), (stale_revision, messages))
+        self.assertEqual(self.twin.events_since(stale_revision), (stale_revision, []))
 
     def test_disconnect_does_not_replay_old_robot_state(self):
         self.twin.robot_state('physical-1', robot_state())
-        self.twin.invalidate_robot('physical-1')
+        self.twin.invalidate_robot('physical-1', status='offline')
         self.twin.robot_state('physical-1', dict(robot_state(), battery=.5))
         _revision, messages = self.twin.events_since(0)
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]['data']['status'], 'offline')
+        self.assertFalse(messages[0]['data']['position_valid'])
+        self.assertEqual(messages[1]['data']['battery'], 50.)
+        self.assertTrue(messages[1]['data']['position_valid'])
+
+    def test_error_status_has_no_stale_or_invented_position(self):
+        self.twin.robot_state('physical-1', robot_state())
+        errored = dict(robot_state(), status='ERROR', error='link_lost')
+        self.assertFalse(self.twin.robot_state('physical-1', errored))
+        revision, messages = self.twin.events_since(0)
         self.assertEqual(len(messages), 1)
-        self.assertEqual(messages[0]['data']['battery'], 50.)
+        self.assertEqual(messages[0]['data']['status'], 'error')
+        self.assertFalse(messages[0]['data']['position_valid'])
+        self.assertIsNone(messages[0]['data']['battery'])
+        self.assertFalse(self.twin.robot_state('physical-1', errored))
+        self.assertEqual(self.twin.events_since(revision), (revision, []))
 
     def test_action_before_slot_change_and_unknown_does_not_clear(self):
         initial = dict(slot_id=5, state='occupied', product_type='milk')

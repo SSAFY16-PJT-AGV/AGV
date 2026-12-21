@@ -182,7 +182,7 @@ def update(path, mutate, robot=None):
     tmp = path + ".tmp"
     with io.open(tmp, "w", encoding="utf-8") as f:
         f.write(json.dumps(user, ensure_ascii=False, indent=2) + u"\n")
-    os.rename(tmp, path)
+    os.replace(tmp, path)
     return bak
 
 

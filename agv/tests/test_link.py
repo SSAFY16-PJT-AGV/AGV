@@ -2,8 +2,8 @@
 """서버 연동(agv/link): 주문 검사, 자세 계산, rear_clear 자원, 통일 맵, 가상 매트에서 주문으로 움직이기.
 
 브로커는 쓰지 않는다(FakeLink). 실제 MQTT 왕복은 sim/link_demo.py로 따로 본다.
-서버 브랜치(feature/server-communication)를 받아 둔 폴더를 AGV_SERVER_REPO로 주면 rear_clear 자원과
-통일 맵을 서버 코드(server/segments.py, server/routing.py)로도 확인한다.
+서버 코드가 있는 폴더를 AGV_SERVER_REPO로 주면 rear_clear 자원과 통일 맵을 서버 구간 계산으로도 확인한다.
+방향을 검사하는 field_map_planner가 있으면 v2·v3 로봇 맵에 사용하고, 예전 지오메트리 전용 서버는 v2로 확인한다.
 """
 import io
 import json
@@ -39,9 +39,22 @@ try:
     from server.segments import plan_segment  # noqa: E402
 except Exception:
     MapGraph = plan_segment = None
+try:
+    if not SERVER:
+        raise ImportError
+    from server.field_map_planner import plan_field_route  # noqa: E402
+except ImportError:
+    plan_field_route = None
+try:
+    if not SERVER:
+        raise ImportError
+    from server.routing import UnsupportedRobotRoutingError  # noqa: E402
+except ImportError:
+    UnsupportedRobotRoutingError = None
 
 SIM_MAP = os.path.join(ROOT, "maps", "sim_ssafy_v2.json")
 MAT_MAP = os.path.join(ROOT, "maps", "mat_ssafy_v2.json")
+MAT_V3_MAP = os.path.join(ROOT, "maps", "mat_ssafy_v3.json")
 MAT_V2 = os.path.join(ROOT, "sim", "mat", "mats", "ssafy_v2.json")
 
 
@@ -136,23 +149,55 @@ class TestGeometryAndSegments(unittest.TestCase):
 
     @unittest.skipIf(plan_segment is None, "AGV_SERVER_REPO 없음")
     def test_matches_server_rules(self):
-        raw = unify(load(MAT_MAP))
-        MapGraph(raw)
-        g = MapGraph(raw)
-        rules = SegmentRules(raw, "zones")
-        ends = [n["id"] for n in raw["nodes"] if n["id"].startswith("D_")]
-        for a in ends:
-            for b in ends:
-                if a == b:
-                    continue
-                path = list(g.shortest_path(a, b).nodes)
-                seg = plan_segment(raw, path)
-                cur = set(seg.resources)
-                i = path.index(seg.released_until)
-                nxt = plan_segment(raw, path[i:]) if i < len(path) - 1 else None
-                keep = set(nxt.resources) if nxt else {("node", path[i])}
-                want = [list(r) for r in sorted(cur - keep)]
-                self.assertEqual(rules.cleared(path, 0, i), want, (a, b))
+        maps = (MAT_MAP, MAT_V3_MAP) if plan_field_route is not None else (MAT_MAP,)
+        for map_path in maps:
+            raw = unify(load(map_path))
+            g = MapGraph(raw)
+            if plan_field_route is None and getattr(g, "requires_robot_navigation", False):
+                self.skipTest("server rejects robot maps in node-only routing and has no field planner")
+            rules = SegmentRules(raw, "zones")
+            ref = "%s@v%s" % (raw["map_id"], raw["version"])
+            ends = {e["to"]: e["id"] for e in raw["edges"] if e.get("type") == "destination"}
+            # The direction-aware server deliberately refuses the old v2
+            # spur at a crossing and the spur without a verified patch parent.
+            unsupported = {"D_P_yellow": "spurs at an explicit crossing are unsupported",
+                           "D_T1": "spurs require a verified patch parent"} if map_path == MAT_MAP else {}
+            checked = 0
+            for a in ends:
+                for b in ends:
+                    if a == b:
+                        continue
+                    with self.subTest(map_id=ref, start=a, goal=b):
+                        if plan_field_route is None:
+                            # Pre-directional server branch supported node-only geometry.
+                            path = list(g.shortest_path(a, b).nodes)
+                        else:
+                            rejected = unsupported.get(a) or unsupported.get(b)
+                            if rejected:
+                                with self.assertRaisesRegex(ValueError, rejected):
+                                    plan_field_route(raw, map_ref=ref, incoming_edge=ends[a], goal=b)
+                                continue
+                            route = plan_field_route(raw, map_ref=ref, incoming_edge=ends[a], goal=b)
+                            path = list(route.nodes)
+                            self.assertEqual((path[0], path[-1]), (a, b))
+                            self.assertEqual(route.edge_ids[0], ends[a] + "~r")
+                            self.assertEqual(route.edge_ids[-1], ends[b])
+                        checked += 1
+                        start_i = 0
+                        while start_i < len(path) - 1:
+                            seg = plan_segment(raw, path[start_i:])
+                            stop_i = start_i + len(seg.nodes) - 1
+                            self.assertGreater(stop_i, start_i)
+                            self.assertEqual(path[stop_i], seg.released_until)
+                            cur = set(seg.resources)
+                            self.assertEqual(rules.resources(path[start_i:stop_i + 1]), cur)
+                            nxt = plan_segment(raw, path[stop_i:]) if stop_i < len(path) - 1 else None
+                            keep = set(nxt.resources) if nxt else {("node", path[stop_i])}
+                            want = [list(r) for r in sorted(cur - keep)]
+                            self.assertEqual(rules.cleared(path, start_i, stop_i), want)
+                            start_i = stop_i
+            expected = len(ends) - len(unsupported) if plan_field_route is not None else len(ends)
+            self.assertEqual(checked, expected * (expected - 1))
 
 
 class TestUnifyMap(unittest.TestCase):
@@ -181,8 +226,25 @@ class TestUnifyMap(unittest.TestCase):
 
     @unittest.skipIf(MapGraph is None, "AGV_SERVER_REPO 없음")
     def test_server_accepts_mat_map(self):
-        g = MapGraph(load(MAT_MAP))
-        self.assertIn("V_E15", g.shortest_path("P_purple", "P_green").nodes)
+        v2 = load(MAT_MAP)
+        g = MapGraph(v2)
+        if plan_field_route is None:
+            if getattr(g, "requires_robot_navigation", False):
+                self.skipTest("server rejects robot maps in node-only routing and has no field planner")
+            self.assertIn("V_E15", g.shortest_path("P_purple", "P_green").nodes)
+            return
+        v3 = load(MAT_V3_MAP)
+        if UnsupportedRobotRoutingError is not None:
+            with self.assertRaises(UnsupportedRobotRoutingError):
+                g.shortest_path("P_purple", "P_green")
+            with self.assertRaises(UnsupportedRobotRoutingError):
+                MapGraph(v3).shortest_path("N01", "N04")
+        route = plan_field_route(v2, map_ref="mat_ssafy_v2@v0", incoming_edge="E3", goal="P_green")
+        self.assertEqual(route.nodes, ("P_purple", "S2", "V_E15", "M2", "P_green"))
+        self.assertEqual(route.edge_ids, ("E4", "E15", "E15b", "E6"))
+        overlap = plan_field_route(v3, map_ref="mat_ssafy_v3@v0", incoming_edge="E2", goal="N04")
+        self.assertEqual((overlap.nodes, overlap.edge_ids, overlap.distance_mm),
+                         (("J03", "N04"), ("E3",), 0.0))
 
 
 class TestNavigatorVia(unittest.TestCase):
@@ -324,8 +386,16 @@ class TestSimServe(unittest.TestCase):
         self.assertTrue(backing and all(st["next_node"] == "P_red" for st in backing))
 
     def test_link_loss_stops_robot(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from agv.hw import JetbotMotors
+
         route = ["P_orange", "S1", "M1", "P_purple", "S2", "M2", "P_green"]
         rec = {}
+        robot = Mock()
+        with patch.dict(sys.modules, {"jetbot": SimpleNamespace(Robot=lambda: robot)}):
+            motors = JetbotMotors(driver="jetbot", trim=0.1)
+        held_outputs = []
 
         def script(link, ctl, runner, t, s):
             if t < 0.06:
@@ -334,6 +404,11 @@ class TestSimServe(unittest.TestCase):
                 link.connected, link.disconnected_at = False, t
             if "held" not in rec and runner.state == "hold" and runner.hold_reason == "link_lost":
                 rec["held"], rec["odo"] = t, runner.odo
+            if "held" in rec and t > rec["held"]:
+                # The real runner has processed a new frame after entering
+                # the hold; pass that zero output through the hardware adapter.
+                held_outputs.append(runner._sent)
+                motors.set(*runner._sent)
             if t > 6.0 and "restored" not in rec:
                 link.connected, link.disconnected_at = True, None
                 rec["restored"] = t
@@ -345,6 +420,10 @@ class TestSimServe(unittest.TestCase):
         self.assertLess(rec["held"] - 3.0, 1.3)                 # link_loss_s(1초) 뒤 바로 섬
         self.assertAlmostEqual(rec["odo_end"], rec["odo"], delta=1.0)   # 다시 붙어도 그대로 서 있음
         self.assertEqual((rec["state"]["status"], rec["state"]["error"]), ("ERROR", "link_lost"))
+        self.assertTrue(held_outputs)
+        self.assertTrue(all(cmd == (0.0, 0.0) for cmd in held_outputs))
+        self.assertEqual(robot.stop.call_count, len(held_outputs))
+        robot.set_motors.assert_not_called()
 
 
 if __name__ == "__main__":
