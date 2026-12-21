@@ -165,6 +165,17 @@ Unreal은 [feature/live-replenishment-twin](https://github.com/SSAFY16-PJT-AGV/A
 UE 빌드와 실제
 3D 집기·적재 표시 검증은 현장 장비에서 수행한다.
 
+Unreal이 별도 PC에 있다면 관제 PC에 접근 가능한 SSH 서버가 준비된 경우
+Unreal PC에서 다음과 같이 로컬 포워딩을 열고 같은 Unreal 실행 주소를 사용한다.
+실제 SSH 계정과 서버 주소에 맞추며 팀에서 확인한 호스트 키로 접속한다.
+
+```powershell
+ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 user@control-pc
+```
+
+관제 설정의 Unreal 인증 토큰을 Unreal PC 실행 환경에 전달해야 한다. 이
+경로는 현장에서 SSH 연결 및 네이티브 트윈 수신을 함께 확인한다.
+
 ## 5. 검증 순서
 
 1. 관제와 실제 장비의 상태·재고 수신을 먼저 확인한다. 카메라 재고는 실제 선반과
