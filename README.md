@@ -1,5 +1,25 @@
 # AGV Digital Twin
 
+## 실물 관제 연동 · 2026-12-21
+
+이 브랜치(`feature/control-twin`)는 팀의 `feature/digital-twin` 커밋 `45c8797`에서 분기했습니다. N02 마커 검출 수와 Jetson의 패치·노드 위치를 받는 **조회 전용 모드**를 추가했습니다.
+
+| 항목 | 현재 상태 |
+| --- | --- |
+| [실물 관제 서버](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/control-dashboard) | Pi 웹캠과 JETANK 1대의 검은 선 신호 수신 확인 |
+| WebSocket | 시험 클라이언트에서 30초간 150건 수신. 실제 상품 마커와 색 패치는 재시험 필요 |
+| UE 5.7 | C++ 수신·지도 표시 코드와 자동화 테스트 추가. 빌드 및 NewMap 플레이 검증 대기 |
+
+### 다음 점검
+
+1. [실물 관제 실행 가이드](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/control-dashboard/server/docs/map_tracking.md)에 따라 이 브랜치를 서버 폴더 옆 `AGV-Twin` 폴더에 준비합니다. Git LFS 에셋을 받고 `agvSimulation.uproject`를 UE 5.7로 빌드합니다.
+2. 서버 쪽에서 실물 관제와 카메라 관측을 시작한 뒤 `start-jetson-twin.cmd`를 실행합니다. 관측 모드에서 `/ws/vision/n02`를 사용하며 가상 주문 소켓은 꺼집니다.
+3. `AGV.Tracking.JetsonReports` 테스트를 실행하고 NewMap에서 Play를 누릅니다. 파란 패치가 검출되면 웹과 트윈의 `AGV_01`이 모두 N02에 나타나는지 확인합니다. 검은 선만 보이거나 위치가 만료되면 차량을 숨깁니다.
+
+[실물 측정값과 남은 작업](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/control-dashboard/server/docs/field_check_2026-12-21.md)
+
+## 기존 시뮬레이션 개요
+
 Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로젝트**입니다.
 
 창고 환경과 AGV의 이동 경로를 3D로 시각화하고, 중앙 서버에서 전달하는 위치 및 작업 이벤트를 바탕으로 가상 AGV의 움직임과 상품 집기·적재 작업을 동기화합니다. 또한 AGV의 위치와 거리 기반 위험도 데이터를 결합하여 창고 내 위험도를 실시간 2D 지도로 시각화합니다.
