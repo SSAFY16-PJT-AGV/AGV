@@ -177,8 +177,12 @@ async def digital_twin(websocket: WebSocket):
         return
     actions = getattr(websocket.app.state, 'demo_actions', None)
     claimed = False
+    if not hasattr(websocket.app.state, 'twin_peers'):
+        websocket.app.state.twin_peers = set()
+    peers = websocket.app.state.twin_peers
     try:
         await websocket.accept()
+        peers.add(id(websocket))
         if actions is not None:
             trusted = (websocket.headers.getlist('origin') == ['http://127.0.0.1']
                        and _allowed_origin(websocket.headers))
@@ -240,6 +244,7 @@ async def digital_twin(websocket: WebSocket):
     except WebSocketDisconnect:
         return
     finally:
+        peers.discard(id(websocket))
         if claimed:
             await asyncio.to_thread(_invalidate_action_owner, actions, websocket)
             await _action_call(actions.detach, websocket)

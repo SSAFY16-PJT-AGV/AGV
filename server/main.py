@@ -11,6 +11,7 @@ from server.mqtt_client import start_mqtt, stop_mqtt
 from server.observation_access import require_local_observation_access
 from server.sim_api import router as sim_router
 from server.twin_websocket import router as twin_router
+from server.control import router as control_router, vision_router
 
 
 def load_sim_runtime():
@@ -91,6 +92,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="스마트 마트 관제 서버", lifespan=lifespan)
 app.include_router(sim_router)
 app.include_router(twin_router)
+app.include_router(control_router)
+app.include_router(vision_router)
 
 
 @app.get("/robots/physical-recovery")

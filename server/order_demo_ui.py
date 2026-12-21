@@ -87,7 +87,7 @@ HTML_PAGE = r'''<!doctype html>
 <body>
 <header class="topbar"><div class="topbar-inner">
   <div class="brand"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">SMART MART<span class="brand-sub">LOGISTICS CONTROL</span></span></div>
-  <div class="top-status" aria-live="polite"><span id="dashboard-source" class="top-pill">가상 시연 · 확인 중</span><span id="dashboard-health" class="top-pill">연결 확인 중</span></div>
+  <div class="top-status" aria-live="polite"><a href="/control/" class="top-pill" target="_blank" rel="noopener">관제실 ↗</a><span id="dashboard-source" class="top-pill">가상 시연 · 확인 중</span><span id="dashboard-health" class="top-pill">연결 확인 중</span></div>
 </div></header>
 <main>
   <div class="page-heading"><div>

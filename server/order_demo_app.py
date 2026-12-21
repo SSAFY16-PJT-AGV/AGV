@@ -26,6 +26,7 @@ from server.order_demo_actions import DemoActionSession
 from server.order_demo_admission import (AdmissionBusy, AdmissionConflict, AdmissionOutcomeUnknown,
                                          AdmissionStopped, OrderAdmission)
 from server.twin_websocket import router as twin_router
+from server.control import router as control_router
 
 PRODUCTS = (
     {'id': 'red', 'label': '빨간 상품', 'product_type': 'Red', 'pickup_node': 'D01',
@@ -1134,6 +1135,8 @@ async def lifespan(app):
             from server.team_shelf_synthetic_replenishment import SyntheticReplenishment
             demo.synthetic_replenishment = SyntheticReplenishment(demo)
         app.state.mqtt_service = service
+        app.state.control_map = map_data
+        app.state.control_source = action_source
         try:
             demo.start()
             cleanup.callback(demo.stop)
@@ -1168,14 +1171,19 @@ async def lifespan(app):
 app = FastAPI(title='격리 가상 주문 시연', lifespan=lifespan, docs_url=None, redoc_url=None,
               openapi_url=None)
 app.include_router(twin_router)
+app.include_router(control_router)
 
 
 def _demo(request, *, mutate=False):
     # A fixed host and origin prevent another website from submitting local jobs.
+    port = 8000
+    if os.getenv('AGV_ORDER_ACTION_SOURCE') == 'synthetic':
+        port = int(os.getenv('AGV_SYNTHETIC_HTTP_PORT', '8000'))
+    host = f'127.0.0.1:{port}'
     if (request.client is None or request.client.host not in ('127.0.0.1', '::1')
-            or request.headers.getlist('host') != ['127.0.0.1:8000']):
+            or request.headers.getlist('host') != [host]):
         raise HTTPException(403, '로컬 시연에서만 사용할 수 있습니다')
-    if mutate and request.headers.getlist('origin') != ['http://127.0.0.1:8000']:
+    if mutate and request.headers.getlist('origin') != ['http://' + host]:
         raise HTTPException(403, '같은 화면에서 주문해 주세요')
     runtime = getattr(request.app.state, 'demo', None)
     if runtime is None:

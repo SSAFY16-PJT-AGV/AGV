@@ -17,6 +17,8 @@ import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
 from server.mqtt_security import configure_mqtt_client, read_mqtt_security
 from server.ultrasonic_risk import DistanceFilter
+from server import n02_vision
+from server.map_tracking import JetsonTracking
 
 # Temporary defensive limits; agree on operational limits with the team.
 MAX_PAYLOAD_BYTES = 256 * 1024
@@ -97,6 +99,8 @@ class MqttService:
         self._twin_revisions = {}
         self._twin_received_at = {}
         self._risk_enabled = os.getenv('AGV_RISK_SENSOR') == '1'
+        self._vision = n02_vision.Camera() if os.getenv('AGV_N02_CAMERA') == '1' else None
+        self._tracking = JetsonTracking() if os.getenv('AGV_MAP_TRACKING') == '1' else None
         self._risk = {}
         self._risk_filters = {}
         self._risk_sequence = 0
@@ -177,6 +181,10 @@ class MqttService:
 
     def _mark_disconnected(self):
         with self._lock:
+            if self._vision:
+                self._vision.reset()
+            if self._tracking:
+                self._tracking.reset()
             self._connected = False
             self._ready = False
             self._pending_mid = None
@@ -199,6 +207,10 @@ class MqttService:
                 topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
                 if self._risk_enabled:
                     topics.append(('agv/+/risk_sensor', 0))
+                if self._vision:
+                    topics.append((n02_vision.TOPIC, 1))
+                if self._tracking and self._tracking.passive:
+                    topics.append(('vision/jetson/+/patch', 0))
                 result, mid = client.subscribe(topics)
             except OSError:
                 self._mark_disconnected()
@@ -214,11 +226,46 @@ class MqttService:
             if not self._connected or mid != self._pending_mid:
                 return
             self._pending_mid = None
-            self._ready = len(reason_codes) == (3 if self._risk_enabled else 2) and all(not code.is_failure for code in reason_codes)
+            required = 3 if self._risk_enabled else 2
+            passive = self._tracking is not None and self._tracking.passive
+            complete = len(reason_codes) == required + int(self._vision is not None) + int(passive)
+            self._ready = complete and all(not code.is_failure for code in reason_codes[:required])
+            if self._vision:
+                self._vision.ready = complete and not reason_codes[required].is_failure
+            if passive:
+                self._tracking.patch_ready = complete and not reason_codes[-1].is_failure
             if not self._ready:
                 print('[MQTT] subscription rejected', flush=True)
 
+    def vision_snapshot(self):
+        with self._lock:
+            camera = copy.deepcopy(self._vision.snapshot()) if self._vision else None
+            if self._tracking:
+                camera = camera or n02_vision.empty('disconnected')
+                camera['tracking'] = self._tracking.snapshot(self._connected and self._ready)
+            return camera
+
+    def _invalid_observation(self, parts, message, category):
+        with self._lock:
+            if self._tracking and parts[2] == 'state' and not message.retain:
+                self._tracking.invalidate(parts[1])
+            self._diagnostic_drop(category)
+
     def _on_message(self, client, userdata, message):
+        if self._vision and message.topic == n02_vision.TOPIC:
+            with self._lock:
+                if message.retain or not self._connected or not self._vision.ready:
+                    return
+                try:
+                    if len(message.payload) > 8192:
+                        raise ValueError('oversized camera message')
+                    self._vision.update(json.loads(message.payload.decode('utf-8'),
+                                        object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant,
+                                        parse_float=_finite_float))
+                except (ValueError, RecursionError, OverflowError):
+                    self._vision.frame = n02_vision.empty('invalid')
+                    self._vision.deadline = None
+            return
         if self._risk_enabled and isinstance(message.topic, str) and message.topic.endswith('/risk_sensor'):
             self._on_risk(message)
             return
@@ -226,12 +273,26 @@ class MqttService:
             self._diagnostic_drop('invalid_topic')
             return
         parts = message.topic.split('/')
+        if (self._tracking and self._tracking.passive and len(parts) == 4
+                and parts[:2] == ['vision', 'jetson'] and parts[3] == 'patch'):
+            with self._lock:
+                if message.retain or not self._tracking.patch_ready or parts[2] not in self._tracking.robots:
+                    return
+                try:
+                    if len(message.payload) > 512:
+                        raise ValueError('oversized patch observation')
+                    data = json.loads(message.payload.decode('utf-8'), object_pairs_hook=_unique_pairs,
+                                      parse_constant=_invalid_constant, parse_float=_finite_float)
+                except (ValueError, RecursionError, OverflowError):
+                    data = None
+                self._tracking.accept_patch(parts[2], data)
+            return
         if len(parts) != 3 or parts[0] != 'agv' or not parts[1] or parts[2] not in ('state', 'conn'):
             self._diagnostic_drop('invalid_topic')
             return
         try:
             if len(parts[1].encode('utf-8')) > MAX_ROBOT_ID_BYTES or len(message.payload) > MAX_PAYLOAD_BYTES:
-                self._diagnostic_drop('invalid_size')
+                self._invalid_observation(parts, message, 'invalid_size')
                 return
         except UnicodeEncodeError:
             self._diagnostic_drop('invalid_topic')
@@ -243,7 +304,7 @@ class MqttService:
                                    parse_float=_finite_float)
                 if (not isinstance(value, dict) or not _within_json_depth(value)
                         or not _strings_are_utf8(value)):
-                    self._diagnostic_drop('invalid_payload')
+                    self._invalid_observation(parts, message, 'invalid_payload')
                     return
             else:
                 value = text
@@ -251,7 +312,7 @@ class MqttService:
                     self._diagnostic_drop('invalid_payload')
                     return
         except (UnicodeDecodeError, ValueError, RecursionError):
-            self._diagnostic_drop('invalid_payload')
+            self._invalid_observation(parts, message, 'invalid_payload')
             return
         with self._lock:
             if not self._connected:
@@ -260,6 +321,8 @@ class MqttService:
             if parts[1] not in self._robots and len(self._robots) >= MAX_ROBOTS:
                 self._diagnostic_drop('robot_limit')
                 return
+            if self._tracking and self._ready:
+                self._tracking.accept(parts[1], parts[2], value, message.retain)
             observation = self._robots.setdefault(parts[1], {
                 'state': None, 'state_received_live': False,
                 'connection_report': None, 'connection_received_live': False,

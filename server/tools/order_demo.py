@@ -63,30 +63,30 @@ def validate_inputs(map_path, editor, project, ddc, broker_deps):
     return path, editor, project, ddc, deps
 
 
-def _select_broker_port():
+def _select_broker_port(http_port=SERVER_PORT):
     # Test the fixed Unreal listener port before launching any children.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(('127.0.0.1', SERVER_PORT))
+        probe.bind(('127.0.0.1', http_port))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
-    if port == SERVER_PORT:
+    if port == http_port:
         raise RuntimeError('임시 브로커 포트가 충돌했습니다. 다시 실행하세요')
     return port
 
 
-def wait_for_demo(server, log_path, timeout=20):
+def wait_for_demo(server, log_path, timeout=20, *, http_port=SERVER_PORT):
     wait_for_ready_log(server, log_path,
                        'INFO:     Started server process [{}]'.format(server.pid), 'server', timeout)
     wait_for_ready_log(server, log_path,
-                       'INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)',
+                       f'INFO:     Uvicorn running on http://127.0.0.1:{http_port} (Press CTRL+C to quit)',
                        'server', timeout)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if server.poll() is not None:
             raise RuntimeError('시연 서버가 준비되기 전에 종료됐습니다')
         try:
-            with HTTP.open('http://127.0.0.1:8000/order-demo/api/status', timeout=1) as response:
+            with HTTP.open(f'http://127.0.0.1:{http_port}/order-demo/api/status', timeout=1) as response:
                 if json.load(response).get('connected') is True and server.poll() is None:
                     return
         except (OSError, URLError, ValueError):
@@ -97,7 +97,9 @@ def wait_for_demo(server, log_path, timeout=20):
 
 def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv' / 'broker-deps',
         state_dir=ROOT / 'data' / 'order-demo-state', field_config=None, synthetic=False, team_shelves=False,
-        auto_reroute_sim=False):
+        auto_reroute_sim=False, http_port=SERVER_PORT):
+    if type(http_port) is not int or not 1024 <= http_port <= 65535 or (not synthetic and http_port != SERVER_PORT):
+        raise ValueError('Custom HTTP ports (1024-65535) require --synthetic')
     if type(auto_reroute_sim) is not bool or (auto_reroute_sim and field_config is None):
         raise ValueError('automatic virtual reroute requires an explicit field config')
     if team_shelves and (synthetic or editor is None or project is None or field_config is None):
@@ -115,7 +117,7 @@ def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv
             from server.field_twin_mapping import load_field_twin_mapping
         field_config = Path(field_config).resolve()
         load_field_twin_mapping(field_config, json.loads(map_path.read_text(encoding='utf-8')))
-    broker_port = _select_broker_port()
+    broker_port = _select_broker_port(http_port)
     token = secrets.token_urlsafe(32)
     broker_env = clean_environment(os.environ)
     broker_env['PYTHONPATH'] = str(broker_deps)
@@ -130,6 +132,7 @@ def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv
         server_env['AGV_ORDER_PERSIST_DIR'] = str(Path(state_dir).resolve())
     if synthetic:
         server_env['AGV_ORDER_ACTION_SOURCE'] = 'synthetic'
+        server_env['AGV_SYNTHETIC_HTTP_PORT'] = str(http_port)
     editor_env = clean_environment(os.environ)
     editor_env['AGV_TWIN_UNREAL_TOKEN'] = token
     base_python = getattr(sys, '_base_executable', sys.executable)
@@ -146,11 +149,11 @@ def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv
                     wait_for_ready_log(broker, broker_path,
                                        '[AGV_ISOLATED_BROKER_READY]:{}'.format(broker.pid), 'broker')
                     server = subprocess.Popen([base_python, '-m', 'uvicorn', 'server.order_demo_app:app',
-                                               '--host', '127.0.0.1', '--port', str(SERVER_PORT),
+                                               '--host', '127.0.0.1', '--port', str(http_port),
                                                '--workers', '1', '--no-proxy-headers'],
                                               cwd=ROOT, env=server_env, stdout=server_log,
                                               stderr=server_log, creationflags=flags)
-                    wait_for_demo(server, server_path)
+                    wait_for_demo(server, server_path, http_port=http_port)
                     if editor:
                         cmd = [str(editor), str(project), '-NoSplash',
                                '-asynctexturecompilationmaxconcurrency=1']
@@ -158,7 +161,8 @@ def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv
                             cmd.append('-LocalDataCachePath=' + str(ddc))
                         subprocess.Popen(cmd, env=editor_env)
                         print('Unreal에서 Content/AGV/NewMap을 열고 플레이하세요.', flush=True)
-                    print('주문 화면: http://127.0.0.1:8000/order-demo/', flush=True)
+                    print(f'주문 화면: http://127.0.0.1:{http_port}/order-demo/', flush=True)
+                    print(f'관제 화면: http://127.0.0.1:{http_port}/control/', flush=True)
                     print('Ctrl+C로 시연 서버와 브로커를 종료합니다. Unreal은 직접 닫으세요.', flush=True)
                     while True:
                         if server.poll() is not None:
@@ -201,6 +205,7 @@ def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--map', required=True, help='Unreal warehouse_map.json')
+    parser.add_argument('--http-port', type=int, default=SERVER_PORT, help='local port for --synthetic')
     parser.add_argument('--editor', help='UnrealEditor executable')
     parser.add_argument('--project', help='patched and built .uproject')
     parser.add_argument('--ddc-path', help='optional existing Unreal derived data cache directory')
@@ -223,7 +228,7 @@ def main():
             'field-order-demo-state' if args.field_config else 'order-demo-state')
         run(args.map, args.editor, args.project, args.ddc_path, args.broker_deps, state_dir,
             field_config=args.field_config, synthetic=args.synthetic, team_shelves=args.team_shelves,
-            auto_reroute_sim=args.auto_reroute_sim)
+            auto_reroute_sim=args.auto_reroute_sim, http_port=args.http_port)
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         print('시연 실패: {}'.format(exc), file=sys.stderr)
         return 1
