@@ -90,11 +90,13 @@ def camera_lock(path, *, windows):
         yield
 
 
-def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None, feeds=()):
+def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None, feeds=(), products=False):
     from agv.perception.aruco import detect
     # Keep the original one-shelf API for callers passing an inventory/sender pair.
     if inventory is not None:
         feeds = ((inventory, send_inventory), *feeds)
+    if products and feeds:
+        raise ValueError('product counting cannot publish shelf inventory')
     n02 = next((shelf for shelf, _ in feeds if shelf.shelf_id == 'N02'), None)
     label = ','.join(shelf.shelf_id for shelf, _ in feeds) or 'N02'
     # Continuously drain the camera. Only decode the newest frame each second.
@@ -116,7 +118,11 @@ def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None, 
         start, due, frames = now, now + 1, 0
         markers = detect(image)
         legacy = n02.telemetry_markers(markers) if n02 is not None and len(feeds) > 1 else markers
+        if products:
+            legacy = [m for m in markers if m.id in (30, 31, 32, 33)]
         frame = observation(dict(online=True, age_s=0, fps=fps, markers=marker_telemetry(legacy)), captured)
+        if products:
+            frame['mode'] = 'products'
         published = True
         for shelf, publish in feeds:
             stock = shelf.observe(image, markers, captured)
@@ -164,6 +170,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--start', action='store_true')
     mode.add_argument('--reference-out', type=Path, help='save one operator-confirmed empty reference image locally')
+    parser.add_argument('--products', action='store_true', help='count product markers without publishing inventory')
     parser.add_argument('--inventory-config', type=Path, action='append', default=[],
                         help='calibrated JSON for one shelf; repeat for shelves in the same camera image')
     camera = parser.add_mutually_exclusive_group()
@@ -176,6 +183,8 @@ def main(argv=None):
     parser.add_argument('--mqtt-port', type=int)
     parser.add_argument('--clock-base', type=float, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.products and (args.reference_out or args.inventory_config):
+        parser.error('--products cannot be combined with --reference-out or --inventory-config')
     if args.reference_out and args.inventory_config:
         parser.error('--reference-out and --inventory-config are separate modes')
     import cv2
@@ -237,7 +246,7 @@ def main(argv=None):
             if args.reference_out:
                 save_reference(cap, args.reference_out)
             else:
-                capture(cap, send, clock, feeds=feeds)
+                capture(cap, send, clock, feeds=feeds, products=args.products)
         finally:
             cap.release()
             for shelf, publish in feeds:

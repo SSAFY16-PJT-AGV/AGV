@@ -6,7 +6,7 @@
 
 Windows x64, Python 3.12와 `py` 실행기, Unreal Engine 5.7, Visual Studio 2022의 C++ 게임 개발 도구를 준비합니다. 팀 프로젝트의 `.vsconfig`에는 MSVC v143 14.44와 Windows SDK 22621이 있습니다. 초기 Python 패키지 설치에는 인터넷이 필요합니다.
 
-**ZIP으로 받았다면** 전체를 `C:\AGV-SW-FINAL`처럼 짧은 경로에 풀고 폴더 세 개를 나란히 유지합니다. `01-SETUP.cmd`를 한 번 실행합니다. 설치 성공 후 `02-MQTT-DEMO.cmd`를 실행하면 됩니다. 아래 Git 다운로드는 건너뜁니다.
+**ZIP으로 받았다면** 전체를 `C:\AGV-SW-FINAL`처럼 짧은 경로에 풀고 폴더 구조를 유지합니다. `01-SETUP.cmd`를 한 번 실행합니다. 설치 성공 후 `02-MQTT-DEMO.cmd`를 실행하면 됩니다. 아래 Git 다운로드는 건너뜁니다. Jetson 주문 수신만 점검하려면 `AGV-Server\server\docs\jetson_order_check.md`의 Python 전용 설치로 충분합니다.
 
 **Git으로 받는다면** Git LFS를 설치하고 새 폴더의 PowerShell에서 실행합니다. 서버와 트윈을 각각 한 번씩 받습니다. 세 번째 저장소는 팀 원본의 AGV 2대 시연을 할 때만 필요합니다.
 
@@ -48,13 +48,21 @@ PI_SSH_TARGET=user@pi-host
 PI_MQTT_PORT=1883
 ```
 
+상품에만 마커가 붙은 연습 환경에서는 기존 Pi 카메라가 실행 중인지 먼저 확인합니다. 이미 송신 중이면 관제만 연결합니다. 송신기가 꺼져 있다면 `AGV-Server\start-pi-count-camera.cmd`를 한 번 실행하고 창을 유지합니다. 상품 30~33번의 검출 수만 초당 한 번 SQLite의 `live_practice_samples`에 저장합니다. 관제에서 연습용 카메라로 확인하며, 선반 점유와 트윈의 실제 재고는 바뀌지 않습니다. 선반 보정은 배포본의 `AGV-Field\README.md`와 `output\pdf\AGV-ArUco-A4.pdf`를 참고하세요.
+
 이미 관제 서버가 있다면 해당 PC 또는 그 서버로 SSH 포워딩한 노트북에서 아래처럼 트윈만 연결합니다. `.env.twin`에는 서버와 같은 `AGV_TWIN_UNREAL_TOKEN` 및 서버가 요구하는 경우 `AGV_OBSERVATION_API_TOKEN`을 둡니다. 포트는 로컬에서 관제에 접속하는 포트로 바꿉니다. 다른 PC의 127.0.0.1 주소는 이 노트북에서 직접 접속할 수 없습니다.
 
 ```powershell
 .\start-live-unreal.cmd --mode connect --play --web-port 8788 --settings .env.twin
 ```
 
-## 4. 관제에서 수량 확인
+## 4. Jetson 주문 수신 점검 · 비구동
+
+1. `AGV-Server\.env.pi`에 `JETSON_01_SSH_TARGET=user@jetson-host`를 실제 계정과 주소로 추가합니다. 최초 한 번은 Windows OpenSSH에서 [Jetson 점검 안내](jetson_order_check.md)에 따라 호스트 지문을 대조하고 등록합니다.
+2. ZIP의 **`05-JETSON-CHECK.cmd`** 또는 `AGV-Server`의 `.\start-jetson-check.cmd`를 별도 창에서 실행합니다. 기본 우유 주문의 집기(N02 ID 5), 적재(N06 ID 21) 순으로 `수신 대조 OK` 두 번과 `주문 2건 해석 일치`를 확인합니다.
+3. Pi 관측 모드가 같은 폴더에서 실행 중이면 [관제 웹](http://127.0.0.1:8788/control/)의 **Jetson 주문 수신 점검**에도 마지막 시각과 두 건이 표시됩니다. 독립 점검은 Pi와 Unreal 없이도 실행됩니다. 점검 후 진단 연결이 닫히며 로봇 주행·팔 구동·장부 변경은 없습니다.
+
+## 5. 관제에서 수량 확인
 
 1. [관제 웹](http://127.0.0.1:8788/control/)에서 N02~N05의 줄별 전체 수량을 입력하고 N06의 보충할 고객 칸을 선택합니다. N06은 우유·휴지·계란·주스 각 한 칸에 한 개씩입니다.
 2. 관제탑 1은 고객 칸 N06, 관제탑 2는 보관대 N02~N05를 보정해 `vision/shelf/{선반ID}`로 보냅니다. 연습용 `vision/markers/N02`는 SQLite의 `live_practice_samples`에 기록하며 선반과 분리합니다. 보정 전 트윈의 재고가 비어 있거나 미확인으로 남을 수 있습니다.
@@ -65,4 +73,4 @@ PI_MQTT_PORT=1883
 
 ## 검증 범위
 
-실제 Pi 카메라의 연습 관측 → MQTT → 관제 → SQLite 저장을 확인했습니다. 격리 MQTT 시연은 가상 장비와 외부 인증 WebSocket 클라이언트로 운반 2건, 집기·적재 4회, 증분 로그 18건을 검증했습니다. 팀 원본 2대 시연도 외부 클라이언트로 집기 8회, 적재 8회와 복귀를 확인했습니다. 통합 변경 후 UE 5.7 전체 빌드와 3D 동작은 엔진이 설치된 노트북에서 확인해야 합니다.
+실제 Pi 카메라의 연습 관측 → MQTT → 관제 → SQLite 저장을 확인했습니다. 실제 Jetson에서는 진단 MQTT 주문 2건의 수신과 해석을 확인했습니다. 격리 MQTT 시연은 가상 장비와 외부 인증 WebSocket 클라이언트로 운반 2건, 집기·적재 4회, 증분 로그 18건을 검증했습니다. 팀 원본 2대 시연도 외부 클라이언트로 집기 8회, 적재 8회와 복귀를 확인했습니다. 통합 변경 후 UE 5.7 전체 빌드와 3D 동작은 엔진이 설치된 노트북에서 확인해야 합니다.

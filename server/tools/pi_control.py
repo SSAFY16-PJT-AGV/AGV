@@ -104,6 +104,7 @@ def run(live=False, *, on_ready=None):
             if not config or not (ROOT / config).is_file():
                 raise ValueError('실물 관제용 AGV_LIVE_CONFIG 파일을 설정하세요.')
             env['AGV_LIVE_CONFIG'] = str((ROOT / config).resolve())
+            env['AGV_JETSON_CHECK_FILE'] = str(ROOT / 'data/jetson-order-check.json')
             for key in ('MQTT_USERNAME', 'MQTT_PASSWORD', 'MQTT_TLS_CA', 'AGV_TWIN_UNREAL_TOKEN'):
                 if key in os.environ:
                     env[key] = os.environ[key]

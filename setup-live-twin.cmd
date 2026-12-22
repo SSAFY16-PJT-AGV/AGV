@@ -28,6 +28,8 @@ if errorlevel 1 goto :failure
 if errorlevel 1 goto :failure
 "%PY%" -m pip install --upgrade --target .venv\broker-deps amqtt==0.11.3
 if errorlevel 1 goto :failure
+"%PY%" -m pip install --upgrade --no-deps --target .venv\jetson-check-deps paho-mqtt==1.6.1
+if errorlevel 1 goto :failure
 call "%BUILD%" agvSimulationEditor Win64 Development -Project="%TWIN%\agvSimulation.uproject" -WaitMutex
 if errorlevel 1 goto :failure
 echo Setup completed. Start the MQTT demo with start-live-unreal.cmd --mode demo.

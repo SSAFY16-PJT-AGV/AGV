@@ -2,12 +2,16 @@
 import asyncio
 import json
 import os
+import re
+import stat
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from server.live_inventory import LAYOUT, PRODUCT_SHELVES, SHIPPING_SLOTS
+from server.live_mqtt import _json as _mqtt_json
 from server.observation_access import require_local_observation_access
 from server.twin_websocket import MAX_OBSERVATION_AGE_SECONDS, _message, _robot_mapping
 
@@ -16,6 +20,43 @@ vision_router = APIRouter()
 BASE = Path(__file__).resolve().parent
 PROTECTED = [Depends(require_local_observation_access)]
 HEADERS = {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY'}
+
+
+def _jetson_check(path):
+    """Read the SSH checker's last snapshot only. Receipts are not robot state or work results."""
+    try:
+        if not path.is_absolute() or path.drive.startswith('\\\\') or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError
+        with path.open('rb') as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError
+        report = _mqtt_json(raw)
+        counts = {'waiting': (0,), 'connected': (0, 1), 'received': (2,), 'failed': (0, 1, 2)}
+        if (set(report) != {'status', 'timestamp', 'robot', 'session', 'receipts'}
+                or report['robot'] != 'AGV_01' or not isinstance(report['session'], str)
+                or not re.fullmatch(r'[0-9a-fA-F]{32}', report['session'])
+                or type(report['timestamp']) is not float or not 0 < report['timestamp'] <= time.time() + 5
+                or not isinstance(report['status'], str) or not isinstance(report['receipts'], list)
+                or len(report['receipts']) not in counts.get(report['status'], ())):
+            raise ValueError
+        for index, row in enumerate(report['receipts']):
+            if (not isinstance(row, dict) or set(row) != {'action', 'shelf', 'slot', 'item', 'slot_id'}
+                    or row['action'] != ('load', 'unload')[index]
+                    or not isinstance(row['item'], str) or row['item'] not in PRODUCT_SHELVES
+                    or type(row['slot']) is not int or type(row['slot_id']) is not int):
+                raise ValueError
+            layout = LAYOUT.get(row['slot_id'])
+            if (not layout or row['shelf'] != layout['shelf_id'] or row['slot'] != layout['slot_index'] + 1
+                    or row['item'] != report['receipts'][0]['item']
+                    or (index == 0 and row['shelf'] != PRODUCT_SHELVES[row['item']])
+                    or (index == 1 and row['slot_id'] != SHIPPING_SLOTS[row['item']])):
+                raise ValueError
+        return report
+    except FileNotFoundError:
+        return dict(status='waiting', timestamp=None, receipts=[])
+    except (OSError, ValueError, RecursionError):
+        return dict(status='failed', timestamp=None, receipts=[])
 
 
 @router.get('/', include_in_schema=False)
@@ -66,6 +107,9 @@ def status(request: Request):
                              robots=robots)
     if live is not None:
         result['live'] = live.snapshot()
+    check_file = os.getenv('AGV_JETSON_CHECK_FILE')
+    if check_file:
+        result['jetson_check'] = _jetson_check(Path(check_file))
     return JSONResponse(result, headers=HEADERS)
 
 

@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
         args.extend(['--reference-out', sys.argv[sys.argv.index('--reference-out')+1]])
     else:
         args.extend(['--start', '--mqtt-port', sys.argv[2], '--clock-base', str(base)])
+    if '--products' in sys.argv[3:]:
+        args.append('--products')
     if '--reference-out' not in sys.argv[3:] and '--inventory-config' in sys.argv[3:]:
         index = sys.argv.index('--inventory-config')
         args.extend(['--inventory-config', sys.argv[index + 1]])
@@ -69,10 +71,12 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
 """
 
 
-def command(settings, size, setup=False, reference_out=None):
+def command(settings, size, setup=False, reference_out=None, products=False):
     target = ssh_args(settings)[-1]
     port = int(settings['PI_MQTT_PORT'])
-    inventory = settings.get('PI_INVENTORY_CONFIG')
+    if products and reference_out is not None:
+        raise ValueError('--products and --reference-out are separate modes')
+    inventory = None if products else settings.get('PI_INVENTORY_CONFIG')
     device = settings.get('PI_CAMERA_DEVICE')
     if reference_out is not None and not reference_out.startswith('/'):
         raise ValueError('Pi reference image path must be absolute')
@@ -81,6 +85,7 @@ def command(settings, size, setup=False, reference_out=None):
             '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
             target, 'python3 -u -c ' + shlex.quote(REMOTE) + ' %d %d' % (size, port)
             + (' --setup' if setup else '')
+            + (' --products' if products else '')
             + (' --device ' + shlex.quote(device) if device else '')
             + (' --inventory-config ' + shlex.quote(inventory) if inventory and not reference_out else '')
             + (' --reference-out ' + shlex.quote(reference_out) if reference_out else '')]
@@ -90,16 +95,21 @@ def main():
     data = bundle()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--setup', action='store_true')
-    parser.add_argument('--reference-out')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--reference-out')
+    mode.add_argument('--products', action='store_true', help='count product markers only, without inventory updates')
     options = parser.parse_args()
     setup = options.setup
-    args = command(dotenv_values(ROOT / '.env.pi', interpolate=False), len(data), setup, options.reference_out)
+    args = command(dotenv_values(ROOT / '.env.pi', interpolate=False), len(data), setup, options.reference_out,
+                   products=options.products)
     # Only fixed local progress words go into this file, never SSH input/output.
     progress = ROOT / '.venv' / 'n02-startup.log'
     progress.write_text('waiting-for-enter\n', encoding='ascii')
     print('N02 선반 카메라 · Pi USB 직접 연결')
     if options.reference_out:
         print('비어 있는 실제 선반 참조 사진 한 장을 Pi의 지정 경로에 저장합니다.')
+    elif options.products:
+        print('상품 마커 30~33번만 셉니다. 같은 번호도 각각 세며 실제 선반 재고는 변경하지 않습니다.')
     else:
         print('Pi의 C270을 켜고 마커 검출 결과만 MQTT로 보냅니다. 사진과 영상은 저장하거나 보내지 않습니다.')
     print('기존 관제 창은 그대로 두세요. 종료하려면 이 창에서 Ctrl+C를 누르세요.')

@@ -1,5 +1,6 @@
 """Check camera selection and SSH packaging without touching any hardware."""
 import io
+import shlex
 from pathlib import Path
 import tempfile
 import unittest
@@ -104,3 +105,12 @@ class DirectCameraTests(unittest.TestCase):
         self.assertNotIn("--inventory-config '/home/pi/calibration/n02 stock.json'", reference)
         with self.assertRaises(ValueError):
             command(settings, 128, reference_out='empty.png')
+
+    def test_products_omits_configured_inventory_only_for_this_launch(self):
+        settings = dict(PI_SSH_TARGET='pi@unit.test', PI_MQTT_PORT='1883',
+                        PI_INVENTORY_CONFIG='/home/pi/n02.json', PI_CAMERA_DEVICE='/dev/video2')
+        args = shlex.split(command(settings, 128, products=True)[-1])
+        self.assertEqual(args[4:], ['128', '1883', '--products', '--device', '/dev/video2'])
+        self.assertIn('--inventory-config', shlex.split(command(settings, 128)[-1]))
+        with self.assertRaises(ValueError):
+            command(settings, 128, reference_out='/home/pi/empty.png', products=True)

@@ -1,4 +1,6 @@
 """Synthetic N02 frames only. No camera, broker or OpenCV contrib required."""
+import io
+import json
 import unittest
 import sys
 import tempfile
@@ -55,6 +57,32 @@ class CameraTests(unittest.TestCase):
     def test_empty_frame(self):
         from vision.n02_camera import detect_markers
         self.assertEqual(detect_markers(np.full((720, 1280, 3), 255, np.uint8)), [])
+
+    def test_products_counts_duplicates_without_slots_or_stock_messages(self):
+        from vision import n02_camera
+        cap = Mock()
+        cap.grab.side_effect = [True, False]
+        cap.retrieve.return_value = (True, synthetic_frame())
+        markers = [Mock(id=mid, corners=[[0, 0], [70, 0], [70, 70], [0, 70]])
+                   for mid in (5, 6, 30, 30, 31, 32, 33, 34)]
+        sent = []
+        with patch('agv.perception.aruco.detect', return_value=markers), \
+                self.assertRaisesRegex(RuntimeError, 'frame unavailable'):
+            n02_camera.capture(cap, sent.append, clock=lambda: 100, products=True)
+        self.assertEqual(len(sent), 1)
+        frame = json.loads(sent[0])
+        self.assertEqual(frame['mode'], 'products')
+        self.assertEqual([m['id'] for m in frame['markers']], [30, 30, 31, 32, 33])
+        with self.assertRaises(ValueError):
+            n02_camera.capture(cap, sent.append, feeds=[(Mock(), Mock())], products=True)
+
+    def test_products_rejects_calibration_modes_before_opening_camera(self):
+        from vision import n02_camera
+        with patch.object(cv2, 'VideoCapture') as camera, patch('sys.stderr', new=io.StringIO()):
+            for args in (['--reference-out', 'empty.png'], ['--start', '--inventory-config', 'shelf.json']):
+                with self.assertRaises(SystemExit):
+                    n02_camera.main(['--products'] + args)
+            camera.assert_not_called()
 
     def test_pc_camera_requires_an_explicit_index(self):
         from vision.n02_camera import camera_source
