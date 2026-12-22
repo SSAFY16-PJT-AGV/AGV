@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch as mock_patch
 from types import SimpleNamespace
 from agv.link import FakeLink, LinkController, MqttLink
+from agv.linecam import DEFAULT_CONFIG
 from agv.nav import NavMap, Navigator
 from agv.runner import ExploreRunner
 from agv.tests.test_link import TestSimServe
@@ -35,13 +36,9 @@ def order(seq,release):
 class SequenceTests(unittest.TestCase):
  def test_uturn_clears_stale_spur_marker_without_affecting_recovery(self):
   for kind,expected in (("uturn",None),("recover","left")):
-   r=ExploreRunner.__new__(ExploreRunner)
-   r.follow=SimpleNamespace(); r.junc=SimpleNamespace(); r.tee=SimpleNamespace()
-   r.patch=SimpleNamespace(); r.cfg={"patch":{"off_frac":0.1}}
-   r.rc={"suppress_mm":20}; r.odo=100; r.t=5; r.mode="drive"
+   r=ExploreRunner(DEFAULT_CONFIG,SimpleNamespace(log=lambda *args,**kwargs:None))
+   r.odo=100; r.t=5
    r._piv={"kind":kind,"prefer":"right"}; r.split_as_tee="left"
-   r.log=SimpleNamespace(log=lambda *args,**kwargs:None)
-   r.ex=SimpleNamespace(); r._poll_policy=lambda:None
    r._rejoin(SimpleNamespace(patch_fracs={}),10)
    self.assertEqual(r.split_as_tee,expected)
    self.assertEqual(r.choice,"right")

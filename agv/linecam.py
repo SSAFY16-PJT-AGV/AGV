@@ -542,11 +542,12 @@ class JunctionTracker(object):
         self.lw = None              # 조향 줄에서 라인 폭(px) 추정
         self.reset()
 
-    def reset(self):
-        """회전·복귀 뒤 선 폭만 남기고 이전 교차로의 관측을 모두 버린다."""
+    def reset(self, keep_opening=False):
+        """회전 시 전부 초기화하고 유턴 직후 억제 중에는 벌어지는 두 띠의 관측만 보존할 수 있다."""
         self.state = "one"
         self._pend = 0
-        self._history = []
+        if not keep_opening or not self._history or self._history[-1].spread <= 0:
+            self._history = []
         self._closing = False
         self._last_gap = None
         self._peak_gap = None

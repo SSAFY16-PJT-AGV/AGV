@@ -801,6 +801,18 @@ class Navigator(object):
         self._note("nav_reached_early", node=t)
         self._request_stop(pos, t)
 
+    def _incoming_spur_merge(self, best):
+        """A buffered merge belongs to the approach only if every fix agrees."""
+        if not self.route or not self._route_pos or self.route[self._route_pos] != self.spur["parent"]:
+            return False
+        previous = self.route[self._route_pos - 1]
+        for h in best:
+            incoming = self.m.edges.get(h.came)
+            if (not incoming or h.s0 != self.spur["pos"] or incoming["to"] != h.last
+                    or incoming["from"] != previous or self.m.kind_seen(previous, incoming["dir"]) != "merge"):
+                return False
+        return True
+
     def _check_arrival(self, odo, kind=None, side=None):
         if self.target is None or self._stop is not None:
             return
@@ -834,7 +846,8 @@ class Navigator(object):
                 return
             if (self.spur is not None and self.spur["state"] == "armed" and self.spur["parent"] == par
                     and self._route_reached(par) and best and all(h.last == par for h in best)
-                    and 0 <= odo - self.spur["pos"] < SPUR_WINDOW_MM):
+                    and abs(odo - self.spur["pos"]) < SPUR_WINDOW_MM
+                    and (odo >= self.spur["pos"] or (kind == "merge" and self._incoming_spur_merge(best)))):
                 # The early patch event may already have armed the expected
                 # terminal spur. Its mainline continuation is outside the route;
                 # wait for the tee under the existing spur deadline.

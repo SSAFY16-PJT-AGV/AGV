@@ -648,7 +648,10 @@ class ExploreRunner(object):
                 self._emit(self._ev("patch", self._ago(self.cfg["patch"]["on_frames"]), self.patch_ahead,
                                     color=color))
             self.junc.update(an, self.follow.last_x)
-            self.junc.reset()
+            # 유턴 직후 선택할 갈래의 시작점이 억제 구간 안에 있을 수 있다.
+            # 판정은 버리되 억제 종료 후에도 두 띠가 계속 벌어지는지 확인한다.
+            pivot = getattr(self, "_piv", None)
+            self.junc.reset(keep_opening=bool(self.choice and pivot and pivot.get("kind") == "uturn"))
             if self._stop_req is not None and self.odo >= self._stop_req["pos"]:
                 self._do_stop(self._stop_req)
             if self.finished or self.state == "hold":
