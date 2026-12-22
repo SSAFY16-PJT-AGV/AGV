@@ -55,7 +55,7 @@ def poses(status):
             for robot in status['robots']}
 
 
-def run(args):
+def run(args, scenario=None):
     editor, project, deps = args.unreal_editor.resolve(), args.uproject.resolve(), args.broker_deps.resolve()
     world = project.parent / 'Content/Data/warehouse_map.json'
     field = ROOT / 'server/examples/field_unreal_v3_sim.json'
@@ -95,6 +95,8 @@ def run(args):
             wait_for_ready_log(broker, folder / 'broker.log', '[AGV_ISOLATED_BROKER_READY]:' + str(broker.pid), 'broker')
             command = [python, '-m', 'uvicorn', 'server.order_demo_app:app', '--host', '127.0.0.1',
                        '--port', '8000', '--workers', '1', '--no-proxy-headers']
+            if scenario:
+                command = scenario.command(python, server_env, args.phase)
             children['server'] = subprocess.Popen(command, cwd=ROOT, env=server_env, stdout=first_log,
                                                    stderr=first_log, creationflags=flags)
             wait_for_demo(children['server'], folder / 'server-1.log')
@@ -106,6 +108,19 @@ def run(args):
             print('UNREAL_STARTING', flush=True)
             _wait(lambda: _get('/order-demo/api/status').get('accepting_orders'), args.start_timeout,
                   'first server did not become ready', children)
+            if scenario:
+                def restart():
+                    stop_process(children['server'])
+                    children['server'] = subprocess.Popen(
+                        scenario.command(python, server_env, None), cwd=ROOT, env=server_env,
+                        stdout=second_log, stderr=second_log, creationflags=flags)
+                    wait_for_demo(children['server'], folder / 'server-2.log')
+                    _wait(lambda: _get('/order-demo/api/status').get('accepting_orders'),
+                          args.start_timeout, 'world was not restored', children)
+                result.update(scope='rendered-reroute-restart', phase=args.phase)
+                scenario.exercise(args, children, folder, restart, result)
+                result['passed'] = True
+                return result
             original_slots, _ = slot_data(folder)
             if original_slots[0] != (1, 'occupied', 'milk') or original_slots[4] != (5, 'empty', None):
                 raise AssertionError('initial simulated milk slot differs')
@@ -168,7 +183,7 @@ def run(args):
     return result
 
 
-def main():
+def main(scenario=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unreal-editor', type=Path, required=True)
     parser.add_argument('--uproject', type=Path, required=True)
@@ -177,10 +192,12 @@ def main():
     parser.add_argument('--output-dir', type=Path, default=ROOT / '.venv/team-web-restart')
     parser.add_argument('--start-timeout', type=float, default=300)
     parser.add_argument('--order-timeout', type=float, default=240)
+    if scenario:
+        parser.add_argument('--phase', required=True, choices=('pickup', 'delivery'))
     args = parser.parse_args()
     if min(args.start_timeout, args.order_timeout) <= 0:
         parser.error('timeouts must be positive')
-    run(args)
+    run(args, scenario)
 
 
 if __name__ == '__main__':

@@ -112,6 +112,12 @@ JETSON_01_SSH_TARGET=jetbot@jetson.example.invalid
 
 Pi 대신 교육장 PC의 MQTT 브로커·USB 카메라에 실제 장비를 연결할 때는 [Pi 없는 실물 연결 절차](server/docs/pi_free_field.md)를 따른다.
 
+## V3 통합 검증 · 2026-12-14
+
+검증한 AGV 코드 `ffdff3c`과 별도 Unreal 소스 `ab7151e`의 범위와 재현 방법은 [시연 검증 기록](docs/integration/demo-evidence.md)에 정리했습니다. [V3 규격](docs/integration/v3-contract.md)과 [Unreal 사본 준비](docs/integration/twin-baseline.md)를 함께 확인하세요.
+
+현재 확인한 범위는 격리된 가상 주문과 모의 통신입니다. UE 5.7 빌드와 화면 리허설, [실물 전환 검증](docs/integration/physical-acceptance.md)이 남아 있습니다. 실물 실행은 기본으로 꺼져 있습니다.
+
 ## 구성
 
 [설계 문서 v0.3](docs/design.md)을 기준으로 팀에서 담당하는 구성요소와 관련 자료를 정리했습니다.

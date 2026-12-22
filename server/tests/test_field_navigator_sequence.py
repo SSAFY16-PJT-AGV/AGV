@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from server.tests.field_patch_fixture import copy_patch_fixture
+
 
 ROOT = Path(__file__).resolve().parents[2]
 TEAM = os.getenv('AGV_FIELD_PATCH_REPO') or os.getenv('AGV_FIELD_REPO')
@@ -27,9 +29,7 @@ class TeamNavigatorSequenceTest(unittest.TestCase):
         # TEMP must be writable; caller may set TEMP/TMP to the repository .venv.
         with tempfile.TemporaryDirectory(prefix='field-sequence-') as folder:
             target = Path(folder)
-            for name in ('agv', 'maps', 'sim', 'mapping'):
-                shutil.copytree(source / name, target / name,
-                                ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            copy_patch_fixture(source, target, mat=True)
             # When TEMP is inside the server checkout, prevent git from
             # discovering that outer repository and silently skipping paths.
             apply_env = os.environ.copy()

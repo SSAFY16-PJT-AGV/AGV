@@ -72,8 +72,22 @@ def load_sim_runtime():
     return runtime, token
 
 
+def load_physical_runtime():
+    """Explicit offline rehearsal only. Never wire real reports to the mock ledger."""
+    if os.getenv('AGV_PHYSICAL_EXECUTE') != '1':
+        return None
+    if (os.getenv('AGV_SIM_CONFIG') or os.getenv('AGV_LIVE_CONFIG') or os.getenv('AGV_TRANSIT_FOLDER')
+            or os.getenv('AGV_PHYSICAL_OBSERVE') == '1'):
+        raise ValueError('isolated rehearsal cannot coexist with simulation or live observation')
+    from server.physical_dispatch import PhysicalDispatch
+    from server.physical_task_inbox import PhysicalTaskInbox
+    from server.physical_task_store import PhysicalTaskStore
+    return PhysicalDispatch(PhysicalTaskStore(PhysicalTaskInbox(':memory:')), enabled=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.physical_runtime = load_physical_runtime()
     mqtt_service = start_mqtt()
     app.state.mqtt_service = mqtt_service
     app.state.sim_runtime = None
@@ -116,7 +130,12 @@ async def lifespan(app: FastAPI):
                 if live_runtime is not None:
                     live_runtime.stop()
             finally:
-                stop_mqtt(mqtt_service)
+                try:
+                    if app.state.physical_runtime is not None:
+                        app.state.physical_runtime.store.inbox.close()
+                        app.state.physical_runtime = None
+                finally:
+                    stop_mqtt(mqtt_service)
 
 
 app = FastAPI(title="스마트 마트 관제 서버", lifespan=lifespan)
@@ -136,6 +155,14 @@ def field_status(request: Request):
         raise HTTPException(status_code=404)
     from server.tools.field_status import status
     return JSONResponse(status(request.app.state), headers={'Cache-Control': 'no-store'})
+
+
+@app.get("/robots/physical-observations")
+def physical_observations(request: Request):
+    """Receipt age and reported events only. Never a motion permission."""
+    require_local_observation_access(request)
+    return JSONResponse(content=request.app.state.mqtt_service.physical_observations(),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/robots/physical-recovery")

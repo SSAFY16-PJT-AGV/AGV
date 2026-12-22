@@ -6,6 +6,8 @@ robot telemetry. Stock changes cannot be reconstructed from this journal.
 from datetime import datetime
 
 from server.order_persistence import PersistentOrderStore
+from server.team_shelf_order_slots import slot_layout
+from server.team_shelf_persistent_orders import TeamShelfPersistentOrders
 
 
 _STATES = ('queued', 'dispatching', 'active', 'completed', 'failed', 'unknown')
@@ -36,14 +38,18 @@ def _mean(samples):
 
 def order_metrics(store):
     """Read one DB snapshot; never change orders, slots or authorization."""
-    if type(store) is not PersistentOrderStore:
+    team = type(store) is TeamShelfPersistentOrders
+    if not team and type(store) is not PersistentOrderStore:
         raise ValueError('isolated persistent simulation journal required')
     with store._read() as db:
         total = db.execute('SELECT COUNT(*) FROM orders').fetchone()[0]
         if type(total) is not int or total < 0 or total > _MAX_ORDERS:
             raise ValueError('simulation order history exceeds metric limit')
         rows = db.execute('SELECT request_id,state,created_at FROM orders ORDER BY sequence').fetchall()
-        slots = db.execute('SELECT observed,COUNT(*) FROM shelf_slots GROUP BY observed').fetchall()
+        # Team observations live in a separate journal. A single order snapshot
+        # cannot attest to those slots or to any change in inventory.
+        slots = ([(None, len(slot_layout()))] if team else
+                 db.execute('SELECT observed,COUNT(*) FROM shelf_slots GROUP BY observed').fetchall())
         if len(rows) != total:
             raise ValueError('simulation order snapshot differs')
         # Event sequence is causal insertion order; MIN(at) is not equivalent

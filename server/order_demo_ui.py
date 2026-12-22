@@ -82,6 +82,17 @@ HTML_PAGE = r'''<!doctype html>
     @media (max-width: 1180px) { .grid { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); } #map-card { grid-column: 1 / -1; } }
     @media (max-width: 760px) { .topbar-inner { padding: 15px 20px; } main { padding: 30px 20px 52px; } .grid { grid-template-columns: minmax(0, 1fr); } #map-card { grid-column: auto; } .page-heading { align-items: start; } .card { padding: 22px; } }
     @media (max-width: 440px) { .brand-sub, .page-tag { display: none; } .topbar-inner { align-items: flex-start; } .top-status { gap: 5px; } .top-pill { padding: 6px 8px; font-size: .68rem; } main { padding-inline: 15px; } .overview { padding: 17px; } }
+    #synthetic-replenishment { border-top:1px solid #dce6dc; padding-top:18px; margin-top:16px; }
+    #synthetic-replenishment .help { margin:8px 0; color:#486251; }
+    #synthetic-capture { background:#e3f1e8; color:#184b34; margin-top:6px; }
+    #synthetic-capture:hover { background:#d4e8dc; }
+    #synthetic-approve { margin-top:4px; }
+    #activity { margin-top:20px; overflow-wrap:anywhere; }
+    #activity-counts { font-weight:700; color:#20533e; font-size:.94rem; }
+    #activity-rows details { border-top:1px solid #dce6dc; padding:12px 0; margin:0; }
+    #activity-rows summary { display:list-item; line-height:1.8; font-size:.92rem; color:#224934; }
+    #activity-rows p { white-space:pre-line; margin:10px 0; font-size:.84rem; line-height:1.7; }
+    #activity-rows .review { color:#954315; }
   </style>
 </head>
 <body>
@@ -110,7 +121,7 @@ HTML_PAGE = r'''<!doctype html>
       <ul id="submission-list" aria-live="polite"></ul>
       <section id="synthetic-replenishment" hidden aria-labelledby="synthetic-title">
         <h2 id="synthetic-title">가상 재고 부족 확인</h2>
-        <p class="help">Unreal 선반 상태에서 합성한 관찰입니다. 실제 카메라나 실물 재고가 아닙니다. 선반에 상품이 한 개 미만일 때 부족으로 표시합니다.</p>
+        <p class="help">Unreal 선반 상태에서 합성한 가상 재고입니다. 수량이 0개인 상품을 한 번에 1개씩 보충합니다.</p>
         <button id="synthetic-capture" type="button">가상 선반 확인</button>
         <p id="synthetic-result" class="help" role="status">선반을 확인한 뒤 위에서 상품을 선택하세요.</p>
         <button id="synthetic-approve" type="button" disabled>선택 상품 보충 승인</button>
@@ -161,6 +172,13 @@ HTML_PAGE = r'''<!doctype html>
     <p id="saved-inventory" class="help"></p>
     <ul id="saved-order-list" aria-live="polite"></ul>
     <p id="simulation-metrics" class="help" role="status">가상 처리 지표 확인 중</p>
+  </section>
+  <section class="card" id="activity" hidden aria-labelledby="activity-title">
+    <p class="section-kicker">05 / TASK LOG</p>
+    <h2 id="activity-title">가상 작업 기록</h2>
+    <p class="help">최근 50건입니다. 주문을 펼치면 요청 ID와 시간순 처리 기록을 볼 수 있습니다. 수량은 각 칸의 상품 개수입니다.</p>
+    <p id="activity-counts" role="status">기록 확인 중</p>
+    <div id="activity-rows"></div>
   </section>
 </main>
 <script>
@@ -246,9 +264,14 @@ HTML_PAGE = r'''<!doctype html>
     submit.disabled = !nodesReady || submitting || jobActive || awaiting;
     productSubmit.disabled = !productsReady || submitting || jobActive || awaiting;
     const syntheticApprove = document.getElementById('synthetic-approve');
+    if (syntheticReport && observationExpired(syntheticObservedAt, 4500)) {
+      syntheticReport = null;
+      document.getElementById('synthetic-result').textContent =
+        '확인 시간이 만료됐습니다. 가상 선반 확인을 다시 눌러 주세요.';
+    }
     const entry = syntheticReport && syntheticReport[product.value];
     syntheticApprove.disabled = !entry || entry.status !== 'shortage' || submitting || syntheticBusy ||
-      jobActive || awaiting || observationExpired(syntheticObservedAt, 4500);
+      jobActive || awaiting;
   }
   function makeRequestKey() {
     if (typeof crypto === 'undefined') throw new Error('secure randomness is unavailable');
@@ -444,7 +467,7 @@ HTML_PAGE = r'''<!doctype html>
                  !['unknown', 'failed', 'error'].includes(result.result.status)) {
         pendingSubmissions.delete(entry.id);
         if (!forgetAttempt(storedAttempts.get(entry.key))) return;
-        const slot = Number.isInteger(result.result.slot_index) ? ` · ${result.result.slot_index}번 슬롯` : '';
+        const slot = Number.isInteger(result.result.slot_index) ? ' · '+slotLabel(result.result) : '';
         entry.row.textContent = `${entry.label} · 접수 완료${slot} (${entry.id})`;
         message(entry.feedback, entry.success, true);
         await refreshStatus();
@@ -549,10 +572,15 @@ HTML_PAGE = r'''<!doctype html>
       updateButton();
     }
   }
+  function slotLabel(item) {
+    if (/^N0[1-6]$/.test(item.shelf_id) && Number.isInteger(item.slot_index) && item.slot_index>=0 && item.slot_index<4)
+      return ((Number(item.shelf_id.slice(1))-1)*4 + item.slot_index+1)+'번 칸';
+    return item.slot_index+'번 슬롯';
+  }
   function showProductDetails() {
     const item = products.get(product.value);
     productDetails.textContent = item
-      ? `픽업 ${item.pickup_node} → 목적지 ${item.destination_node} · 선반 ${item.shelf_id} ${Number.isInteger(item.slot_index) ? `${item.slot_index}번 슬롯` : '빈 슬롯 자동 배정'}`
+      ? `픽업 ${item.pickup_node} → 목적지 ${item.destination_node} · 선반 ${item.shelf_id} ${/^N0[1-6]$/.test(item.shelf_id) || !Number.isInteger(item.slot_index) ? '빈 칸 자동 배정' : slotLabel(item)}`
       : '상품을 선택하면 픽업·목적지와 선반을 표시합니다.';
   }
   async function loadProducts() {
@@ -807,11 +835,15 @@ HTML_PAGE = r'''<!doctype html>
       if (!Array.isArray(data.orders)) throw new Error('invalid saved orders');
       const labels = {queued: '대기', dispatching: '배정 중', active: '진행 중',
                       completed: '적재 완료', failed: '실패', unknown: '결과 확인 필요'};
+      if (lastMapStatus?.team_shelf_mode && (lastMapStatus.stale || !lastMapStatus.connected ||
+          !lastMapStatus.unreal_connected || lastMapStatus.recovery_required)) {
+        labels.active = '마지막 기록은 진행 중 · 결과 확인 필요';
+      }
       const rows = [];
       for (const order of data.orders) {
         const row = document.createElement('li');
         const item = products.get(order.product_id);
-        const slot = Number.isInteger(order.slot_index) ? ` · ${order.shelf_id} ${order.slot_index}번 슬롯` : '';
+        const slot = Number.isInteger(order.slot_index) ? ` · ${order.shelf_id} ${slotLabel(order)}` : '';
         row.textContent = `${item ? item.label : order.product_id} · ${labels[order.status] || order.status}${slot} (${order.request_id})`;
         rows.push(row);
       }
@@ -823,6 +855,7 @@ HTML_PAGE = r'''<!doctype html>
       }
       const list = document.getElementById('saved-order-list');
       list.replaceChildren();
+      if (!rows.length) list.textContent = '아직 접수된 주문이 없습니다.';
       for (const row of rows) list.appendChild(row);
       document.getElementById('inventory-freshness').textContent = inventory.fresh === true
         ? '현재 가상 세계에서 확인된 재고' : '마지막 저장 재고 · 현재 상태 확인 필요';
@@ -883,7 +916,76 @@ HTML_PAGE = r'''<!doctype html>
       if (generation === metricsGeneration) { metricsPolling = false; metricsController = null; }
     }
   }
+  let activityEnabled = false, activityBusy = false, activityEpoch = 0;
+  const taskRows = new Map();
+  function suspendActivity() {
+    activityEnabled = false;
+    if (syntheticReport || syntheticBusy) document.getElementById('synthetic-result').textContent =
+      '연결 확인 후 가상 선반 확인을 다시 눌러 주세요.';
+    syntheticReport = null;
+    ++activityEpoch;
+    document.getElementById('activity-counts').textContent = '연결 확인 필요 · 새 승인 보류';
+    document.getElementById('activity-rows').hidden = true;
+  }
+  async function refreshActivity() {
+    if (!activityEnabled || activityBusy) return;
+    const epoch = activityEpoch, started = observationClock();
+    activityBusy = true;
+    const box = document.getElementById('activity-rows');
+    const counts = document.getElementById('activity-counts');
+    try {
+      const controller = makeController();
+      let timeout;
+      if (controller && typeof setTimeout === 'function') timeout=setTimeout(()=>controller.abort(),4500);
+      let data;
+      try { data = await readJson(await fetch('/order-demo/api/activity', observationOptions(controller))); }
+      finally { if (timeout) clearTimeout(timeout); }
+      if (epoch !== activityEpoch) return;
+      if (observationExpired(started,5000) || !Array.isArray(data.orders) || !data.verified)
+        throw new Error('unverified activity');
+      const labels = {queued:'배정 대기', dispatching:'배정 중', active:'운반 중',
+                      completed:'적재 완료', failed:'실패', unknown:'확인 필요'};
+      const total = state => data.orders.filter(o => o.status === state).length;
+      counts.textContent = data.orders.length
+        ? '완료 ' + total('completed') + '건 · 진행 ' + total('active') + '건 · 실패 ' + total('failed') +
+          '건 · 보류 ' + (total('queued') + total('dispatching') + total('unknown')) + '건'
+        : '아직 접수된 가상 주문이 없습니다.';
+      const keep = new Set();
+      for (const o of [...data.orders].reverse()) {
+        keep.add(o.request_id);
+        let row = taskRows.get(o.request_id);
+        if (!row) {
+          row = {el: document.createElement('details'), head:document.createElement('summary'),
+                 body:document.createElement('p')};
+          row.el.appendChild(row.head); row.el.appendChild(row.body);
+          box.prepend(row.el);
+          taskRows.set(o.request_id,row);
+        }
+        const state = labels[o.status] || '확인 필요';
+        const robot = {'sim-r1':'1호','sim-r2':'2호'}[o.assigned_robot] || '배정 전';
+        const steps = o.changes.map(c => c.slot + '번 칸 ' + c.before + '→' + c.after + '개');
+        const parts = [products.get(o.product_id)?.label || o.product_id, o.quantity+'개', robot, state,
+                       o.status==='active' && phases[o.last_observation?.phase], ...steps, o.hold];
+        row.head.classList.toggle('review', Boolean(o.hold));
+        row.head.textContent = parts.filter(Boolean).join('  ·  ');
+        const events = o.events.map(e => [e.at+' UTC', labels[e.state], phases[e.phase],e.node].filter(Boolean).join('   '));
+        const actions = o.actions.map(a => (a.phase==='pick'?'집기':'적재') +
+          (a.state==='applied'?' 확인  ':' 결과 확인 필요  ') + a.action_id);
+        row.body.textContent = [(o.approved?'부족 승인':'직접 주문')+'  ·  '+o.request_id,...events,...actions].join('\n');
+      }
+      for (const [id,row] of taskRows) {
+        if (!keep.has(id)) { row.el.remove(); taskRows.delete(id); }
+      }
+      box.hidden = false;
+    } catch (_) {
+      if (epoch === activityEpoch) {
+        counts.textContent='주문과 선반 기록 확인 필요';
+        box.hidden=true;
+      }
+    } finally { activityBusy = false; }
+  }
   function statusUnavailable() {
+    suspendActivity();
     jobActive = true; updateButton();
     for (const item of activeTimelines) renderTimeline(item.element, item.robot, false);
     renderTimeline(document.getElementById('single-timeline'), {}, false);
@@ -948,9 +1050,17 @@ HTML_PAGE = r'''<!doctype html>
       document.getElementById('dashboard-source').textContent = synthetic ? '합성 세계 · 가상' : 'Unreal · 가상';
       const health = document.getElementById('dashboard-health');
       const ready = !stale && data.connected === true && data.unreal_connected === true;
+      const showLog = data.team_shelf_mode === true && data.state_persistence === 'durable';
+      document.getElementById('activity').hidden = !showLog;
+      const loadLog = !activityEnabled && showLog && ready;
+      activityEnabled = showLog && ready && !data.recovery_required;
+      if (!ready || data.recovery_required) suspendActivity();
+      if (loadLog) refreshActivity();
+      const needsReview = data.recovery_required === true ||
+        (Array.isArray(data.robots) && data.robots.some(r => ['unknown','failed'].includes(r.status)));
       health.textContent = stale ? '최신 상태 확인 필요' : (disconnected ? '연결 확인 필요'
-        : (ready ? '연결됨' : '연결 상태 확인 중'));
-      health.classList.toggle('is-ready', ready);
+        : (needsReview ? '작업 확인 필요' : (ready ? '연결됨' : '연결 상태 확인 중')));
+      health.classList.toggle('is-ready', ready && !needsReview);
       if (synthetic) document.querySelector('.intro').textContent =
         '상품을 선택하면 서버가 경로를 계산합니다. 합성 세계에서 가상 운반을 시연합니다.';
       fleetMode = data.mode === 'fleet';
@@ -990,8 +1100,7 @@ HTML_PAGE = r'''<!doctype html>
           fleet.appendChild(row);
         }
         const canQueue = data.accepting_queued_orders === undefined ? data.accepting_orders : data.accepting_queued_orders;
-        const unresolved = data.robots.some(robot => ['unknown', 'failed'].includes(robot.status));
-        jobActive = stale || disconnected || unresolved || !canQueue;
+        jobActive = stale || disconnected || needsReview || !canQueue;
         updateButton();
         message(statusFeedback, stale ? '표시된 내용은 최신 상태가 아닙니다. 새 주문은 잠시 기다려 주세요.'
           : (disconnected ? (synthetic ? '합성 시연이 중단됐습니다. 저장된 상태를 확인해 주세요.' : '서버 또는 Unreal 연결을 확인해 주세요. 새 주문은 잠시 기다려 주세요.')
@@ -1028,19 +1137,21 @@ HTML_PAGE = r'''<!doctype html>
   document.getElementById('synthetic-capture').addEventListener('click', async () => {
     if (syntheticBusy || submitting) return;
     syntheticBusy = true; syntheticReport = null; updateButton();
+    const epoch = activityEpoch, started = observationClock();
     const display = document.getElementById('synthetic-result');
     display.textContent = 'Unreal 가상 선반을 확인 중입니다.';
     try {
       const result = await readJson(await fetch('/order-demo/api/synthetic-shortages', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({threshold: 1})
       }));
+      if (epoch !== activityEpoch) return;
       if (!result || result.source !== 'synthetic_from_unreal_snapshot' || !result.products)
         throw new Error('invalid synthetic observation');
-      syntheticReport = result.products; syntheticObservedAt = observationClock();
+      syntheticReport = result.products; syntheticObservedAt = started;
       const names = {milk: '우유', tissue: '휴지', egg: '달걀', juice: '주스'};
       const labels = {shortage: '부족', sufficient: '충분', unknown: '확인 불가', mismatch: '상품 불일치'};
       display.textContent = Object.keys(names).map(id => `${names[id]}: ${labels[result.products[id]?.status] || '확인 불가'}`).join(' · ') +
-        ' · 결과는 잠시만 유효합니다.';
+        ' · 4초 안에 부족한 상품을 선택하고 보충을 승인하세요.';
     } catch (_) { display.textContent = '가상 선반을 확인하지 못했습니다. 연결과 작업 상태를 확인해 주세요.'; }
     finally { syntheticBusy = false; updateButton(); }
   });
@@ -1049,6 +1160,8 @@ HTML_PAGE = r'''<!doctype html>
     if (document.getElementById('synthetic-approve').disabled) return;
     const id = product.value;
     syntheticReport = null; submitting = true; updateButton();
+    document.getElementById('synthetic-result').textContent =
+      '이번 확인 결과를 사용했습니다. 다음 보충 전에 가상 선반을 다시 확인하세요.';
     try { await submitRequest('/order-demo/api/synthetic-replenishment',
       {product_id: id, threshold: 1, approved: true}, productFeedback,
       '가상 상품 보충을 접수했습니다.', (products.get(id)?.label || id) + ' 보충'); }
@@ -1098,7 +1211,7 @@ HTML_PAGE = r'''<!doctype html>
   refreshMetrics();
   refreshMap();
   refreshSubmissions();
-  setInterval(async () => { await Promise.all([refreshSavedOrders(), refreshMap(), refreshMetrics()]); }, 3000);
+  setInterval(async () => { await Promise.all([refreshSavedOrders(), refreshMap(), refreshMetrics(), refreshActivity()]); }, 3000);
   setInterval(async () => { await Promise.all([refreshStatus(), refreshSubmissions()]); }, 800);
 })();
 </script>

@@ -3,6 +3,7 @@ import io
 import subprocess
 import tarfile
 import tempfile
+import os
 from pathlib import Path
 import unittest
 
@@ -53,11 +54,11 @@ class PhysicalBranchCompatCheckTests(unittest.TestCase):
 
     def test_changed_or_missing_ref_is_not_reported_as_reviewed(self):
         with tempfile.TemporaryDirectory() as temp:
-            subprocess.run(['git', 'init', '-q'], cwd=temp, check=True, capture_output=True)
+            subprocess.run(['git', 'init', '-q'], cwd=temp, env=os.environ.copy(), check=True, capture_output=True)
             subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
                             'commit', '-q', '--allow-empty', '-m', 'one'],
-                           cwd=temp, check=True, capture_output=True)
-            commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=temp, check=True,
+                           cwd=temp, env=os.environ.copy(), check=True, capture_output=True)
+            commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=temp, env=os.environ.copy(), check=True,
                                     capture_output=True, text=True).stdout.strip()
             ensure_reviewed_refs(Path(temp), {'HEAD': commit})
             for refs in ({'HEAD': '0' * 40}, {'refs/remotes/origin/missing': commit}):

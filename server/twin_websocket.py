@@ -1,4 +1,4 @@
-"""Opt-in local, observation-only prototype for simulated digital twins."""
+"""Local digital twins. The editor view never takes ownership of an action."""
 import asyncio
 import ipaddress
 import json
@@ -118,7 +118,7 @@ def _allowed_origin(headers):
             and secrets.compare_digest(configured, supplied[0]))
 
 
-def _message(robot_id, observation, *, field_mapping=None):
+def _message(robot_id, observation, *, field_mapping=None, editor=False):
     if not isinstance(observation, dict) or not observation.get('state_received_live'):
         return None
     state = observation.get('state')
@@ -132,6 +132,10 @@ def _message(robot_id, observation, *, field_mapping=None):
     battery = state.get('battery')
     if type(battery) in (int, float) and abs(battery) <= 1e308 and math.isfinite(battery):
         data['battery'] = battery
+    elif editor and battery is None and field_mapping is not None:
+        data['battery'] = None
+    if editor and field_mapping is not None and state.get('last_node') is None:
+        data['current_node'] = None
     if set(data) != {'agv_id', 'current_node', 'status', 'battery'}:
         return None
     pose_map_id = os.getenv('AGV_TWIN_POSE_MAP_ID', '')
@@ -139,7 +143,10 @@ def _message(robot_id, observation, *, field_mapping=None):
         if state.get('map_id') != field_mapping.map_ref:
             return None
         try:
-            converted = field_mapping.pose(state.get('pose'))
+            if editor:
+                converted = field_mapping.pose(state.get('pose'), allow_unknown_heading=True)
+            else:
+                converted = field_mapping.pose(state.get('pose'))
         except (ValueError, TypeError, KeyError, OverflowError):
             return None
         data.update(converted)
@@ -166,6 +173,10 @@ async def digital_twin(websocket: WebSocket):
     if live_runtime is not None:
         from server.live_api import stream_live_twin
         await stream_live_twin(websocket, live_runtime)
+        return
+    if 'view' in websocket.query_params:
+        from server.editor_stream import serve_editor
+        await serve_editor(websocket)
         return
     mapping = _robot_mapping()
     try:

@@ -171,16 +171,19 @@ class FieldTwinMapping:
         if math.hypot(actual[0] - expected[0], actual[1] - expected[1]) > tolerance:
             raise ValueError('simulated map correspondence exceeds tolerance')
 
-    def pose(self, pose):
+    def pose(self, pose, *, allow_unknown_heading=False):
         if not isinstance(pose, dict):
             raise ValueError('simulated field pose required')
         x = _number(pose.get('x'), 'pose x')
         y = _number(pose.get('y'), 'pose y')
-        yaw = _number(pose.get('th'), 'pose yaw', bound=3600)
+        yaw = pose.get('th')
+        if yaw is not None or not allow_unknown_heading:
+            yaw = _number(yaw, 'pose yaw', bound=3600)
         x, y = self._xy(x, y)
         if not all(math.isfinite(v) and abs(v) <= 1000 for v in (x, y)):
             raise ValueError('transformed pose is outside simulated bounds')
-        return {'x': x, 'y': y, 'yaw': (self._yaw + (-yaw if self.reflect_y else yaw) + 180) % 360 - 180}
+        heading = None if yaw is None else (self._yaw + (-yaw if self.reflect_y else yaw) + 180) % 360 - 180
+        return {'x': x, 'y': y, 'yaw': heading}
 
     def pickups_to_field(self, pickups):
         if not isinstance(pickups, list) or len(pickups) > 128:

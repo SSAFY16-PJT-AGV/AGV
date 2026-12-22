@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -82,7 +83,13 @@ def _strings_are_utf8(value):
 class MqttService:
     """Background MQTT receiver; snapshots are copies protected by a lock."""
 
-    def __init__(self, host, port, client=None, *, clock=None):
+    def __init__(self, host, port, client=None, *, clock=None, inbox=None):
+        self.inbox = inbox
+        self._physical = {}
+        if inbox is not None:
+            from server.physical_evidence_observer import PhysicalObservation
+            from server.physical_task_inbox import ROBOTS
+            self._physical = {rid: PhysicalObservation() for rid in ROBOTS}
         self.host = host
         self.port = port
         self.client = client if client is not None else mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -139,11 +146,20 @@ class MqttService:
             self.client.disconnect()
         finally:
             self.client.loop_stop()
+            if self.inbox is not None:
+                self.inbox.close()
 
     def snapshot(self):
         with self._lock:
             return copy.deepcopy({'connected': self._connected, 'ready': self._ready,
                                   'robots': self._robots})
+
+    def physical_observations(self):
+        with self._lock:
+            now = self._clock()
+            return {'connected': self._connected, 'ready': self._ready,
+                    'enabled': bool(self._physical),
+                    'robots': {rid: stream.snapshot(now) for rid, stream in self._physical.items()}}
 
     def observation_diagnostics(self):
         """Return bounded receipt ages and drop counts, never message contents."""
@@ -190,11 +206,15 @@ class MqttService:
                 self._vision.reset()
             if self._tracking:
                 self._tracking.reset()
+            if self.inbox is not None and self._connected:
+                self.inbox.disconnect()
             self._connected = False
             self._ready = False
             self._pending_mid = None
             self._risk.clear()
             self._risk_filters.clear()
+            for stream in self._physical.values():
+                stream.disconnect()
             for observation in self._robots.values():
                 observation['state_received_live'] = False
                 observation['connection_received_live'] = False
@@ -212,6 +232,11 @@ class MqttService:
                 topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
                 if self._risk_enabled:
                     topics.append((f'agv/{self._risk_robot or "+"}/risk_sensor', 0))
+                if self.inbox is not None:
+                    topics.extend((topic, 1) for topic in self.inbox.topics)
+                    topics.extend(('agv/' + rid + '/event', 1) for rid in self._physical)
+                self._subscription_qos = tuple(qos for _, qos in topics)
+                # Keep optional camera reports independent of the required vehicle grants.
                 if self._vision:
                     topics.append((n02_vision.TOPIC, 1))
                 if self._tracking and self._tracking.passive:
@@ -231,10 +256,12 @@ class MqttService:
             if not self._connected or mid != self._pending_mid:
                 return
             self._pending_mid = None
-            required = 3 if self._risk_enabled else 2
+            required = len(self._subscription_qos)
             passive = self._tracking is not None and self._tracking.passive
             complete = len(reason_codes) == required + int(self._vision is not None) + int(passive)
-            self._ready = complete and all(not code.is_failure for code in reason_codes[:required])
+            self._ready = complete and all(
+                not code.is_failure and (not self._physical or getattr(code, 'value', None) == qos)
+                for code, qos in zip(reason_codes, self._subscription_qos))
             if self._vision:
                 self._vision.ready = complete and not reason_codes[required].is_failure
             if passive:
@@ -271,6 +298,16 @@ class MqttService:
                     self._vision.frame = n02_vision.empty('invalid')
                     self._vision.deadline = None
             return
+        if self.inbox is not None and message.topic in self.inbox.topics:
+            with self._lock:
+                if self._connected and not self._stopped:
+                    try:
+                        self.inbox.ingest(message.topic, message.payload, retained=message.retain,
+                                          received_at=time.time())
+                    except sqlite3.Error:
+                        self.inbox.disconnect()
+                        self._diagnostic_drop('invalid_payload')
+            return
         if self._risk_enabled and isinstance(message.topic, str) and message.topic.endswith('/risk_sensor'):
             self._on_risk(message)
             return
@@ -291,6 +328,12 @@ class MqttService:
                 except (ValueError, RecursionError, OverflowError):
                     data = None
                 self._tracking.accept_patch(parts[2], data)
+            return
+        if (len(parts) == 3 and parts[0] == 'agv' and parts[1] in self._physical
+                and parts[2] == 'event'):
+            with self._lock:
+                if self._connected and self._ready and not self._stopped:
+                    self._physical[parts[1]].observe_event(message, self._clock())
             return
         if len(parts) != 3 or parts[0] != 'agv' or not parts[1] or parts[2] not in ('state', 'conn'):
             self._diagnostic_drop('invalid_topic')
@@ -323,6 +366,20 @@ class MqttService:
             if not self._connected:
                 self._diagnostic_drop('disconnected')
                 return
+            if self.inbox is not None and not message.retain:
+                self.inbox.observe_live(parts[1], parts[2], value)
+            stream = self._physical.get(parts[1])
+            if stream is not None:
+                if message.retain is not False or not self._ready:
+                    return
+                if parts[2] == 'state':
+                    if not stream.observe(value, self._clock()):
+                        self._diagnostic_drop('invalid_payload')
+                        return
+                else:
+                    stream.connection(value == 'online')
+                    if parts[1] in self._robots:
+                        self._robots[parts[1]]['state_received_live'] = False
             if parts[1] not in self._robots and len(self._robots) >= MAX_ROBOTS:
                 self._diagnostic_drop('robot_limit')
                 return
@@ -399,7 +456,24 @@ def start_mqtt():
         raise RuntimeError('MQTT_PORT must be a valid port number') from error
     if not 1 <= port <= 65535:
         raise RuntimeError('MQTT_PORT must be a valid port number')
-    service = MqttService(host, port)
+    if os.getenv('AGV_PHYSICAL_OBSERVE') == '1':
+        from server.physical_task_inbox import PhysicalTaskInbox
+        path = os.getenv('AGV_PHYSICAL_DB')
+        if not path:
+            raise ValueError('AGV_PHYSICAL_DB is required for observation')
+        inbox = PhysicalTaskInbox(path)
+        try:
+            bindings = json.loads(os.getenv('AGV_PHYSICAL_BINDINGS', '{}'), object_pairs_hook=_unique_pairs)
+            for robot, pair in bindings.items():
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise ValueError('expected session and order')
+                inbox.bind(robot, *pair)
+        except Exception:
+            inbox.close()
+            raise
+        service = MqttService(host, port, inbox=inbox)
+    else:
+        service = MqttService(host, port)
     configure_mqtt_client(service.client, *read_mqtt_security())
     return service.start()
 

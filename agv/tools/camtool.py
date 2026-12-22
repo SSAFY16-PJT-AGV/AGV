@@ -185,7 +185,7 @@ class _Keys(object):
         self.buf = []
 
     def __enter__(self):
-        if self.tty:
+        if self.tty and os.name != "nt":
             import termios
             import tty
             self.old = termios.tcgetattr(sys.stdin)
@@ -200,11 +200,20 @@ class _Keys(object):
     def get(self, timeout):
         if self.buf:
             return self.buf.pop(0)
-        r, _, _ = select.select([sys.stdin], [], [], timeout)
-        if not r:
-            return None
-        if self.tty:
-            return sys.stdin.read(1)
+        if os.name == "nt":
+            # Windows select() accepts sockets only. Redirected input is line based.
+            if self.tty:
+                import msvcrt
+                if msvcrt.kbhit():
+                    return msvcrt.getwch()
+                time.sleep(timeout)
+                return None
+        else:
+            r, _, _ = select.select([sys.stdin], [], [], timeout)
+            if not r:
+                return None
+            if self.tty:
+                return sys.stdin.read(1)
         line = sys.stdin.readline()
         if not line:
             return "q"

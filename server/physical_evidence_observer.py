@@ -1,4 +1,4 @@
-"""Opt-in, loopback-only physical *claims* for blocked recovery observations.
+"""Opt-in physical observations and loopback-only claims for blocked recovery.
 
 The watcher never starts a proof/retry worker, publishes orders, clears a gate,
 or processes inbox events. Device messages are not physical stop evidence.
@@ -47,6 +47,125 @@ def require_direct_mqtt_client(client):
     proxy = getattr(client, '_proxy', None)
     if proxy is not None and (type(proxy) is not dict or proxy):
         raise RuntimeError('a client MQTT proxy is not allowed')
+
+
+class PhysicalObservation:
+    """One read-only stream, guarded by MqttService's lock. No gate or publisher.
+
+    Device clocks can be wrong. Compare source timestamps within one boot only.
+    Local monotonic time measures receipt age, never physical stop or pose age.
+    """
+    MAX_AGE = 2.0
+    MAX_HISTORY = 4096
+
+    def __init__(self):
+        self.active = False
+        self.connection_report = None
+        self.state = {}
+        self.receipt = self.received_at = None
+        self.event = self.event_receipt = None
+        self.sessions = set()
+        self.orders = set()
+        self.event_digests = {}
+        self.releases = set()
+        self.counts = dict.fromkeys(('accepted', 'duplicate', 'conflict', 'rejected'), 0)
+
+    def disconnect(self):
+        self.active = False
+        self.event = None
+        self.connection_report = None
+
+    def connection(self, online):
+        # A new online report may arrive without a preceding offline will.
+        self.disconnect()
+        self.connection_report = 'online' if online else 'offline'
+
+    def _fresh(self, now):
+        return self.active and 0 <= now - self.receipt <= self.MAX_AGE
+
+    def observe(self, state, now):
+        from server.physical_task_inbox import MAP, _id as valid_id
+
+        session, ts = state.get('robot_session'), state.get('ts')
+        oid, seq = state.get('order_id'), state.get('seq')
+        if (self.connection_report == 'offline' or not valid_id(session) or state.get('map_id') != MAP
+                or type(ts) not in (float, int) or not 0 <= ts < 1e12
+                or not valid_id(state.get('status'))
+                or (oid is None and seq is not None)
+                or (oid is not None and (not valid_id(oid) or type(seq) is not int or seq < 1))
+                or any(state.get(k) is not None and not valid_id(state[k])
+                       for k in ('last_node', 'released_until'))):
+            return False
+        previous = self.state
+        if session != previous.get('robot_session'):
+            if session in self.sessions or len(self.sessions) >= self.MAX_HISTORY:
+                return False
+            self.sessions.add(session)
+            self.event_digests.clear()
+            self.releases.clear()
+            self.orders.clear()
+            self.event = None
+        else:
+            if ts <= previous['ts']:
+                return False
+            if oid != previous.get('order_id'):
+                if oid in self.orders or len(self.orders) >= self.MAX_HISTORY:
+                    return False
+                if previous.get('order_id') is not None:
+                    self.orders.add(previous['order_id'])
+            elif oid is not None and seq < previous['seq']:
+                return False
+            if any(previous.get(k) != state.get(k) for k in ('order_id', 'seq', 'released_until')):
+                self.event = None
+        self.state = state
+        self.active = True
+        self.receipt = now
+        self.received_at = time.time()
+        return True
+
+    def observe_event(self, message, now):
+        """Record one correlated report, without processing cleared_resources."""
+        try:
+            if (message.retain is not False or getattr(message, 'qos', None) != 1
+                    or not isinstance(message.payload, bytes) or len(message.payload) > 65536
+                    or not self._fresh(now)):
+                raise ValueError('inactive or invalid delivery')
+            event, _, digest = _event(message.payload)
+            if (any(event[k] != self.state.get(k) for k in ('robot_session', 'order_id', 'seq', 'map_id'))
+                    or event['stopped_at'] != self.state.get('released_until')
+                    or len(event['event_id']) > 128):
+                raise ValueError('uncorrelated event')
+            eid = event['event_id']
+            key = (event['order_id'], event['seq'])
+            if self.event_digests.get(eid) == digest:
+                self.counts['duplicate'] += 1
+                return
+            if eid in self.event_digests or key in self.releases:
+                self.counts['conflict'] += 1
+                self.event = None
+                if len(self.releases) < self.MAX_HISTORY:
+                    self.releases.add(key)
+                return
+            if len(self.releases) >= self.MAX_HISTORY:
+                raise ValueError('exhausted history')
+            self.event_digests[eid] = digest
+            self.releases.add(key)
+            self.event = {k: event[k] for k in ('event_id', 'order_id', 'seq', 'stopped_at')}
+            self.event_receipt = now
+            self.event['received_at'] = time.time()
+            self.counts['accepted'] += 1
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            self.counts['rejected'] += 1
+
+    def snapshot(self, now):
+        data = {k: self.state.get(k) for k in ('map_id', 'robot_session', 'ts', 'order_id', 'seq',
+                                               'status', 'last_node', 'released_until')}
+        event_fresh = self.event and self._fresh(now) and 0 <= now - self.event_receipt <= self.MAX_AGE
+        data.update(connection_report=self.connection_report, fresh=self._fresh(now), received_at=self.received_at,
+                    age_seconds=now - self.receipt if self.receipt is not None else None,
+                    event=dict(self.event) if event_fresh else None,
+                    counts=dict(self.counts), dispatch_enabled=False)
+        return data
 
 
 class PhysicalEvidenceInbox:

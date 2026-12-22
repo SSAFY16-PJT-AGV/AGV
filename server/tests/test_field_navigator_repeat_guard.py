@@ -6,11 +6,12 @@ ef9e600, or use AGV_FIELD_REPO when running the historical tests by themselves.
 """
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from server.tests.field_patch_fixture import copy_patch_fixture
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,9 +86,9 @@ class TeamNavigatorRepeatGuardTests(unittest.TestCase):
         # ignored directory can silently filter all paths and apply nothing.
         with tempfile.TemporaryDirectory(prefix='field-nav-guard-', dir=ROOT.parent) as folder:
             target = Path(folder)
-            shutil.copytree(source, target / 'agv', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            copy_patch_fixture(source.parent, target)
             for options in (['--check'], []):
-                result = subprocess.run(['git', 'apply'] + options + [str(PATCH)], cwd=target,
+                result = subprocess.run(['git', 'apply'] + options + [str(PATCH)], cwd=target, env=os.environ.copy(),
                                         capture_output=True, text=True, encoding='utf-8', errors='replace')
                 self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('repeated route nodes are not supported',

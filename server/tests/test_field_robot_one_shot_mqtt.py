@@ -1,13 +1,14 @@
 """The proposed robot patch's event PUBACK on a disposable loopback broker."""
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+
+from server.tests.field_patch_fixture import copy_patch_fixture
 
 import paho.mqtt.client as mqtt
 from server.tests.test_twin_broker_integration import BROKER, free_port, stop, wait_for_owned_broker
@@ -115,9 +116,7 @@ class FieldRobotOneShotMqttTest(unittest.TestCase):
         env['PYTHONPATH'] = str(Path(BROKER_DEPS).resolve())
         with tempfile.TemporaryDirectory(prefix='robot-one-shot-') as folder, open(os.devnull, 'w') as log:
             root = Path(folder)
-            for name in ('agv', 'maps', 'sim', 'mapping'):
-                shutil.copytree(source / name, root / name,
-                                ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            copy_patch_fixture(source, root, mat=True)
             apply_env = os.environ.copy()
             apply_env['GIT_CEILING_DIRECTORIES'] = str(root.parent)
             applied = subprocess.run(['git', 'apply', str(PATCH)], cwd=root, env=apply_env,

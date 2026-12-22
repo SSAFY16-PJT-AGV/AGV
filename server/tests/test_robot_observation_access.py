@@ -7,7 +7,7 @@ from unittest.mock import patch
 from server.main import app
 
 TOKEN = 'observation-test-token-' + 'x' * 32
-PATHS = ('/robots', '/robots/battery', '/robots/diagnostics')
+PATHS = ('/robots', '/robots/battery', '/robots/diagnostics', '/robots/physical-observations')
 
 
 class Service:
@@ -16,6 +16,9 @@ class Service:
 
     def observation_diagnostics(self):
         return {'connected': False, 'ready': False, 'robots': {}}
+
+    def physical_observations(self):
+        return {'connected': False, 'ready': False, 'enabled': False, 'robots': {}}
 
 
 async def call(path, *, client='127.0.0.1', headers=None):

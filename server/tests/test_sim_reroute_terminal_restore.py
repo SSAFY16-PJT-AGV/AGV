@@ -32,6 +32,12 @@ class TerminalRerouteRestoreTest(unittest.TestCase):
 
         def finish(runtime, task, event, guard):
             result = real_finish(runtime, task, event, guard)
+            from server.order_demo_map import read_map
+            observed = read_map(runtime)
+            self.assertTrue(observed['occupancy'])
+            with patch('server.sim_reroute_finish.finished_resources', return_value=None):
+                with self.assertRaises(ValueError):
+                    read_map(runtime)
             original = guard.robot_receiver.robot.executor
             expected = original.snapshot()
             fresh = SimOrderExecutor(original._inbox, runtime.map_data, 'S1', experimental_field_map=True,

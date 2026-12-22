@@ -65,6 +65,17 @@ class ThreadedArm(ArmDriver):
         self._th = None
         self._lock = threading.Lock()
 
+    def offer_frame(self, frame):
+        """Forward the existing camera stream to an interested grip backend."""
+        offer = getattr(self.grip_fn, 'offer_frame', None)
+        if offer is not None:
+            offer(frame)
+
+    def cancel_pending(self):
+        cancel = getattr(self.grip_fn, 'cancel_pending', None)
+        if cancel is not None:
+            cancel()
+
     def start(self, cmd):
         if self._th is not None and self._th.is_alive():
             raise RuntimeError("arm busy")
@@ -82,8 +93,10 @@ class ThreadedArm(ArmDriver):
                 else:
                     ok, reason = self.grip_fn(cmd)
                     res = {"ok": bool(ok), "reason": None if ok else (reason or "arm_failed")}
-            except Exception as e:      # 팔 오류는 실패로 알림(주행 루프를 죽이지 않음)
-                res = {"ok": False, "reason": "arm_failed", "detail": repr(e)}
+            except Exception as e:
+                # The command may already have reached the actuator; an
+                # exception is not evidence that physical motion stopped.
+                res = {"ok": False, "reason": "arm_state_unknown", "detail": repr(e)}
             with self._lock:
                 self._res = res
         self._th = threading.Thread(target=work)

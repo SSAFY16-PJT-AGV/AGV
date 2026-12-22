@@ -1,0 +1,58 @@
+import threading
+import unittest
+from unittest.mock import Mock
+
+from agv.task.onboard_servo_stages import OnboardServoStages
+from agv.task.target_binding import validate_target
+from agv.task.onboard_server_entry import main
+
+
+class TargetTests(unittest.TestCase):
+    def setUp(self):
+        self.cmd = dict(op='pick', shelf='N02', slot=1, slot_id=5, item='milk',
+                        center_mm=[123, 11, 15], yaw_deg=0)
+        self.obs = dict(self.cmd, camera_pose='pose-a', sequence=7, depth_confirmed=True, state='milk')
+        self.cal = dict(measured=True, camera_pose='pose-a', tolerance_mm=2, tolerance_deg=1, sequence=7)
+
+    def test_neighbour_cube_is_not_the_target(self):
+        self.assertTrue(validate_target(self.cmd, self.obs, self.cal))
+        other = dict(self.obs, slot=2, slot_id=6)
+        self.assertFalse(validate_target(self.cmd, other, self.cal))
+        sdk = Mock()
+        stages = OnboardServoStages(sdk, threading.Event(), calibration=self.cal,
+                                    observe_target=lambda sample: other)
+        for name in ('search_target', 'align', 'close'):
+            self.assertEqual('unknown', stages.run_stage(name, self.cmd, {'sequence': 7})['status'])
+        self.assertFalse(sdk.mock_calls)
+
+    def test_stale_or_uncalibrated_target_holds(self):
+        for change in (dict(sequence=6), dict(depth_confirmed=False), dict(camera_pose='b'),
+                       dict(center_mm=[170, 11, 15]), dict(yaw_deg=float('nan')), dict(item='juice')):
+            self.assertFalse(validate_target(self.cmd, dict(self.obs, **change), self.cal))
+        for cal in (None, {}, dict(self.cal, measured=False), dict(self.cal, tolerance_mm=float('inf'))):
+            self.assertFalse(validate_target(self.cmd, self.obs, cal))
+        with self.assertRaises(RuntimeError):
+            main([])
+
+    def test_place_requires_empty_and_matching_cargo(self):
+        place = dict(self.cmd, op='place')
+        for state, carrying, allowed in [('empty', 'milk', True), ('unknown', 'milk', False),
+                                         ('milk', 'milk', False), ('empty', 'juice', False)]:
+            self.assertEqual(allowed, validate_target(place, dict(self.obs, state=state,
+                                                                  carrying=carrying), self.cal))
+
+    def test_later_frame_is_rechecked_before_use(self):
+        import time
+        seen = []
+        def observe(sample):
+            seen.append(sample['sequence'])
+            return self.obs if len(seen) == 1 else dict(self.obs, sequence=8, slot=2, slot_id=6)
+        stage = OnboardServoStages(Mock(), threading.Event(), calibration=self.cal, observe_target=observe)
+        def use_next(name, cmd, sample):
+            sample['latest_frame']()
+            return {'status': 'observed'}
+        stage._run_lab_stage = use_next
+        sample = dict(sequence=7, received_at=time.monotonic(),
+                      latest_frame=lambda: dict(sequence=8, received_at=time.monotonic()))
+        self.assertEqual('unknown', stage.run_stage('align', self.cmd, sample)['status'])
+        self.assertEqual([7, 8], seen)

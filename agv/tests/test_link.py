@@ -199,6 +199,43 @@ class TestGeometryAndSegments(unittest.TestCase):
             expected = len(ends) - len(unsupported) if plan_field_route is not None else len(ends)
             self.assertEqual(checked, expected * (expected - 1))
 
+    @unittest.skipIf(plan_segment is None, "AGV_SERVER_REPO 없음")
+    def test_all_v2_pairs_segment_accounting(self):
+        raw = unify(load(MAT_MAP))
+        MapGraph(raw)
+        # Exercise segment accounting for all 42 V2 pairs, including spur
+        # parents that are deliberately ineligible for real dispatch.
+        def fixture_path(start, end):
+            paths = [[start]]
+            seen = {start}
+            for path in paths:
+                for edge in raw["edges"]:
+                    src, dst = edge["from"], edge["to"]
+                    if edge["bidirectional"] and dst == path[-1]:
+                        src, dst = dst, src
+                    if src != path[-1] or dst in seen:
+                        continue
+                    if dst == end:
+                        return path + [dst]
+                    seen.add(dst)
+                    paths.append(path + [dst])
+            self.fail("disconnected fixture")
+        rules = SegmentRules(raw, "zones")
+        ends = [n["id"] for n in raw["nodes"] if n["id"].startswith("D_")]
+        for a in ends:
+            for b in ends:
+                if a == b:
+                    continue
+                path = fixture_path(a, b)
+                self.assertEqual((a, b), (path[0], path[-1]))
+                seg = plan_segment(raw, path)
+                cur = set(seg.resources)
+                i = path.index(seg.released_until)
+                nxt = plan_segment(raw, path[i:]) if i < len(path) - 1 else None
+                keep = set(nxt.resources) if nxt else {("node", path[i])}
+                want = [list(r) for r in sorted(cur - keep)]
+                self.assertEqual(rules.cleared(path, 0, i), want, (a, b))
+
 
 class TestUnifyMap(unittest.TestCase):
     def test_parallel_edges_get_via_nodes(self):

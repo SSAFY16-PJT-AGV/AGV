@@ -242,6 +242,12 @@ class TeamShelfRerouteRestartTest(unittest.TestCase):
                      100, 'follow-up order', server)
                 self.assertEqual(len(world.actions), 6)
                 self.assertFalse(world.errors, repr(world.errors))
+                metrics = api(server_port, '/order-demo/api/metrics')
+                self.assertEqual(metrics['orders_by_state']['completed'], 3)
+                self.assertEqual(metrics['invalid_timestamps'], 0)
+                for field in ('waiting_seconds', 'processing_seconds', 'total_seconds'):
+                    self.assertEqual(metrics[field]['samples'], 3)
+                self.assertIsNone(metrics['inventory']['change'])
             except BaseException as exc:
                 detail = '\n'.join(path.read_text(encoding='utf-8', errors='replace')[-15000:] for path in logs)
                 raise AssertionError(str(exc) + '\n' + detail) from exc
