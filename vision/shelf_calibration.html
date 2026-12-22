@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AGV 선반 카메라 보정</title>
+  <style>
+    :root{color-scheme:light;--paper:#f1f5f4;--ink:#142e31;--muted:#607376;--line:#d5e0df;--teal:#006b60;--ok:#00835d;--bad:#b53a30;--white:#fff}
+    *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 'Malgun Gothic','Noto Sans KR',Arial,sans-serif}
+    header{background:#123438;color:white;padding:27px max(24px,calc((100vw - 1440px)/2));border-bottom:4px solid #08a28a}
+    header h1{font-size:27px;margin:0 0 5px;letter-spacing:-.8px}header p{margin:0;color:#c0d6d4}
+    main{max-width:1440px;margin:auto;padding:22px 24px 32px}section{background:var(--white);border:1px solid var(--line);border-radius:14px;box-shadow:0 5px 16px #002d2310}
+    .setup{display:grid;grid-template-columns:1fr 1.7fr 1.7fr;gap:17px;padding:18px 20px;margin-bottom:18px}
+    label{display:block;font-size:13px;font-weight:700;color:#29474b;margin-bottom:6px}
+    input,select,button{font:inherit}input[type=text],select,input[type=file]{width:100%;border:1px solid var(--line);border-radius:7px;padding:9px;background:#fcfefe;color:var(--ink)}
+    input[type=file]{font-size:12px;padding:7px}input[type=file]::file-selector-button{border:0;border-radius:5px;padding:6px 9px;background:#e0eeec;color:var(--teal);font-weight:700;cursor:pointer}
+    .shelf-camera{display:grid;grid-template-columns:77px 1fr;gap:8px}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:18px;align-items:start}
+    .image-panel{padding:16px}.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px}.bar h2,.side h2{font-size:16px;margin:0}.bar span{font-size:12px;color:var(--muted)}
+    .image-area{position:relative;min-height:250px;display:grid;place-items:center;overflow:hidden;border-radius:8px;background:#1c3134}.placeholder{position:absolute;color:#bdd0d0;text-align:center;padding:40px;line-height:1.7}
+    canvas{display:block;max-width:100%;width:100%;height:auto;cursor:crosshair;touch-action:none}canvas[hidden]{display:none}.image-note{font-size:13px;color:var(--muted);margin:12px 1px 0}
+    .side{padding:18px}.side p{margin:6px 0 12px;color:var(--muted);font-size:13px}.slots{display:grid;gap:9px}.slot{display:grid;grid-template-columns:37px 1fr;column-gap:10px;align-items:center;border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:10px;text-align:left;width:100%;cursor:pointer;color:var(--ink)}
+    .slot:hover{border-color:#7dbbb2}.slot[aria-pressed=true]{border-color:var(--teal);background:#ecf8f4;box-shadow:0 0 0 2px #d5efea}.slot b{height:35px;display:grid;place-items:center;border-radius:8px;background:var(--slot);color:#fff;font-size:16px}.slot strong{font-size:14px}.slot small{display:block;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;margin-top:3px}
+    .slot .ok{color:var(--ok)}.slot .invalid{color:var(--bad)}.controls{display:flex;gap:8px;margin:12px 0}.secondary{background:white;border:1px solid var(--line);border-radius:7px;color:var(--ink);padding:8px 12px;cursor:pointer;flex:1}.secondary:hover{background:#eaf4f2}.primary{width:100%;border:0;padding:12px 8px;border-radius:8px;background:var(--teal);color:white;font-weight:700;cursor:pointer}.primary:disabled{background:#a9bcb8;cursor:not-allowed}
+    .status{border-top:1px solid var(--line);padding-top:12px;margin-top:15px;font-size:12px;min-height:64px;line-height:1.6;color:var(--muted)}.status ul{margin:5px 0;padding-left:17px}.status .error{color:var(--bad)}.status .valid{color:var(--ok);font-weight:700}.command{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}.command code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;background:#eef3f2;border-radius:6px;padding:10px;font:11px/1.65 Consolas,monospace;color:#26534d}.command strong{font-size:12px}
+    @media(max-width:870px){.setup,.workspace{grid-template-columns:1fr}.setup{gap:12px}.side{max-width:none}.slots{grid-template-columns:1fr 1fr}main{padding:14px}.image-area{min-height:180px}}
+  </style>
+</head>
+<body>
+  <header><h1>AGV 선반 카메라 보정</h1><p>빈 선반 사진에서 슬롯 영역을 지정해 실제 재고 인식 설정을 생성합니다.</p></header>
+  <main>
+    <section class="setup" aria-label="참조 영상 설정">
+      <div><label for="shelf">대상 선반 및 카메라 ID</label><div class="shelf-camera"><select id="shelf"><option>N01</option><option selected>N02</option><option>N03</option><option>N04</option><option>N05</option><option>N06</option></select><input id="camera" type="text" value="shelf-n02-camera" aria-label="카메라 ID"></div></div>
+      <div><label for="photo">1. 실제 빈 선반 참조 사진</label><input type="file" id="photo" accept="image/*"></div>
+      <div><label for="marker-report">2. 마커 검사 JSON (선택)</label><input type="file" id="marker-report" accept=".json,application/json"></div>
+    </section>
+    <div class="workspace">
+      <section class="image-panel">
+        <div class="bar"><h2>참조 영상에서 칸 내부를 드래그</h2><span id="dimensions">사진 없음</span></div>
+        <div class="image-area"><div class="placeholder" id="placeholder">C270으로 촬영한 빈 선반 사진을 선택하세요.<br>상품이 비어 있고 네 칸의 앞면 마커가 모두 보여야 합니다.</div><canvas id="view" hidden aria-label="사진 위 슬롯 ROI 드래그 영역"></canvas></div>
+        <p class="image-note">칸 내부의 상품 영역과 배경 무늬를 포함하세요. 칸 앞면 ArUco 마커 및 다른 칸까지 포함하면 인식이 부정확해집니다.</p>
+      </section>
+      <section class="side"><h2>3. 슬롯별 ROI</h2><p id="active-instruction">5번 슬롯을 그립니다. 슬롯 카드를 클릭해 선택할 수 있습니다.</p><div class="slots" id="slots"></div>
+        <div class="controls"><button class="secondary" id="clear">선택 삭제</button><button class="secondary" id="reset">모두 초기화</button></div>
+        <button class="primary" id="export" disabled>4. 카메라 설정 JSON 저장</button>
+        <div class="status" id="status" role="status" aria-live="polite">참조 사진을 선택하세요.</div>
+        <div class="command"><strong>최종 검사 (AGV 폴더)</strong><code id="inspect-cmd"></code><code id="verify-cmd"></code></div>
+      </section>
+    </div>
+  </main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const canvas=$('view'),ctx=canvas.getContext('2d'),raw=document.createElement('canvas'),rawCtx=raw.getContext('2d',{willReadFrequently:true});
+const colors=['#b77415','#008679','#3e68b3','#9b4da0'];
+let image=null,referenceName='',active=0,rois=[null,null,null,null],markers=null,markerSize=null,drag=null,texture=[null,null,null,null];
+let photoLoad=0,reportLoad=0;
+function shelfIds(){const first=4*(Number($('shelf').value.slice(1))-1)+1;return Array.from({length:4},(_,i)=>first+i)}
+function overlaps(a,b){return a[0]<b[2]&&b[0]<a[2]&&a[1]<b[3]&&b[1]<a[3]}
+function commandText(){const file=$('shelf').value.toLowerCase();const path=`data/${file}-calibration/`;const photo=referenceName||`${file}_empty.png`;
+  $('inspect-cmd').textContent=`.\\.venv\\Scripts\\python.exe -m vision.shelf_inventory --inspect "${path}${photo}" | Set-Content -Encoding utf8 "${path}markers.json"`;
+  $('verify-cmd').textContent=`.\\.venv\\Scripts\\python.exe -m vision.shelf_inventory --check-config "${path}${file}.json" --preview-out "${path}preview.png"`;
+}
+function regionTexture(rect){
+  const [x0,y0,x1,y1]=rect,w=x1-x0,h=y1-y0;
+  if(w<40||h<40)return false;
+  const bytes=rawCtx.getImageData(x0,y0,w,h).data,midX=Math.floor(w/2),midY=Math.floor(h/2);
+  const count=[0,0,0,0],sum=[0,0,0,0],sq=[0,0,0,0];
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=4*(y*w+x),v=(bytes[i]+bytes[i+1]+bytes[i+2])/3,k=(y>=midY?2:0)+(x>=midX?1:0);
+    count[k]++;sum[k]+=v;sq[k]+=v*v;
+  }
+  return count.every((n,i)=>Math.sqrt(Math.max(0,sq[i]/n-(sum[i]/n)**2))>=10);
+}
+function markerBounds(marker){const xs=marker.corners.map(p=>p[0]),ys=marker.corners.map(p=>p[1]);return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]}
+function validate(){
+  const errors=[],warnings=[],ids=shelfIds(),individual=[[],[],[],[]];
+  if(!image)errors.push('참조 사진이 필요합니다.');
+  if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test($('camera').value))errors.push('카메라 ID 형식을 확인하세요.');
+  if(image&&(image.naturalWidth<64||image.naturalHeight<64||image.naturalWidth>4096||image.naturalHeight>4096))errors.push('참조 영상의 폭과 높이는 64~4096 픽셀이어야 합니다.');
+  if(markers&&image){
+    if(markerSize[0]!==image.naturalWidth||markerSize[1]!==image.naturalHeight)errors.push('마커 검사 JSON의 해상도가 사진과 다릅니다.');
+    for(let i=0;i<4;i++){const hits=markers.filter(m=>m.id===ids[i]);if(hits.length!==1||hits[0].size<40)individual[i].push('마커 확인 필요');}
+    if(markers.some(m=>m.id>=30&&m.id<=33))errors.push('빈 참조 사진에 상품 마커가 있습니다. 상품을 제거한 뒤 다시 촬영하세요.');
+  }else if(image)warnings.push('마커 검사 JSON을 불러오거나 저장 후 실제 인식기로 마커를 검사하세요.');
+  rois.forEach((roi,i)=>{
+    if(!roi){individual[i].push('영역 미지정');return;}
+    if(roi[2]-roi[0]<40||roi[3]-roi[1]<40)individual[i].push('최소 40×40픽셀');
+    if(texture[i]===false)individual[i].push('배경 무늬 부족');
+    if(markers&&markerSize[0]===canvas.width&&markerSize[1]===canvas.height&&markers.some(m=>overlaps(roi,markerBounds(m))))individual[i].push('마커와 겹침');
+    if(rois.some((r,j)=>j!==i&&r&&overlaps(roi,r)))individual[i].push('다른 ROI와 겹침');
+  });
+  individual.forEach((items,i)=>{if(items.length)errors.push(`${ids[i]}번 · ${items.join(', ')}`)});
+  return {errors,warnings,individual};
+}
+function update(){
+  const ids=shelfIds(),v=validate();
+  $('active-instruction').textContent=`${ids[active]}번 슬롯을 그립니다. 슬롯 카드를 클릭해 선택할 수 있습니다.`;
+  $('slots').replaceChildren(...ids.map((id,i)=>{
+    const b=document.createElement('button');b.type='button';b.className='slot';b.setAttribute('aria-pressed',String(active===i));b.style.setProperty('--slot',colors[i]);
+    const index=document.createElement('b');index.textContent=id;
+    const text=document.createElement('div');const title=document.createElement('strong');title.textContent=`${i+1}번 칸`;
+    const detail=document.createElement('small');detail.textContent=rois[i]?`[${rois[i].join(', ')}]`:'아직 선택하지 않음';
+    const status=document.createElement('small');status.className=v.individual[i].length?'invalid':'ok';status.textContent=v.individual[i].join(' · ')||'영역 확인 완료';
+    text.append(title,detail,status);b.append(index,text);b.addEventListener('click',()=>{active=i;update()});return b;
+  }));
+  $('status').replaceChildren();
+  const heading=document.createElement('div');heading.className=v.errors.length?'error':'valid';heading.textContent=v.errors.length?'보정 확인이 필요합니다.':'4개 ROI 저장 준비 완료';$('status').append(heading);
+  if(v.errors.length||v.warnings.length){const list=document.createElement('ul');for(const text of [...v.errors,...v.warnings]){const item=document.createElement('li');item.textContent=text;list.append(item)}$('status').append(list)}
+  $('export').disabled=Boolean(v.errors.length);commandText();draw();
+}
+function drawBox(r,color,label,selected){const [x0,y0,x1,y1]=r,w=x1-x0,h=y1-y0,line=Math.max(2,canvas.width/460);ctx.lineWidth=selected?line*2:line;ctx.strokeStyle=color;ctx.fillStyle=color+'28';ctx.fillRect(x0,y0,w,h);ctx.strokeRect(x0,y0,w,h);const fs=Math.max(16,canvas.width/38);ctx.font=`bold ${fs}px Arial`;ctx.fillStyle=color;ctx.fillRect(x0,y0,ctx.measureText(label).width+12,fs+8);ctx.fillStyle='#fff';ctx.fillText(label,x0+6,y0+fs);}
+function draw(){
+  if(!image)return;ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0);
+  if(markers&&markerSize[0]===canvas.width&&markerSize[1]===canvas.height){ctx.save();ctx.strokeStyle='#ffffff';ctx.lineWidth=Math.max(2,canvas.width/520);ctx.setLineDash([8,6]);for(const marker of markers){const [x0,y0,x1,y1]=markerBounds(marker);ctx.strokeRect(x0,y0,x1-x0,y1-y0);ctx.fillStyle='#142e31';ctx.font=`bold ${Math.max(14,canvas.width/64)}px Arial`;ctx.fillText('ID '+marker.id,x0,y0-4);}ctx.restore()}
+  rois.forEach((r,i)=>{if(r)drawBox(r,colors[i],String(shelfIds()[i]),i===active)});
+  if(drag){const rect=toRect(drag.start,drag.end);drawBox(rect,colors[active],String(shelfIds()[active]),true);}
+}
+function position(e){const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(canvas.width,Math.round((e.clientX-r.left)*canvas.width/r.width))),Math.max(0,Math.min(canvas.height,Math.round((e.clientY-r.top)*canvas.height/r.height)))]}
+function toRect(a,b){return [Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])]}
+canvas.addEventListener('pointerdown',e=>{if(!image||e.button>0)return;canvas.setPointerCapture(e.pointerId);const p=position(e);drag={start:p,end:p,pointer:e.pointerId};draw()});
+canvas.addEventListener('pointermove',e=>{if(!drag||drag.pointer!==e.pointerId)return;drag.end=position(e);draw()});
+canvas.addEventListener('pointerup',e=>{if(!drag||drag.pointer!==e.pointerId)return;const r=toRect(drag.start,position(e));drag=null;if(r[2]>r[0]&&r[3]>r[1]){rois[active]=r;texture[active]=regionTexture(r);const next=rois.findIndex((v,i)=>i>active&&!v);if(next>=0)active=next}update()});
+canvas.addEventListener('pointercancel',()=>{drag=null;draw()});
+$('photo').addEventListener('change',e=>{const file=e.target.files[0],version=++photoLoad;if(!file)return;const url=URL.createObjectURL(file),candidate=new Image();candidate.onload=()=>{URL.revokeObjectURL(url);if(version!==photoLoad)return;image=candidate;referenceName=file.name;canvas.width=raw.width=image.naturalWidth;canvas.height=raw.height=image.naturalHeight;rawCtx.drawImage(image,0,0);canvas.hidden=false;$('placeholder').hidden=true;$('dimensions').textContent=`${canvas.width} × ${canvas.height} px`;rois=[null,null,null,null];texture=[null,null,null,null];active=0;update()};candidate.onerror=()=>{URL.revokeObjectURL(url);if(version===photoLoad)alert('사진 파일을 읽을 수 없습니다.')};candidate.src=url});
+$('marker-report').addEventListener('change',async e=>{const file=e.target.files[0],version=++reportLoad;if(!file){markers=markerSize=null;update();return}try{const report=JSON.parse((await file.text()).replace(/^\uFEFF/,''));if(version!==reportLoad)return;if(!Array.isArray(report.frame_size)||report.frame_size.length!==2||!report.frame_size.every(Number.isFinite)||!Array.isArray(report.markers))throw Error();
+  markers=report.markers.map(m=>{if(!Number.isInteger(m.id)||!Array.isArray(m.corners)||m.corners.length!==4||!m.corners.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))||!Number.isFinite(m.shortest_side_px))throw Error();return {id:m.id,corners:m.corners,size:m.shortest_side_px}});markerSize=report.frame_size;update();
+}catch{if(version!==reportLoad)return;markers=markerSize=null;update();alert('vision.shelf_inventory --inspect에서 생성한 JSON을 선택하세요.')}});
+$('shelf').addEventListener('change',()=>{if(/^shelf-n0[1-6]-camera$/.test($('camera').value))$('camera').value=`shelf-${$('shelf').value.toLowerCase()}-camera`;rois=[null,null,null,null];texture=[null,null,null,null];active=0;update()});
+$('camera').addEventListener('input',update);$('clear').addEventListener('click',()=>{rois[active]=texture[active]=null;update()});$('reset').addEventListener('click',()=>{rois=[null,null,null,null];texture=[null,null,null,null];active=0;update()});
+$('export').addEventListener('click',()=>{if(validate().errors.length)return;const config={camera_id:$('camera').value,shelf_id:$('shelf').value,frame_size:[canvas.width,canvas.height],empty_reference:referenceName,slots:shelfIds().map((id,i)=>({slot_id:id,roi:rois[i]}))};const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)+'\n'],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download=$('shelf').value.toLowerCase()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)});
+document.addEventListener('keydown',e=>{if(['INPUT','SELECT','BUTTON'].includes(e.target.tagName))return;if(/^[1-4]$/.test(e.key)){active=Number(e.key)-1;update()}});
+update();
+</script>
+</body>
+</html>

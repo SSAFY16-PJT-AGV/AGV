@@ -17,9 +17,11 @@ from server.tools.mosquitto_setup import (camera_topics, controller_topics, mqtt
 
 def field_permissions(config):
     robots, cameras = config['robots'], config['cameras']
-    if (not isinstance(robots, dict) or not 1 <= len(robots) <= 2
+    if (not isinstance(robots, dict) or len(robots) > 2
             or any(not re.fullmatch(r'physical-[A-Za-z0-9_.-]{1,52}', robot) for robot in robots)):
         raise ValueError('field broker requires configured physical robot IDs')
+    if not robots and (config.get('dispatch_enabled') is not False or config.get('auto_observe') is not False):
+        raise ValueError('camera-only broker requires dispatch and auto-observe disabled')
     if (not isinstance(cameras, dict) or not cameras
             or any(not re.fullmatch(r'N0[1-6]', shelf) or not isinstance(camera, str) or not camera
                    for shelf, camera in cameras.items())):

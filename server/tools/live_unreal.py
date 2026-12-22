@@ -15,6 +15,7 @@ def editor_environment(source, settings, web_port):
     env = {key: value for key, value in source.items()
            if not key.upper().startswith(('AGV_', 'MQTT_')) and not key.lower().endswith('_proxy')}
     env['AGV_TWIN_URL'] = f'ws://127.0.0.1:{web_port}/ws/digital-twin'
+    env['AGV_TWIN_LIVE_INVENTORY'] = '1'
     env['NO_PROXY'] = '127.0.0.1,localhost'
     for name in ('AGV_TWIN_UNREAL_TOKEN', 'AGV_OBSERVATION_API_TOKEN'):
         value = settings.get(name, source.get(name))

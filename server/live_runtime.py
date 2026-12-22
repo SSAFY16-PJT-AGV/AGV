@@ -105,8 +105,10 @@ class LiveRuntime:
                 or not _finite(state_max_age) or not 0 < state_max_age <= 10
                 or not _finite(leg_timeout) or not 10 <= leg_timeout <= 600 or type(auto_observe) is not bool):
             raise ValueError('invalid live runtime limits')
-        if not isinstance(robots, dict) or not 1 <= len(robots) <= 2 or not isinstance(cameras, dict) or not cameras:
+        if not isinstance(robots, dict) or len(robots) > 2 or not isinstance(cameras, dict) or not cameras:
             raise ValueError('explicit live robots and camera shelf bindings required')
+        if not robots and (dispatch_enabled or auto_observe):
+            raise ValueError('camera-only live mode requires dispatch and auto-observe disabled')
         self.map = map_data
         self.map_ref = '{}@v{}'.format(map_data['map_id'], map_data['version'])
         self.robots = {}

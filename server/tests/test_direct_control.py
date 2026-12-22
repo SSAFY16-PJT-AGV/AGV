@@ -52,6 +52,7 @@ class DirectControlTests(unittest.TestCase):
         env = editor_environment({'AGV_MAP_TRACKING': '1', 'AGV_TWIN_URL': 'old', 'MQTT_PASSWORD': 'old'},
                                  {'MQTT_PASSWORD': 'broker-secret', 'AGV_TWIN_UNREAL_TOKEN': 'new-token'}, 8788)
         self.assertEqual(env['AGV_TWIN_URL'], 'ws://127.0.0.1:8788/ws/digital-twin')
+        self.assertEqual(env['AGV_TWIN_LIVE_INVENTORY'], '1')
         self.assertEqual(env['AGV_TWIN_UNREAL_TOKEN'], 'new-token')
         self.assertNotIn('AGV_MAP_TRACKING', env)
         self.assertNotIn('MQTT_PASSWORD', env)

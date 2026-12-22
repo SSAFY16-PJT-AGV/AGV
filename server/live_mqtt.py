@@ -193,7 +193,7 @@ class LiveMqtt:
             raise ValueError('explicit live MQTT enablement required')
         if not isinstance(host, str) or not host.strip() or type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('valid MQTT host and port required')
-        if (not isinstance(robots, (dict, list, tuple, set, frozenset)) or not robots
+        if (not isinstance(robots, (dict, list, tuple, set, frozenset))
                 or any(not _device_id(robot) or robot.lower().startswith('sim-') for robot in robots)):
             raise ValueError('explicit physical robot allowlist required')
         if (not isinstance(cameras, dict) or not cameras

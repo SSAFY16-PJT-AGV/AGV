@@ -121,7 +121,7 @@ class LiveTwin:
     """
     def __init__(self, robot_map=None, *, layout=None, clock=time.monotonic, history_size=4096):
         self.mapping = dict(robot_map if robot_map is not None else robot_mapping())
-        if (not self.mapping or not all(isinstance(key, str) and not key.lower().startswith('sim-')
+        if (robot_map is None and not self.mapping or not all(isinstance(key, str) and not key.lower().startswith('sim-')
                                         for key in self.mapping)
                 or set(self.mapping.values()) - {'AGV_01', 'AGV_02'}
                 or len(set(self.mapping.values())) != len(self.mapping)):

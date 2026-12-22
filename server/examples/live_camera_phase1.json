@@ -1,0 +1,12 @@
+{
+  "map_file": "../../maps/mat_ssafy_v3.json",
+  "route_database": "../../data/live-camera-phase1-routes.sqlite3",
+  "inventory_database": "../../data/live-camera-phase1-inventory.sqlite3",
+  "dispatch_enabled": false,
+  "auto_observe": false,
+  "inventory_max_age": 5,
+  "robots": {},
+  "cameras": {
+    "N02": "shelf-n02-camera"
+  }
+}
