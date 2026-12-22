@@ -1,6 +1,9 @@
-# 스마트 마트 촬영용 관제 · final/one-click
+# 스마트 마트 통합 관제 · final/one-click
 
-**[팀원 실행 안내와 문제 해결](server/docs/one_click.md)** · 이 브랜치 하나에 관제 서버, Jetson 관측기, ESP32 펌웨어, Unreal 5.7 프로젝트가 모두 있습니다. 실물 모드는 관측 전용입니다.
+관제 서버, 관제탑, AGV 주행 코드, ESP32 펌웨어와 [Unreal 5.7 프로젝트](AGV-Twin/)를 `final/one-click` 한 브랜치에서 관리합니다. PC의 `server.main:app` 하나가 관제 웹과 트윈에 같은 관측 결과를 전달합니다.
+
+* [설치와 장비 등록](server/docs/one_click.md)을 마친 뒤 관측만 하려면 `START-LIVE.cmd`를 사용합니다.
+* [실물 주행까지 연결](server/docs/integrated.md)하려면 **AGV.cmd 9번**에서 새 세션을 선택합니다. `START-INTEGRATED.cmd "<새 세션 경로>"`로도 실행할 수 있습니다. 별도 명령을 받기 전에는 출발하지 않습니다. 두 모드를 동시에 켜지 마세요.
 
 ```powershell
 git lfs install
@@ -22,7 +25,7 @@ MQTT로 받아 SQLite에 기록했습니다. 선반 보정, 실물 집기·적�
 현장 확인이 필요합니다. 격리 브로커에서는 가상 장비로 N01 → N02 → N06 운반과
 트윈 메시지를 확인했습니다.
 
-[선입선출 예시와 실행법](server/docs/live_replenishment.md) · [관제탑 두 대 설정](server/examples/live_two_towers.json) · [카메라 보정](vision/README.md) · [연동 대상 Unreal 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/final/communication-unreal)
+[선입선출 예시와 실행법](server/docs/live_replenishment.md) · [관제탑 두 대 설정](server/examples/live_two_towers.json) · [카메라 보정](vision/README.md) · [Unreal 프로젝트](AGV-Twin/)
 
 ## 이전 실물 점검 기록 · 2026-12-21
 

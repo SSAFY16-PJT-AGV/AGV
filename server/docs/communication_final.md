@@ -1,24 +1,19 @@
-# 통신 최종 · 2026년 12월 22일
+# 초기 통신 구성과 차체 거리 보정 기록 · 2026년 12월 22일
 
 실물 Jetson 1번 카메라에서 읽은 위치를 Pi의 MQTT 브로커와 관제 서버를 거쳐 Unreal 5.7의 NewMap과 위험도 지도에 표시하는 버전이다. 실물 주행·팔 동작·자동 배차는 켜지 않는다. 초음파 위험도 색상은 별도 통합 단계다.
 
-| 구성 | 브랜치 | 받을 폴더 |
-|---|---|---|
-| 관제 서버와 Jetson 관측기 | `final/communication` | AGV-Server |
-| Unreal 5.7 | [final/communication-unreal](https://github.com/SSAFY16-PJT-AGV/AGV/tree/final/communication-unreal) | AGV-Twin |
+현재는 **`final/one-click` 하나**에서 [설치와 장비 등록](one_click.md) 및 [실물 주행 관제](integrated.md)를 진행한다. 아래는 이전 관측 방식의 기록이다. 통합 주행 중 별도 카메라 관측기를 실행하지 않는다.
 
 ## 준비와 실행
 
-1. Windows에 Python 3.12, Git LFS, UE 5.7, Visual Studio C++ 게임 개발 도구를 설치한다. 두 폴더를 같은 영문 경로 아래 준비한다. [설치 상세](twin_start.md)
+1. Windows에 Python 3.12, Git LFS, UE 5.7, Visual Studio C++ 게임 개발 도구를 설치한다.
 
    ```powershell
    git lfs install
    $repo = 'https://github.com/SSAFY16-PJT-AGV/AGV.git'
-   git clone --depth 1 -b final/communication $repo AGV-Server
-   git clone --depth 1 -b final/communication-unreal $repo AGV-Twin
-   git -C AGV-Twin lfs pull
-   Set-Location AGV-Server
-   .\setup-live-twin.cmd
+   git clone --depth 1 --single-branch -b final/one-click $repo AGV-One
+   Set-Location AGV-One
+   .\AGV.cmd
    ```
 
 2. Pi에서 MQTT 브로커를 켠다. Jetson 1번의 `~/AGV`에 팀의 `agv` 패키지와 실물 카메라 환경이 필요하다. 카메라를 다른 주행 프로그램이 사용하고 있으면 관측기와 동시에 실행하지 않는다.

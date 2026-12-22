@@ -1,6 +1,6 @@
 # 스마트 마트 촬영용 Unreal 5.7
 
-[단일 브랜치 실행 안내](../server/docs/one_click.md) · 상위 폴더의 AGV.cmd에서 시작합니다. 이 폴더에 팀의 final/communication-unreal 프로젝트가 포함되어 있습니다.
+[단일 브랜치 실행 안내](../server/docs/one_click.md) · 서버와 Unreal이 모두 `final/one-click`에 있습니다. 상위 폴더에서 AGV.cmd를 실행합니다. [실물 주행 관제](../server/docs/integrated.md)는 9번입니다.
 
 Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로젝트**입니다.
 
@@ -26,7 +26,7 @@ Windows에서 관제와 Jetson 카메라 관측기가 실행 중이면 실물 �
 
 ### 직접 연결 설정
 
-관제 서버는 [final/communication](https://github.com/SSAFY16-PJT-AGV/AGV/tree/final/communication)의 재고·배차 소켓을 사용한다. 위 실행기는 포트와 토큰을 양쪽에 설정한다. 수동으로 실행할 때는 같은 PC에서 관제의 포트와 Unreal의 `ServerURL`을 일치시킨다. 기본 Blueprint 포트는 8000이며, 실행할 PowerShell에서 다음 환경변수로 8788을 명시할 수도 있다.
+관제 서버는 [같은 저장소의 서버](../server/)가 제공하는 재고·배차 소켓을 사용한다. 통합 실행기는 포트와 토큰을 양쪽에 설정한다. 수동으로 실행할 때는 같은 PC에서 관제의 포트와 Unreal의 `ServerURL`을 일치시킨다. 아래는 별도 수동 실행 시 8788을 사용한 예다. 통합 실행기의 포트는 8790이다.
 
 ```powershell
 $env:AGV_TWIN_URL = 'ws://127.0.0.1:8788/ws/digital-twin'

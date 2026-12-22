@@ -11,3 +11,9 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 *.runtime.lock
+.field/
+*.key
+*.csr
+*.crt
+tls.zip
+transit.acl

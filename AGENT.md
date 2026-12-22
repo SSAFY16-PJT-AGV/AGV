@@ -12,21 +12,17 @@
 - 서버는 Python과 FastAPI를 사용한다. 로봇과 서버는 MQTT/JSON으로
   통신하며, 웹 주문은 HTTP API를 사용한다. 현재 가상 시연에서 Unreal에는
   WebSocket으로 상태와 집기·적재 요청을 전달한다.
-- 저장소: [GitHub AGV](https://github.com/SSAFY16-PJT-AGV/AGV). 서버 작업
-  브랜치는 [`feature/server-communication`](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/server-communication)이다.
-  팀 로봇과 Unreal 코드는 각자 별도 브랜치에서 관리하므로 작업 전 확인한다.
+- [팀 통합 브랜치 `final/one-click`](https://github.com/SSAFY16-PJT-AGV/AGV/tree/final/one-click)에 서버, AGV, 관제탑과 Unreal이 함께 있다.
+  [설치 및 등록](server/docs/one_click.md)과 [통합 주행 관제](server/docs/integrated.md)를 참고한다.
 
 ## 2. 사용자의 역할
 
-사용자는 **서버·통신 담당자**다. 웹·모바일 주문을 서버 작업으로 연결하고,
-로봇 배정·경로 계산·구간 예약·MQTT 명령과 상태·이벤트 처리, Unreal과의
-상태·동작 연동, 재고·주문 저장과 복구, 통합 시험이 주요 담당 범위다.
+사용자는 **프로젝트 총괄**이다. 관제탑, 차체와 로봇팔, 경로 계획과 실물 주행,
+서버, 재고, 주문, Unreal 연동과 통합 시험 전반을 담당한다.
 
 - 팀 로봇과 Unreal의 기존 구현 및 최신 브랜치를 확인해 중복 구현을 피한다.
 - 가상 시험, 실제 Unreal 실행, 실물 로봇 시험을 구분해 결과를 설명한다.
-- 사용자는 한국어의 구체적인 설명과 작업 완료 후 기능별 커밋·서버·통신
-  브랜치 즉시 푸시를 선호한다. 작업 전 Git 상태를 확인하고 사용자 변경을
-  보존한다.
+- 한국어로 설명하고 작업 전 Git 상태를 확인해 사용자 변경을 보존한다.
 
 ## 3. 작업 전 참고 자료
 
@@ -39,11 +35,8 @@
 | [팀 로봇 연동 대조](server/docs/field_robot_interop.md) | 팀 로봇의 MQTT 코드·맵과 서버의 차이 및 연동 조건. |
 | [실제 AGV–서버 MQTT 통신 이슈 #42](https://github.com/SSAFY16-PJT-AGV/AGV/issues/42) | 로봇 측 통신 규격 제안. 설계 문서·현재 코드와 단위 및 필드를 대조한다. |
 | [로봇 반복 경로 패치](server/docs/field_nav_sequence_limited.md) | 팀 로봇 코드에 대한 별도 패치의 적용·시험 방법과 제한. |
-| [팀 로봇 맵 원본](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/field-run/maps/mat_ssafy_v2.json) | 팀 로봇이 사용하는 맵 데이터. |
-| [디지털 트윈 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/digital-twin) · [로봇 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/field-run) | 팀의 Unreal 및 로봇 최신 코드 확인. |
-
-이 PC의 Unreal 코드와 맵은 각각 `D:\관통\AGV-digital-twin\README.md`,
-`D:\관통\AGV-digital-twin\Content\Data\warehouse_map.json`에서도 확인할 수 있다.
+| [실물 트랙 지도](maps/mat_ssafy_v3.json) · [트윈 표시 지도](AGV-Twin/Content/Data/warehouse_map.json) | 차량의 경로와 트윈 좌표를 대조한다. |
+| [디지털 트윈](AGV-Twin/README.md) · [로봇](agv/README.md) | 통합 브랜치의 구현과 실행 방법. |
 
 설계 문서는 로컬 저장소에서도 다음 명령으로 읽을 수 있다.
 
