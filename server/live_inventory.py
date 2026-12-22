@@ -22,6 +22,10 @@ SHIPPING_SLOTS = {'milk': 21, 'tissue': 22, 'egg': 23, 'juice': 24}
 ACTIVE = ('reserved', 'picking', 'carried', 'placing', 'unknown')
 
 
+class PlanConflict(RuntimeError):
+    """Recount would replace a newer balance or an outstanding movement."""
+
+
 def _identity(value, name):
     if (not isinstance(value, str) or not value or len(value) > 128
             or value != value.strip() or any(ord(c) < 32 for c in value)
@@ -161,6 +165,10 @@ class LiveInventory:
                        'robot_id TEXT NOT NULL, event_id TEXT NOT NULL, job_id TEXT NOT NULL '
                        'REFERENCES live_inventory_jobs(job_id), digest TEXT NOT NULL, payload TEXT NOT NULL, '
                        'PRIMARY KEY(robot_id,event_id))')
+            db.execute('CREATE TABLE IF NOT EXISTS live_inventory_plan ('
+                       'singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS live_practice_samples ('
+                       'second INTEGER PRIMARY KEY, captured_at REAL NOT NULL, counts TEXT NOT NULL)')
             self._validate_claims(db)
             # A new server process requires a new observation. Old observations
             # and all claims remain available to the operator for diagnosis.
@@ -341,6 +349,52 @@ class LiveInventory:
                 db.executemany('UPDATE live_inventory_slots SET fresh=0 WHERE slot_id=?',
                                [(slot,) for slot, layout in LAYOUT.items() if layout['shelf_id'] == shelf_id])
 
+    @staticmethod
+    def _plan(db):
+        row = db.execute('SELECT payload FROM live_inventory_plan WHERE singleton=1').fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _save_plan(self, db, plan):
+        plan['revision'] += 1
+        plan['updated_at'] = self._now()
+        db.execute('INSERT OR REPLACE INTO live_inventory_plan VALUES(1,?)', (_canonical(plan)[0],))
+        return plan
+
+    def configure_plan(self, *, revision, initial, targets, customer):
+        """Register a physical recount without fabricating any camera observations."""
+        if (type(revision) is not int or revision < 0
+                or any(not isinstance(group, dict) or group.keys() != PRODUCT_SHELVES.keys()
+                       for group in (initial, targets, customer))
+                or any(not isinstance(lanes, list) or len(lanes) != 4
+                       or any(type(n) is not int or not 0 <= n <= 99 for n in lanes)
+                       for lanes in initial.values())
+                or any(type(n) is not int or not 0 <= n <= 4 for n in targets.values())
+                or any(type(flag) is not bool for flag in customer.values())):
+            raise ValueError('invalid inventory plan')
+        with self._write() as db:
+            current = self._plan(db)
+            if revision != (current['revision'] if current else 0):
+                raise PlanConflict('inventory balance changed')
+            if db.execute('SELECT 1 FROM live_inventory_claims LIMIT 1').fetchone():
+                raise PlanConflict('inventory slots are claimed')
+            # Editing targets must not turn the remaining balance into a new
+            # starting count. Only recounted lanes receive a new baseline.
+            baseline = initial
+            if current:
+                baseline = current['initial']
+                for product, lanes in initial.items():
+                    for i, count in enumerate(lanes):
+                        if count != current['on_hand'][product][i]:
+                            baseline[product][i] = count
+            return self._save_plan(db, dict(revision=revision, initial=baseline, on_hand=initial,
+                                             targets=targets, customer=customer))
+
+    def record_practice(self, captured_at, counts):
+        """Sample the unassigned marker feed without touching the 24 physical slots."""
+        with self._write() as db:
+            db.execute('INSERT OR IGNORE INTO live_practice_samples VALUES(?,?,?)',
+                       (int(captured_at), captured_at, json.dumps(counts)))
+
     def snapshot(self):
         with closing(self._connect()) as db:
             db.execute('BEGIN')
@@ -357,7 +411,11 @@ class LiveInventory:
                 'SELECT job_id FROM live_inventory_jobs ORDER BY created_at,job_id')]
             claims = [{'slot_id': row['slot_id'], 'job_id': row['claimed_by']}
                       for row in slots if row['claimed_by'] is not None]
-            return {'map_id': self.map_id, 'slots': slots, 'jobs': jobs, 'claims': claims}
+            sample = db.execute('SELECT captured_at,counts FROM live_practice_samples '
+                                'ORDER BY second DESC LIMIT 1').fetchone()
+            return {'map_id': self.map_id, 'slots': slots, 'jobs': jobs, 'claims': claims,
+                    'plan': self._plan(db),
+                    'practice': dict(captured_at=sample[0], counts=json.loads(sample[1])) if sample else None}
 
     @staticmethod
     def _reserve(db, kind, product, source, destination, now):
@@ -375,13 +433,23 @@ class LiveInventory:
         with self._write() as db:
             now = self._now()
             rows = self._slot_rows(db)
+            plan = self._plan(db)
+            if plan and any(row['claim'] for row in rows):
+                return None
             for product, shelf in PRODUCT_SHELVES.items():
                 targets = [row for row in rows if LAYOUT[row['slot_id']]['shelf_id'] == shelf]
                 if any(not self._fresh(row, now) or row['state'] == 'unknown'
                        or row['state'] == 'occupied' and row['product_type'] != product for row in targets):
                     continue
                 stocked = sum(row['state'] == 'occupied' or row['claim'] is not None for row in targets)
-                if stocked >= threshold:
+                if plan:
+                    # An apparently empty face can hide a stalled queue. Do not
+                    # fill a shelf whose visible lanes disagree with its ledger.
+                    if any((row['state'] == 'occupied') !=
+                           (plan['on_hand'][product][LAYOUT[row['slot_id']]['slot_index']] > 0)
+                           for row in targets):
+                        continue
+                if stocked >= (plan['targets'][product] if plan else threshold):
                     continue
                 source = next((row['slot_id'] for row in rows if LAYOUT[row['slot_id']]['shelf_id'] == 'N01'
                                and self._fresh(row, now) and row['state'] == 'occupied'
@@ -400,11 +468,15 @@ class LiveInventory:
             now = self._now()
             rows = self._slot_rows(db)
             target = next(row for row in rows if row['slot_id'] == SHIPPING_SLOTS[product_type])
+            plan = self._plan(db)
+            if plan and (not plan['customer'][product_type] or any(row['claim'] for row in rows)):
+                return None
             if not self._fresh(target, now) or target['state'] != 'empty' or target['claim'] is not None:
                 return None
             source = next((row['slot_id'] for row in rows if LAYOUT[row['slot_id']]['shelf_id'] == PRODUCT_SHELVES[product_type]
                            and self._fresh(row, now) and row['state'] == 'occupied'
-                           and row['product_type'] == product_type and row['claim'] is None), None)
+                           and row['product_type'] == product_type and row['claim'] is None
+                           and (not plan or plan['on_hand'][product_type][LAYOUT[row['slot_id']]['slot_index']] > 0)), None)
             if source is None:
                 return None
             return self._reserve(db, 'shipment', product_type, source, target['slot_id'], now)
@@ -578,6 +650,17 @@ class LiveInventory:
                 db.execute("UPDATE live_inventory_jobs SET state='unknown',reason=? WHERE job_id=?",
                            ('newer shelf observation contradicts task result', job['job_id']))
                 return self._job(db, job['job_id'])
+            # Only the storage leg changes a FIFO balance. Use the same
+            # transaction as the verified result so replay cannot count twice.
+            if shelf == PRODUCT_SHELVES[job['product_type']]:
+                plan = self._plan(db)
+                if plan:
+                    lanes = plan['on_hand'][job['product_type']]
+                    index = LAYOUT[slot]['slot_index']
+                    if (pick and lanes[index] < 1) or (not pick and lanes[index] != 0):
+                        raise ValueError('storage balance conflicts with claimed movement')
+                    lanes[index] += -1 if pick else 1
+                    self._save_plan(db, plan)
             stamp = payload['ts']
             if not camera_unknown:
                 db.execute('UPDATE live_inventory_slots SET state=?,product_type=?,marker_id=?,observed_at=?,observer=?,'

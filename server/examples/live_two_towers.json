@@ -1,0 +1,16 @@
+{
+  "map_file": "../../maps/mat_ssafy_v3.json",
+  "route_database": "../../data/live-two-towers-routes.sqlite3",
+  "inventory_database": "../../data/live-two-towers-inventory.sqlite3",
+  "dispatch_enabled": false,
+  "auto_observe": false,
+  "inventory_max_age": 5,
+  "robots": {},
+  "cameras": {
+    "N02": "tower-storage",
+    "N03": "tower-storage",
+    "N04": "tower-storage",
+    "N05": "tower-storage",
+    "N06": "tower-display"
+  }
+}

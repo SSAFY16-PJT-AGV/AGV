@@ -6,7 +6,9 @@ import re
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
+from server.live_inventory import PlanConflict
 from server.live_twin import LiveTwinGap
 from server.observation_access import require_local_observation_access
 
@@ -15,13 +17,39 @@ router = APIRouter()
 _TWIN_TOKEN = re.compile(r'[A-Za-z0-9_-]{32,128}\Z', re.ASCII)
 
 
-@router.get('/live/status')
-def status(request: Request):
+class InventoryPlan(BaseModel):
+    model_config = ConfigDict(strict=True, extra='forbid')
+    revision: int
+    initial: dict[str, list[int]]
+    targets: dict[str, int]
+    customer: dict[str, bool]
+
+
+def _runtime(request):
     require_local_observation_access(request)
     runtime = getattr(request.app.state, 'live_runtime', None)
     if runtime is None:
         raise HTTPException(503, 'Live inventory runtime unavailable')
-    return JSONResponse(runtime.snapshot(), headers={'Cache-Control': 'no-store'})
+    return runtime
+
+
+@router.get('/live/status')
+def status(request: Request):
+    return JSONResponse(_runtime(request).snapshot(), headers={'Cache-Control': 'no-store'})
+
+
+@router.put('/live/plan')
+def update_plan(request: Request, plan: InventoryPlan):
+    runtime = _runtime(request)
+    if len(request.headers.getlist('origin')) != 1:
+        raise HTTPException(403, 'Same-origin request required')
+    try:
+        saved = runtime.configure_plan(**plan.model_dump())
+    except PlanConflict as exc:
+        raise HTTPException(409, '수량이 변경됐거나 작업 중입니다. 관제 상태를 다시 확인하세요.') from exc
+    except ValueError as exc:
+        raise HTTPException(422, '품목별 네 줄의 재고와 보충 목표를 확인하세요.') from exc
+    return JSONResponse(saved, headers={'Cache-Control': 'no-store'})
 
 
 async def stream_live_twin(websocket, runtime):

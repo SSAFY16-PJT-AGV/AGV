@@ -11,7 +11,7 @@ import uuid
 
 from server.allocation_store import AllocationConflict
 from server.field_map_planner import NoFieldRouteError, plan_field_route
-from server.live_inventory import LiveInventory, PRODUCT_SHELVES, SHIPPING_SLOTS
+from server.live_inventory import LiveInventory, PlanConflict, PRODUCT_SHELVES, SHIPPING_SLOTS
 from server.live_mqtt import LiveMqtt
 from server.live_route_store import LiveRouteStore
 from server.live_twin import LiveTwin
@@ -146,6 +146,7 @@ class LiveRuntime:
         self.state_sessions, self.state_times, self.retired_sessions = {}, {}, {}
         self.wake, self.stopped = threading.Event(), threading.Event()
         self.thread = None
+        self.practice_camera = None
         self.last_error = None
         self.lease = _JournalLease(route_db)
         try:
@@ -498,14 +499,20 @@ class LiveRuntime:
     def _prepare_observation(self):
         if not self.auto_observe:
             return None
-        rows = self.inventory.snapshot()['slots']
+        inventory = self.inventory.snapshot()
+        rows, plan = inventory['slots'], inventory['plan']
+        if plan and inventory['claims']:
+            return None
         by_shelf = {shelf: [row for row in rows if row['shelf_id'] == shelf]
                     for shelf in ('N01', 'N02', 'N03', 'N04', 'N05', 'N06')}
         needed = []
         for product, shelf in PRODUCT_SHELVES.items():
             destination = by_shelf[shelf]
             customer = next((row for row in by_shelf['N06'] if row['slot_id'] == SHIPPING_SLOTS[product]), None)
-            if (any(row['fresh'] and row['product_type'] == product and row['state'] == 'occupied'
+            if plan and (not plan['customer'][product] or not any(plan['on_hand'][product])):
+                customer = None
+            needs_stock = not plan or sum(n > 0 for n in plan['on_hand'][product]) < plan['targets'][product]
+            if (needs_stock and any(row['fresh'] and row['product_type'] == product and row['state'] == 'occupied'
                     and row['claimed_by'] is None for row in by_shelf['N01'])
                     or customer and customer['fresh'] and customer['state'] == 'empty'):
                 if any(row['state'] == 'unknown' for row in destination):
@@ -513,7 +520,7 @@ class LiveRuntime:
             if (customer and customer['state'] == 'unknown' and any(row['fresh'] and row['state'] == 'occupied'
                     and row['product_type'] == product and row['claimed_by'] is None for row in destination)):
                 needed.append('N06')
-            if (any(row['fresh'] and row['state'] == 'empty' and row['claimed_by'] is None for row in destination)
+            if (needs_stock and any(row['fresh'] and row['state'] == 'empty' and row['claimed_by'] is None for row in destination)
                     and any(row['state'] == 'unknown' for row in by_shelf['N01'])):
                 needed.append('N01')
         for shelf in dict.fromkeys(needed):
@@ -671,6 +678,7 @@ class LiveRuntime:
             self._publication(command)
 
     def _worker(self):
+        last_sample = None
         while not self.stopped.is_set():
             self.wake.wait(0.2)
             self.wake.clear()
@@ -678,6 +686,13 @@ class LiveRuntime:
                 break
             try:
                 self.tick()
+                if self.practice_camera:
+                    frame = self.practice_camera()
+                    if frame and frame.get('mode') == 'products' and frame['state'] == 'live':
+                        second = int(frame['captured_at'])
+                        if second != last_sample:
+                            self.inventory.record_practice(frame['captured_at'], frame['counts'])
+                            last_sample = second
             except Exception as exc:
                 LOG.exception('live control failed; stopping new orders')
                 with self.lock:
@@ -686,9 +701,15 @@ class LiveRuntime:
                     for leg in self.routes.active():
                         self._block(leg, 'live runtime failed; route retained')
 
+    def configure_plan(self, **values):
+        with self.lock:
+            if self.routes.active():
+                raise PlanConflict('robot route is active')
+            return self.inventory.configure_plan(**values)
+
     def snapshot(self):
         with self.lock:
-            return dict(dispatch_enabled=self.dispatch_enabled, mqtt=self.mqtt.snapshot(),
+            return dict(dispatch_enabled=self.dispatch_enabled, stock_target=self.target, mqtt=self.mqtt.snapshot(),
                         last_error=self.last_error, map_id=self.map_ref,
                         robots={r: self._current(r) for r in self.robots},
                         routes=self.routes.active(), inventory=self.inventory.snapshot())

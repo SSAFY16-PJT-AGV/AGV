@@ -78,6 +78,26 @@ class N02VisionTests(unittest.TestCase):
                 self.assertEqual(camera['slots'], ['missing'] * 4)
                 self.assertEqual(camera['counts'], counts)
 
+    def test_practice_frame_counts_only_visible_products_without_assigning_slots(self):
+        markers = [dict(id=i, px=50) for i in (0, 5, 30, 30, 31, 33, 49)]
+        self.deliver(frame(mode='products', markers=markers), retained=True)
+        self.assert_unavailable('waiting')
+        sample = frame(mode='products', markers=markers)
+        self.deliver(sample)
+        self.assertEqual(self.service.vision_snapshot(),
+                         dict(shelf_id='N02', state='live', mode='products', fps=24,
+                              captured_at=sample['captured_at'],
+                              slots=['unknown'] * 4, counts=[2, 1, 0, 1]))
+        self.deliver(frame(mode='products', markers=[]))
+        self.assertEqual(self.service.vision_snapshot()['counts'], [0, 0, 0, 0])
+        for payload in (frame(markers=markers), frame(mode='other'),
+                        frame(mode='products', markers=[dict(id=50, px=50)])):
+            self.deliver(payload)
+            self.assert_unavailable('invalid')
+        self.deliver(frame())
+        self.assertNotIn('mode', self.service.vision_snapshot())
+        self.assertEqual(self.service.vision_snapshot()['slots'][0], 'ok')
+
     def test_expiration_includes_frame_age_at_delivery(self):
         with patch('server.n02_vision.time.time', return_value=100), \
                 patch('server.n02_vision.time.monotonic', return_value=10) as clock:

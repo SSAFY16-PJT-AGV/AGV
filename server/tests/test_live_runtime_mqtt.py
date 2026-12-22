@@ -4,13 +4,14 @@ The robot peer emits the documented physical telemetry/result schema, but has no
 camera, motor, arm, or connection to a real robot. All sockets are loopback and
 the test owns both temporary journals and the broker process.
 """
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import importlib.machinery
 import importlib.util
 import json
 import os
 from pathlib import Path
 import queue
+import sqlite3
 import subprocess
 import sys
 import sysconfig
@@ -22,10 +23,12 @@ from unittest.mock import patch
 
 import paho.mqtt.client as mqtt
 from fastapi.testclient import TestClient
+from websockets.sync.client import connect
 
 from server.route_occurrence import occurrence_clearance
 from server.tests.test_twin_broker_integration import (
-    BROKER, connect_publisher, free_port, stop, stop_publisher, wait_for_owned_broker)
+    BROKER, connect_publisher, free_port, stop, stop_publisher, wait_for_owned_broker, wait_for_owned_server)
+from server.tools.live_pipeline_demo import _get, _start, _write
 from server.tools.twin_multi_test import isolated_environment
 
 
@@ -162,6 +165,81 @@ class LiveRuntimeMqttTest(unittest.TestCase):
         detail = runtime.snapshot() if runtime is not None else None
         self.fail(f'timed out: {label}; runtime={detail}')
 
+    def test_two_camera_towers_feed_authenticated_twin_without_dispatch(self):
+        port = free_port()
+        web = free_port()
+        while web == port:
+            web = free_port()
+        base = f'http://127.0.0.1:{web}'
+        env = isolated_environment({k: v for k, v in os.environ.items()
+                                    if not k.upper().startswith(('AGV_', 'UVICORN_'))})
+        site = sysconfig.get_path('purelib')
+        with tempfile.TemporaryDirectory(prefix='live-two-towers-') as folder, ExitStack() as cleanup:
+            root = Path(folder)
+            broker_env = dict(env, PYTHONPATH=os.pathsep.join(filter(None, (os.getenv('AMQTT_TEST_PATH'), site))))
+            broker = _start(cleanup, ['-c', BROKER, str(port), str(root / 'broker.ready')],
+                            broker_env, root / 'broker.log')
+            wait_for_owned_broker(self, broker, root / 'broker.ready')
+            example = ROOT / 'server/examples/live_two_towers.json'
+            config = json.loads(example.read_text(encoding='utf-8'))
+            self.assertEqual((config['robots'], config['dispatch_enabled'], config['auto_observe']), ({}, False, False))
+            cameras = config['cameras']
+            self.assertEqual(cameras, dict.fromkeys(('N02', 'N03', 'N04', 'N05'), 'tower-storage')
+                             | {'N06': 'tower-display'})
+            config.update(map_file=str((example.parent / config['map_file']).resolve()),
+                          route_database='routes.sqlite3', inventory_database='inventory.sqlite3')
+            _write(root / 'live.json', config)
+            env.update(PYTHONPATH=os.pathsep.join((str(ROOT), site)), PYTHONUTF8='1',
+                       MQTT_HOST='127.0.0.1', MQTT_PORT=str(port), AGV_LIVE_CONFIG=str(root / 'live.json'),
+                       AGV_N02_CAMERA='1', AGV_TWIN_UNREAL_TOKEN='T' * 32)
+            server = _start(cleanup, ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1',
+                                     '--port', str(web), '--no-proxy-headers', '--workers', '1'],
+                            env, root / 'server.log')
+            wait_for_owned_server(self, server, root / 'server.log', web)
+            self.wait(lambda: _get(base + '/live/status')['mqtt']['ready'], 'camera-only SUBACK')
+            orders = threading.Event()
+            with connect(f'ws://127.0.0.1:{web}/ws/digital-twin', origin=base, proxy=None,
+                         additional_headers={'X-AGV-Twin-Token': env['AGV_TWIN_UNREAL_TOKEN']}) as twin:
+                for shelf, occupied in (('N02', {5}), ('N06', set())):
+                    camera = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cameras[shelf])
+                    cleanup.callback(stop_publisher, camera)
+                    subscribed = threading.Event()
+                    camera.on_connect = lambda c, *_: c.subscribe('agv/+/order', 1)
+                    camera.on_subscribe = lambda *_, ready=subscribed: ready.set()
+                    camera.on_message = lambda *_: orders.set()
+                    connect_publisher(camera, port)
+                    camera.loop_start()
+                    self.assertTrue(subscribed.wait(3))
+                    # Capture IDs are local to each camera, even when both start at one.
+                    frame = dict(_camera_frame(shelf, 'frame-1', occupied), camera_id=cameras[shelf])
+                    _publish(camera, 'vision/shelf/' + shelf, frame)
+                stamp = time.time()
+                _publish(camera, 'vision/markers/N02', dict(shelf_id='N02', mode='products', online=True,
+                         captured_at=stamp, fps=15, markers=[dict(id=32, px=60)]))
+                self.wait(lambda: _get(base + '/live/status')['inventory']['practice'], 'practice persisted')
+                frames = [json.loads(twin.recv(timeout=4)) for _ in range(8)]
+                self.assertTrue(all(msg['type'] == 'shelf.inventory' for msg in frames))
+                slots = {(msg['data']['shelf_id'], msg['data']['slot_index']): msg['data'] for msg in frames}
+                self.assertEqual(set(slots), {(s, i) for s in ('SHELF_MILK', 'SHELF_CUSTOMER') for i in range(4)})
+                self.assertEqual(slots['SHELF_MILK', 0]['product_type'], 'Milk')
+                self.assertFalse(slots['SHELF_CUSTOMER', 0]['occupied'])
+                live = _get(base + '/live/status')
+                self.assertFalse(live['dispatch_enabled'])
+                self.assertEqual(live['routes'], [])
+                stock = live['inventory']
+                self.assertEqual(stock['practice'], dict(captured_at=stamp, counts=[0, 0, 1, 0]))
+                self.assertIsNone(stock['plan'])
+                self.assertEqual(_get(base + '/control/status')['live']['inventory'], stock)
+                self.assertEqual((stock['jobs'], stock['claims']), ([], []))
+                self.assertEqual([(s['slot_id'], s['observer'], s['state']) for s in stock['slots']
+                                  if s['slot_id'] in (5, 21)], [(5, 'camera:tower-storage', 'occupied'),
+                                                               (21, 'camera:tower-display', 'empty')])
+                with closing(sqlite3.connect(root / 'inventory.sqlite3')) as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM live_practice_samples').fetchone()[0], 1)
+                    rows = db.execute('SELECT observer, shelf_id FROM live_inventory_frames ORDER BY shelf_id')
+                    self.assertEqual(rows.fetchall(), [('camera:tower-storage', 'N02'), ('camera:tower-display', 'N06')])
+                self.assertFalse(orders.wait(.3), 'camera-only mode published a robot order')
+
     def test_camera_shipment_drives_two_corroborated_physical_wire_legs(self):
         # A dedicated broker and fresh DBs avoid all operational endpoints.
         port = free_port()
@@ -205,6 +283,11 @@ class LiveRuntimeMqttTest(unittest.TestCase):
             camera.loop_start()
             self.assertTrue(camera_ready.wait(5))
 
+            products = ('milk', 'tissue', 'egg', 'juice')
+            plan = dict(revision=0, initial={p: [5 if p == 'milk' else 0, 0, 0, 0] for p in products},
+                        targets={p: 0 for p in products}, customer={p: p == 'milk' for p in products})
+            saved = http.put('/live/plan', json=plan, headers={'Origin': 'http://127.0.0.1'})
+            self.assertEqual(saved.status_code, 200)
             peer.online()
             peer.state('D07')
             self.wait(lambda: runtime.routes.idle().get(ROBOT), 'verified initial parking', runtime)
@@ -248,6 +331,10 @@ class LiveRuntimeMqttTest(unittest.TestCase):
             response = http.get('/live/status')
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['inventory']['jobs'][0]['state'], 'completed')
+            balance = response.json()['inventory']['plan']
+            self.assertEqual(balance['initial']['milk'], [5, 0, 0, 0])
+            self.assertEqual(balance['on_hand']['milk'], [4, 0, 0, 0])
+            self.assertEqual(balance['revision'], 2)
             with http.websocket_connect('ws://127.0.0.1/ws/vision/n02') as diagnostic:
                 self.assertEqual(diagnostic.receive_json()['type'], 'vision.observation')
                 control = http.get('/control/status').json()

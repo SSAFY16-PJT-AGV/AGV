@@ -82,6 +82,8 @@ async def lifespan(app: FastAPI):
     try:
         live_runtime = load_live_runtime()
         if live_runtime is not None:
+            if os.getenv('AGV_N02_CAMERA') == '1' and not live_runtime.robots:
+                live_runtime.practice_camera = mqtt_service.vision_snapshot
             live_runtime.start()
             app.state.live_runtime = live_runtime
         sim_config = load_sim_runtime()

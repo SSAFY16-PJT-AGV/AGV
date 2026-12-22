@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from server.live_inventory import LiveInventory
+from server.live_inventory import LiveInventory, PlanConflict
 from server.team_shelf_order_slots import PRODUCT_MARKERS
 
 
@@ -63,6 +63,86 @@ class LiveInventoryTest(unittest.TestCase):
                 'result': 'done' if success else 'failed', 'reason': None if success else 'arm_failed',
                 'carrying': job['product_type'] if pick else None,
                 'shelf_state': {'shelf': shelf, 'seen': True, 'wrong_shelf': None, 'slots': rows}}
+
+    def register(self, milk, *, revision=0, target=0, customer=True):
+        return self.store.configure_plan(
+            revision=revision, initial={p: milk if p == 'milk' else [0]*4 for p in PRODUCT_MARKERS},
+            targets={p: target if p == 'milk' else 0 for p in PRODUCT_MARKERS},
+            customer={p: customer and p == 'milk' for p in PRODUCT_MARKERS})
+
+    def test_fifo_only_verified_pick_debits_once_and_next_front_needs_observation(self):
+        self.register([5, 0, 0, 0])
+        self.observe('N06', 'out', ['empty']*4)
+        self.assertIsNone(self.store.plan_shipment('milk'))
+        self.observe('N02', 'milkcam', ['milk', 'empty', 'empty', 'empty'])
+        job = self.store.plan_shipment('milk')
+        self.assertEqual((job['source_slot_id'], job['destination_slot_id']), (5, 21))
+        with self.assertRaises(PlanConflict):
+            self.register([8, 0, 0, 0], revision=1)
+        job = self.store.claim_job(job['job_id'], 'bot', 'session', 'pick', 'place')
+        self.now += 1
+        result = self.result(job, True)
+        for _ in range(2):
+            self.assertEqual(self.store.record_task_result('bot', result)['state'], 'carried')
+        plan = self.store.snapshot()['plan']
+        self.assertEqual(plan['initial']['milk'], [5, 0, 0, 0])
+        self.assertEqual(plan['on_hand']['milk'], [4, 0, 0, 0])
+        self.assertEqual(plan['revision'], 2)
+        self.store.mark_delivery_dispatched(job['job_id'])
+        self.now += 1
+        self.store.record_task_result('bot', self.result(job, False, event='placed'))
+        plan = self.register([4, 0, 0, 0], revision=2, target=1)
+        self.assertEqual(plan['initial']['milk'][0], 5)
+        self.assertEqual(plan['on_hand']['milk'][0], 4)
+        self.now += 1
+        self.observe('N06', 'out', ['empty']*4)
+        self.assertIsNone(self.store.plan_shipment('milk'))
+        self.observe('N02', 'milkcam', ['milk', 'empty', 'empty', 'empty'])
+        self.assertEqual(self.store.plan_shipment('milk')['source_slot_id'], 5)
+        reopened = self.open().snapshot()
+        self.assertEqual(reopened['plan'], plan)
+        self.assertFalse(reopened['slots'][4]['fresh'])
+
+    def test_fifo_following_item_before_grab_verification_is_not_proof(self):
+        self.register([5, 0, 0, 0])
+        self.observe('N02', 'milkcam', ['milk', 'empty', 'empty', 'empty'])
+        self.observe('N06', 'out', ['empty']*4)
+        job = self.store.plan_shipment('milk')
+        job = self.store.claim_job(job['job_id'], 'bot', 'session', 'pick', 'place')
+        self.now += 1
+        result = self.result(job, True)
+        result['shelf_state']['slots'][0].update(state='occupied', product_type='milk', marker_id=30, item='milk')
+        self.assertEqual(self.store.record_task_result('bot', result)['state'], 'unknown')
+        self.assertEqual(self.store.snapshot()['plan']['on_hand']['milk'][0], 5)
+        self.assertEqual(len(self.store.snapshot()['claims']), 2)
+
+    def test_fifo_blocks_disabled_missing_and_conflicting_lanes(self):
+        self.register([0, 0, 0, 0], target=0)
+        self.observe('N01', 'source', ['milk']*4)
+        self.observe('N06', 'out', ['empty']*4)
+        self.observe('N02', 'milkcam', ['milk', 'empty', 'empty', 'empty'])
+        self.assertIsNone(self.store.plan_shipment('milk'))
+        self.register([1, 0, 0, 0], revision=1, customer=False)
+        self.assertIsNone(self.store.plan_shipment('milk'))
+        self.assertIsNone(self.store.plan_replenishment())
+        self.register([1, 0, 0, 0], revision=2, target=2)
+        self.now += 1
+        self.observe('N02', 'milkcam', ['empty']*4)
+        self.assertIsNone(self.store.plan_replenishment())
+        self.now += 1
+        self.observe('N02', 'milkcam', ['milk', 'empty', 'empty', 'empty'])
+        job = self.store.plan_replenishment()
+        self.assertEqual(job['destination_slot_id'], 6)
+        self.assertIsNone(self.store.plan_shipment('milk'))
+        job = self.store.claim_job(job['job_id'], 'bot', 'session', 'pick', 'place')
+        self.now += 1
+        self.store.record_task_result('bot', self.result(job, True))
+        self.assertEqual(self.store.snapshot()['plan']['on_hand']['milk'], [1, 0, 0, 0])
+        self.store.mark_delivery_dispatched(job['job_id'])
+        self.now += 1
+        self.store.record_task_result('bot', self.result(job, False, event='placed'))
+        self.assertEqual(self.store.snapshot()['plan']['on_hand']['milk'], [1, 1, 0, 0])
+        self.assertIsNone(self.store.plan_replenishment())
 
     def test_claimed_slot_pairs_are_unique_across_concurrent_planners(self):
         self.restock_setup()

@@ -9,6 +9,136 @@
 | 실제 로봇 state/conn | 기존 방향 기반 경로 계산, 전체 경로 예약 및 AllocationStore의 주문 장부 | `agv/physical-*/order` |
 | 실제 rear_clear/task/shelf | 실물 작업·구간 완료 검증 | 다음 주문, 재고 및 Unreal 갱신 |
 
+## 선입선출 보관대와 고객 매대
+
+관제 화면 `/control/`에서 보관대 각 줄에 실제 넣은 수량을 한 번 등록한다.
+한 줄에는 같은 상품만 두고 뒤에서 채우고 앞에서 하나씩 꺼낸다. 카메라가
+확인하는 것은 맨 앞의 한 자리다. 뒤쪽 수량이나 개별 상품의 입고 시각은
+마커로 알 수 없다. 줄 안에서 먼저 넣은 상품이 먼저 나오는 것은 선반 구조로
+보장한다. 여러 줄 사이에서 입고 시각이 가장 오래된 상품을 찾는 기능은 없다.
+
+| 위치 | 관제 웹에서 지정 | 자동 운반 조건 |
+|---|---|---|
+| N01 입고대 | 카메라 또는 로봇 관측 | 분류할 상품이 앞에 있음 |
+| N02 우유 5~8, N03 휴지 9~12, N04 계란 13~16, N05 주스 17~20 | 각 줄 총수량 0~99개와 유지할 줄 수 0~4 | 목표 줄 수가 부족할 때 장부와 관측이 모두 빈 줄로 입고 |
+| N06 고객 매대 | 우유 21, 휴지 22, 계란 23, 주스 24 중 자동으로 채울 칸 선택 | 선택한 칸이 비고 보관대에 해당 상품이 보이며 장부 잔량도 1개 이상이면 1개 출고 |
+
+### 우유 5개가 앞뒤로 놓인 경우
+
+| 순서 | 실제로 확인하는 것 | 서버가 기록하는 상태 |
+|---|---|---|
+| 1. 등록 | N02 첫 줄(ID 5)에 우유를 5개 넣고 고객 매대 우유 칸을 선택한다. | 기준 5개, 잔량 5개 |
+| 2. 관측 | 관제탑 1이 N06 첫 칸(ID 21)의 빈 배경을 확인하고 관제탑 2가 ID 5의 우유 마커를 읽는다. | 앞에 보이는 우유 1개, 장부는 5개 유지 |
+| 3. 배정 | 서버가 출발·도착 칸과 이동 경로를 예약한다. | 운반 지시만으로는 차감하지 않음 |
+| 4. 집기 | 로봇의 집기 성공, 우유 보유, 출발 칸 비움, 정지 및 경로 이탈 보고를 대조한다. | 보관 잔량 4개, 운반 중 1개 |
+| 5. 적재 | ID 21에 우유가 있고 로봇이 빈손인지 확인한다. | 보관 잔량 4개, 고객 칸 1개, 예약 해제 |
+| 6. 다음 상품 | 다음 우유를 앞으로 보내고 다시 관측한다. | 앞에 보이는 우유 1개, 보관 잔량 4개 유지 |
+
+**발표 요약**  카메라는 앞에 무엇이 있는지 확인합니다. 서버는 처음 넣은
+수량에 검증된 입고를 더하고 검증된 출고를 뺍니다. 같은 마커가 매 프레임
+보여도 재고는 한 번만 바뀝니다. 손으로 꺼내거나 뒤에서 채우면 현장 수량을
+다시 확인해 변경한 줄의 잔량을 입력합니다.
+
+**자동으로 밀려오는 선반**  다음 우유가 바로 나오면 같은 마커가 계속 보이므로
+집기 실패와 구별하기 어렵다. 현재 로봇은 집기 직후 빈칸을 확인해야 한다.
+시연에서는 다음 상품을 걸림턱으로 잠시 막고, 완료 및 예약 해제 뒤 앞으로
+보낸다. 자동 공급을 계속하려면 통과 센서나 그립 센서 등 독립적인 확인 수단과
+로봇·서버 판정 연동이 필요하다. 확인 전에 상품이 밀려 나와 판정이 충돌하면
+`unknown`으로 예약을 유지한다. 재지시 전에 현장 물품, 그리퍼와 작업 기록을
+대조한다. 이미 집기가 확정된 후 적재만 실패하면 보관 잔량은 차감된 상태다.
+
+### 재고 저장과 중복 방지
+
+기존 MQTT 필드는 그대로 사용한다. 로컬 HTTP `PUT /live/plan`에 같은 출처의
+`Origin`과 JSON을 보낸다. 최초 `revision`은 0이고 다음 저장부터
+`GET /live/status`의 `inventory.plan.revision`을 사용한다. `initial`의 배열은
+왼쪽부터 슬롯 번호순으로 네 줄의 앞뒤 전체 수량이다. `targets`는 유지할
+보관대 줄 수, `customer`는 고객 매대 칸별 보충 여부다.
+
+```json
+{
+  "revision": 0,
+  "initial": {"milk":[5,0,0,0],"tissue":[0,0,0,0],"egg":[0,0,0,0],"juice":[0,0,0,0]},
+  "targets": {"milk":0,"tissue":0,"egg":0,"juice":0},
+  "customer": {"milk":true,"tissue":false,"egg":false,"juice":false}
+}
+```
+
+SQLite `live_inventory_plan`에 등록 수량과 현재 잔량(`on_hand`)을 분리한다.
+입력 잔량이 바뀐 줄만 새 기준으로 삼는다. 보충 목표만 바꾸면 처음 등록한 수량이
+유지된다. 작업 중이거나 다른 화면의 저장 또는
+로봇 작업으로 버전이 바뀌면 저장을 거절한다. 등록 전에는 기존 동작을 유지한다.
+
+선반 관측은 `live_inventory_frames`, 칸별 상태는 `live_inventory_slots`,
+작업은 `live_inventory_jobs`, 검증 결과는 `live_inventory_results`에서 조회한다.
+동일 로봇의 같은 이벤트 ID가 재전송돼도 한 번만 반영한다. 등록 후에는 한 건씩
+처리하며 고객 매대를 먼저 채운다. 상품 순서는 우유, 휴지, 계란, 주스다.
+조건이 맞는 같은 상품 줄이 여러 개면 슬롯 번호가 작은 줄부터 사용한다.
+잔량이 0인 줄에서 꺼내거나 장부와 앞줄 관측이 다른 보관대에 입고하지 않는다.
+
+### 연습 카메라와 실제 선반 기록
+
+로봇이 없는 관측 전용 설정에서 `AGV_N02_CAMERA=1`이면 기존 연습 카메라의
+`vision/markers/N02` 중 `mode=products`인 관측을 받을 수 있다. 토픽에 N02가
+들어 있어도 보관대와 연결되지 않은 연습용이다. 30~33번 상품 마커의 검출 수를
+촬영 시각 기준 초당 최대 한 번 `live_practice_samples`에 분리 저장한다.
+마지막 저장은 `inventory.practice`에 표시한다. 0개는 그때 보인 마커가 없다는
+뜻이다. 실제 선반 정보는 보정된 `vision/shelf/Nxx`의 네 칸 판정만 사용한다.
+
+## 관제탑 2대 연결
+
+1. [관측 전용 설정](../examples/live_two_towers.json)을 사용한다. Windows에서는
+   아래 실행 구성의 `.env.pi` 중 `AGV_LIVE_CONFIG=server/examples/live_two_towers.json`으로
+   지정하고 `start-live-control.cmd`를 실행한다. 이 설정은 로봇 등록과 배차가 없다.
+2. [카메라 보정 안내](../../vision/README.md)에 따라 빈 배경과 각 칸의 영역을
+   저장한다. 관제탑 1은 `tower-display`, 관제탑 2는 `tower-storage`로 맞춘다.
+   카메라 두 대가 같은 브로커를 바라보는지 확인한다. 각 Pi의 프로젝트 루트에서
+   아래 명령 중 담당 카메라의 명령 하나만 실행한다. 여러 선반은 같은 영상에서
+   한 번에 판정하므로 각 마커와 빈 배경이 모두 보여야 한다.
+
+```sh
+# 관제탑 1에서 실행
+python3 -m vision.n02_camera --start --inventory-config n06.json
+# 관제탑 2에서 실행
+python3 -m vision.n02_camera --start --inventory-config n02.json --inventory-config n03.json --inventory-config n04.json --inventory-config n05.json
+```
+
+3. 웹에서 `N06`과 `N02~N05`의 전면 상태를 대조한다. 초록색 MQTT 구독 표시만으로
+   선반 연결을 판단하지 않는다. `미확인`과 `빈칸`은 다른 상태다. 장부는
+   `data/live-two-towers-inventory.sqlite3`에 저장된다.
+4. 실물 배차 단계에는 [로봇 구성 예시](../examples/live_replenishment.json)의
+   실제 사용할 로봇만 등록하고 출발 위치·방향, 동작 능력과 안전 구역을 확인한다.
+   두 관제탑의 카메라 연결과 장부 경로를 유지한다. N01까지 사용할 때는 N01 관측
+   카메라를 구성하거나 로봇의 자동 관측을 준비한다. 로봇이 없는 관측 전용 설정은
+   배차만 켜서 사용할 수 없다.
+
+## 팀원 노트북에서 Unreal 확인
+
+관제와 카메라·로봇은 MQTT로 연결하고, Unreal은 관제 서버의 WebSocket을 구독한다.
+웹에서 수량을 입력해도 실제 관측이 오기 전까지 트윈에는 물품을 생성하지 않는다.
+트윈은 전면 칸만 표시하며 뒤쪽 잔량은 관제 웹에서 확인한다.
+
+- 서버는 `feature/live-inventory-control`, Unreal은 [feature/live-replenishment-twin](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-replenishment-twin)을 사용한다.
+- 노트북에서 관제도 실행한다면 같은 물리 로봇에 배차하는 서버는 한 대만 둔다.
+  다른 PC에서 실행 중인 관제에 붙을 때는 [별도 PC의 SSH 포워딩 안내](pi_free_field.md)를
+  따른다. Pi 접속과 관제 PC로의 SSH 접속은 별개다.
+- Unreal의 Origin이 있는 연결에는 서버와 실행 환경에 같은
+  `AGV_TWIN_UNREAL_TOKEN`을 지정한다. 관측 API 인증을 쓰면 두 환경의
+  `AGV_OBSERVATION_API_TOKEN`도 일치시킨다. 토큰과 SSH 정보는 커밋하지 않는다.
+- UE 5.7에서 LFS 파일이 포함된 `agvSimulation.uproject`의 C++ Editor를 빌드한다.
+  아래 명령은 서버 저장소와 이웃한 폴더에 트윈이 있을 때의 예다. 서버 루트의
+  `.env.twin`에는 필요한 로컬 토큰만 넣는다.
+
+```powershell
+.\start-live-unreal.cmd --editor 'C:\Program Files\Epic Games\UE_5.7\Engine\Binaries\Win64\UnrealEditor.exe' --project '..\AGV-Live-Twin\agvSimulation.uproject' --settings .env.twin --web-port 8788
+```
+
+`Content/AGV/NewMap`에서 Play를 누른다. 관제의 트윈 연결 수가 증가하는지,
+실제 선반 한 칸의 변화가 관제 웹과 3D 화면에서 일치하는지 확인한다.
+로봇이 없는 설정에서는 `shelf.inventory`를 확인한다. 운반 시에는
+`robot.state`와 검증된 `robot.action`도 대조한다. [단일 칸 확인 도구](phase1_camera.md)로
+서버 송신을 따로 확인할 수 있다.
+
 ## 실행 구성
 
 Pi가 없는 현장에서는 [직접 MQTT 브로커·PC USB 카메라 연결](pi_free_field.md) 절차를 사용한다.

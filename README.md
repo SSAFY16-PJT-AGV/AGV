@@ -1,6 +1,15 @@
 # 스마트 마트 물류 자동화 시스템
 
-**실물 관제 진행 상황 · 2026-12-21**
+**12월 22일 · 관제 웹에서 보관 수량과 보충할 고객 칸 지정**
+
+서버는 앞줄 관측과 줄별 장부를 분리합니다. Pi에 연결한 실제 웹캠의 연습 마커를
+MQTT로 받아 SQLite에 기록했습니다. 선반 보정, 실물 집기·적재, Unreal 화면은
+현장 확인이 필요합니다. 격리 브로커에서는 가상 장비로 N01 → N02 → N06 운반과
+트윈 메시지를 확인했습니다.
+
+[선입선출 예시와 실행법](server/docs/live_replenishment.md) · [관제탑 두 대 설정](server/examples/live_two_towers.json) · [카메라 보정](vision/README.md) · [연동 대상 Unreal 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-replenishment-twin)
+
+## 이전 실물 점검 기록 · 2026-12-21
 
 Raspberry Pi의 선반 웹캠과 JETANK 1대의 관측값을 MQTT로 받아 관제 웹과 디지털 트윈용 WebSocket까지 전달했습니다.
 다음 목표는 **상품 마커와 바닥 색 패치를 실제로 읽고, 웹과 Unreal에서 같은 위치를 확인하는 것**입니다.

@@ -16,8 +16,12 @@ def _valid_number(value, maximum):
 
 
 def parse(data):
+    products = isinstance(data, dict) and data.get('mode') == 'products'
+    keys = {'shelf_id', 'captured_at', 'online', 'fps', 'markers'}
+    if products:
+        keys.add('mode')
     if (not isinstance(data, dict)
-            or set(data) != {'shelf_id', 'captured_at', 'online', 'fps', 'markers'}
+            or set(data) != keys
             or data['shelf_id'] != 'N02' or type(data['online']) is not bool
             or not _valid_number(data['captured_at'], 10**11)
             or (data['fps'] is not None and not _valid_number(data['fps'], 1000))
@@ -27,7 +31,7 @@ def parse(data):
         if data['markers'] or data['fps'] is not None:
             raise ValueError('offline markers')
         return empty('offline')
-    by_id = {i: [] for i in SLOTS + PRODUCTS}
+    by_id = {i: [] for i in (range(50) if products else SLOTS + PRODUCTS)}
     for m in data['markers']:
         if (not isinstance(m, dict) or set(m) != {'id', 'px'}
                 or type(m['id']) is not int or m['id'] not in by_id
@@ -44,6 +48,10 @@ def parse(data):
             return 'unknown'
         return 'ok' if hits[0] >= 40 else 'small'
 
+    if products:
+        # N02 identifies the existing camera channel, not a physical shelf assignment.
+        return dict(shelf_id='N02', state='live', mode='products', fps=data['fps'], captured_at=data['captured_at'],
+                    slots=['unknown'] * 4, counts=[len(by_id[i]) for i in PRODUCTS])
     return dict(shelf_id='N02', state='live', fps=data['fps'],
                 slots=[slot(by_id[i]) for i in SLOTS],
                 counts=[len(by_id[i]) for i in PRODUCTS])

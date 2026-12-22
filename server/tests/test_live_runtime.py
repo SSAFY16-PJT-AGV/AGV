@@ -386,6 +386,37 @@ class LiveRuntimeTests(unittest.TestCase):
         self.assertFalse(routes.list_occupancy())
         self.assertEqual(routes.idle()['physical-2']['node'], 'N01')
 
+    def test_local_plan_save_validation_conflicts_and_dispatch(self):
+        app = FastAPI()
+        app.state.live_runtime = self.runtime
+        app.include_router(live_router)
+        body = dict(revision=0, initial={p: [0]*4 for p in PRODUCT_MARKERS},
+                    targets={p: 0 for p in PRODUCT_MARKERS}, customer={p: False for p in PRODUCT_MARKERS})
+        origin = 'http://127.0.0.1'
+        with TestClient(app, client=('127.0.0.1', 50000), base_url=origin) as client:
+            self.assertEqual(client.put('/live/plan', json=body).status_code, 403)
+            client.headers['Origin'] = 'http://localhost'
+            self.assertEqual(client.put('/live/plan', json=body).status_code, 403)
+            client.headers['Origin'] = origin
+            for bad in ([True, 1, 2, 3], [-1, 0, 0, 0], [100, 0, 0, 0], [1], ['5', 0, 0, 0]):
+                invalid = dict(body, initial=dict(body['initial'], milk=bad))
+                self.assertEqual(client.put('/live/plan', json=invalid).status_code, 422)
+            self.assertEqual(client.put('/live/plan', json=dict(body, dispatch_enabled=True)).status_code, 422)
+            saved = client.put('/live/plan', json=body)
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(client.get('/live/status').json()['inventory']['plan'], saved.json())
+            self.assertEqual(client.put('/live/plan', json=body).status_code, 409)
+            self.feed_initial()
+            self.runtime.tick()
+            self.assertFalse(self.runtime.mqtt.orders)
+            body['targets']['milk'] = 1
+            body['revision'] = 1
+            self.assertEqual(client.put('/live/plan', json=body).status_code, 200)
+            self.runtime.tick()
+            self.assertEqual(self.runtime.mqtt.orders[0][1]['action_at_end']['type'], 'pick')
+            body['revision'] = 2
+            self.assertEqual(client.put('/live/plan', json=body).status_code, 409)
+
     def test_existing_twin_endpoint_and_status(self):
         from server.twin_websocket import router as twin_router
         self.feed_initial()
