@@ -26,6 +26,11 @@ public class agvSimulation : ModuleRules
 			"SlateCore"
 		});
 
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			PublicSystemLibraries.Add("winhttp.lib");
+		}
+
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
 		

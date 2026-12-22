@@ -1,4 +1,5 @@
 #include "AGVRobot.h"
+#include "Private/AGVLocalEndpoint.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/InputComponent.h"
@@ -101,6 +102,11 @@ AAGVRobot::AAGVRobot()
 void AAGVRobot::BeginPlay()
 {
     Super::BeginPlay();
+
+    if (AGVLocal::IsLiveInventory() && (AGVId == TEXT("AGV_01") || AGVId == TEXT("AGV_02")))
+    {
+        MovementMode = EAGVMovementMode::External;
+    }
 
     // 시작 시 AGV 뒤쪽 위에서 바라보는 카메라
     if (APlayerController* PC =

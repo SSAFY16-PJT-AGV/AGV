@@ -1,5 +1,12 @@
 # AGV Digital Twin
 
+**12월 22일 통합 실행** · [관제 서버와 함께 실행하는 방법](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/live-inventory-control/server/docs/twin_start.md)
+
+이 브랜치 `feature/live-inventory-twin`을 `AGV-Twin`에, `feature/live-inventory-control`을 옆 폴더 `AGV-Server`에 받는다.
+`AGV-Server`에서 `setup-live-twin.cmd`로 한 번 빌드하고 `start-live-unreal.cmd --mode demo`를 실행하면
+격리 MQTT 관제와 NewMap이 함께 시작된다. `--mode pi`는 실물 카메라 관측용이다.
+팀의 기존 AGV 2대 시연은 별도 `AGV-Logistics`를 준비해 `--mode logistics`로 실행한다.
+
 Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로젝트**입니다.
 
 창고 환경과 AGV의 이동 경로를 3D로 시각화하고, 중앙 서버에서 전달하는 위치 및 작업 이벤트를 바탕으로 가상 AGV의 움직임과 상품 집기·적재 작업을 동기화합니다. 또한 AGV의 위치와 거리 기반 위험도 데이터를 결합하여 창고 내 위험도를 실시간 2D 지도로 시각화합니다.
@@ -12,14 +19,18 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 
 ## 실물 관제 연동 확인 (2026-12-22)
 
-관제 서버는 [feature/live-replenishment-integration](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-replenishment-integration)의 실제 재고·배차 소켓을 사용한다. 같은 PC에서 관제의 `--web-port`와 Unreal의 `ServerURL`을 일치시킨다. 기본 Unreal 포트는 8000이며, 실행할 PowerShell에서 다음 환경변수로 8788을 명시할 수도 있다.
+관제 서버는 [feature/live-inventory-control](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-inventory-control)의 재고·배차 소켓을 사용한다. 위 실행기는 포트와 토큰을 양쪽에 설정한다. 수동으로 실행할 때는 같은 PC에서 관제의 포트와 Unreal의 `ServerURL`을 일치시킨다. 기본 Blueprint 포트는 8000이며, 실행할 PowerShell에서 다음 환경변수로 8788을 명시할 수도 있다.
 
 ```powershell
 $env:AGV_TWIN_URL = 'ws://127.0.0.1:8788/ws/digital-twin'
 $env:AGV_TWIN_LIVE_INVENTORY = '1'
 ```
 
-서버가 `AGV_TWIN_UNREAL_TOKEN` 또는 `AGV_OBSERVATION_API_TOKEN`을 설정한 경우, 동일한 값을 Unreal 실행 환경에 전달한다. 토큰은 로컬 소켓 헤더로 전달한다. 물류 시연 시 AGV 액터의 ID가 관제 매핑(`AGV_01`, `AGV_02`)과 일치하고 External 이동 모드인지 확인한다. 작업 시작 전에 소켓을 연결해 `robot.state`, `robot.action`, `shelf.inventory`를 함께 받는다.
+위 두 변수를 설정한 뒤 에디터를 새로 열고 `/Game/AGV/NewMap`에서 Play를 누른다. 이때 `BP_AGVWebSocketClient`가 자동으로 연결되고 `AGV_01`, `AGV_02`는 External 모드로 전환된다. 작업 시작 전에 연결을 확인해 `robot.state`, `robot.action`, `shelf.inventory`를 함께 받는다.
+
+작업 로그 화면을 열면 `AGVLogManager`가 같은 포트의 `http://127.0.0.1:8788/logs`를 조회한다. `AGV_TWIN_URL`은 `127.0.0.1` 또는 `[::1]`과 포트, 위 경로만 허용한다. 미설정 시 기존 Blueprint URL과 자동 연결 설정을 사용한다.
+
+서버와 에디터에 같은 토큰을 설정한다. Origin을 보내는 UE 소켓에는 `AGV_TWIN_UNREAL_TOKEN`이 필요하다. 서버가 `AGV_OBSERVATION_API_TOKEN`을 요구하면 소켓과 로그 조회에 Bearer 헤더로 전달한다. 인증 로그 조회는 Windows에서 명시한 로컬 URL로만 전송하며 프록시와 리디렉션을 차단한다. 아래 실행기로 설정 파일을 전달할 수 있다.
 
 신규 수신 코드는 위치가 미확인이거나 연결이 끊기면 외부 보간을 멈추고 상태를 표시한다. Blueprint 배터리 UI는 `bServerBatteryKnown` 값이 false일 때 미확인 상태를 표시할 수 있다. 이 브랜치의 C++ 수정분은 원본 소스 기준 적용 및 통신 규격을 확인했으며, Unreal 5.7 빌드와 PIE에서 실제 3D 시각화 검증을 진행해야 한다.
 
@@ -33,8 +44,8 @@ $env:AGV_TWIN_LIVE_INVENTORY = '1'
 | 전역 슬롯 5, 선반 내 첫 번째 슬롯 | `slot_index=0`, `Slot_0` |
 | 상품 ArUco 마커 30, `milk` | `product_type=Milk`, `BP_Project_Milk` |
 
-1. Unreal Engine 5.7 및 Git LFS의 실제 `Content` 파일을 준비하고 수정된 C++ 모듈을 빌드한다. 소스만 내려받은 sparse checkout에서는 PIE를 실행할 수 없다. `Content/AGV/NewMap.umap`을 열고 `BP_AGVWebSocketClient` 액터가 하나만 있으며 자동 연결이 켜져 있는지 확인한다.
-2. 레벨에서 `BP_MilkShelf`의 `Shelf Id`가 정확히 `SHELF_MILK`로 설정되어 있고 중복 ID가 없는지, `BP_DisplayShelf`의 `Product Classes` Map에서 Milk 항목이 `BP_Project_Milk`(상품 종류 `Milk`)에 연결되어 있는지 확인한다. 실제 선반 첫 번째 슬롯과 `Slot_0`의 위치·방향을 비교한다. AGV 액터가 있다면 External 이동 모드를 설정한다.
+1. Unreal Engine 5.7 및 Git LFS의 실제 `Content` 파일을 준비하고 수정된 C++ 모듈을 빌드한다. 소스만 내려받은 sparse checkout에서는 PIE를 실행할 수 없다. `Content/AGV/NewMap.umap`을 열고 `BP_AGVWebSocketClient` 액터가 하나만 있는지 확인한다.
+2. 레벨에서 `BP_MilkShelf`의 `Shelf Id`가 정확히 `SHELF_MILK`로 설정되어 있고 중복 ID가 없는지, `BP_DisplayShelf`의 `Product Classes` Map에서 Milk 항목이 `BP_Project_Milk`(상품 종류 `Milk`)에 연결되어 있는지 확인한다. 실제 선반 첫 번째 슬롯과 `Slot_0`의 위치·방향을 비교한다.
 3. 중앙 서버 PC에서 실제 카메라 전용 관제 설정으로 서버와 MQTT를 실행한다. 같은 PC에서 Unreal Editor를 새로 실행한다. 이미 열려 있던 Editor는 종료한 뒤 아래 실행기로 다시 열어 토큰과 URL 환경을 적용한다.
 
    ```powershell

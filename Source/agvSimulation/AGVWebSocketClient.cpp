@@ -11,39 +11,10 @@
 #include "EngineUtils.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
-#include "HAL/PlatformMisc.h"
+#include "Private/AGVLocalEndpoint.h"
 
 namespace
 {
-bool IsLiteralLoopbackTwinURL(const FString& URL)
-{
-    const FString IPv4Prefix = TEXT("ws://127.0.0.1:");
-    const FString IPv6Prefix = TEXT("ws://[::1]:");
-    const FString Suffix = TEXT("/ws/digital-twin");
-    const FString* Prefix = URL.StartsWith(IPv4Prefix, ESearchCase::CaseSensitive) ? &IPv4Prefix :
-        URL.StartsWith(IPv6Prefix, ESearchCase::CaseSensitive) ? &IPv6Prefix : nullptr;
-    if (!Prefix || !URL.EndsWith(Suffix, ESearchCase::CaseSensitive))
-    {
-        return false;
-    }
-
-    const int32 PortLength = URL.Len() - Prefix->Len() - Suffix.Len();
-    if (PortLength < 1 || PortLength > 5)
-    {
-        return false;
-    }
-    const FString PortText = URL.Mid(Prefix->Len(), PortLength);
-    for (const TCHAR Ch : PortText)
-    {
-        if (Ch < '0' || Ch > '9')
-        {
-            return false;
-        }
-    }
-    const int32 Port = FCString::Atoi(*PortText);
-    return Port >= 1 && Port <= 65535;
-}
-
 bool IsValidTwinToken(const FString& Token)
 {
     if (Token.Len() < 32 || Token.Len() > 128)
@@ -54,22 +25,6 @@ bool IsValidTwinToken(const FString& Token)
     {
         if (!((Ch >= 'A' && Ch <= 'Z') || (Ch >= 'a' && Ch <= 'z') ||
               (Ch >= '0' && Ch <= '9') || Ch == '_' || Ch == '-'))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool IsValidObservationToken(const FString& Token)
-{
-    if (Token.Len() < 32 || Token.Len() > 512)
-    {
-        return false;
-    }
-    for (const TCHAR Ch : Token)
-    {
-        if (Ch < 33 || Ch > 126)
         {
             return false;
         }
@@ -110,7 +65,7 @@ void AAGVWebSocketClient::BeginPlay()
 {
     Super::BeginPlay();
 
-    if (bConnectOnBeginPlay)
+    if (AGVLocal::IsLiveInventory() ? !Socket.IsValid() : bConnectOnBeginPlay)
     {
         ConnectToServer();
     }
@@ -142,7 +97,7 @@ void AAGVWebSocketClient::ConnectToServer()
     const FString ConfiguredURL = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_URL"));
     if (!ConfiguredURL.IsEmpty())
     {
-        if (!IsLiteralLoopbackTwinURL(ConfiguredURL))
+        if (!AGVLocal::ParseTwinURL(ConfiguredURL))
         {
             UE_LOG(LogTemp, Error, TEXT("[WebSocket] Invalid local AGV_TWIN_URL"));
             return;
@@ -177,7 +132,7 @@ void AAGVWebSocketClient::ConnectToServer()
 
     // Attach credentials only for an explicitly configured literal loopback URI.
     TMap<FString, FString> UpgradeHeaders;
-    if (IsLiteralLoopbackTwinURL(ServerURL))
+    if (AGVLocal::ParseTwinURL(ServerURL))
     {
         const FString TwinToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_UNREAL_TOKEN"));
         if (!TwinToken.IsEmpty())
@@ -193,7 +148,7 @@ void AAGVWebSocketClient::ConnectToServer()
         const FString ObservationToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_OBSERVATION_API_TOKEN"));
         if (!ObservationToken.IsEmpty())
         {
-            if (!IsValidObservationToken(ObservationToken))
+            if (!AGVLocal::IsValidObservationToken(ObservationToken))
             {
                 UE_LOG(LogTemp, Error, TEXT("[WebSocket] Invalid AGV_OBSERVATION_API_TOKEN"));
                 return;

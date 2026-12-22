@@ -48,6 +48,8 @@ public:
     void RequestLogs();
 
 protected:
+    virtual void BeginPlay() override;
+
     virtual void EndPlay(
         const EEndPlayReason::Type EndPlayReason) override;
 
@@ -59,6 +61,10 @@ private:
     bool bRequestInProgress = false;
 
     bool bPolling = false;
+
+    uint32 PollGeneration = 0;
+
+    void ApplyLogsResponse(const FString& Body);
 
     void OnLogsResponse(
         FHttpRequestPtr Request,

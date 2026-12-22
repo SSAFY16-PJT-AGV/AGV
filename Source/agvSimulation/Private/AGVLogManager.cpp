@@ -1,14 +1,82 @@
 #include "AGVLogManager.h"
 
+#include "AGVLocalEndpoint.h"
 #include "HttpModule.h"
 #include "TimerManager.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+#if PLATFORM_WINDOWS
+#include "Async/Async.h"
+#include "Misc/ScopeExit.h"
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <winhttp.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+
+namespace
+{
+// Restrict credentials to the original, validated loopback endpoint. UE HTTP
+// backends can follow redirects before the response delegate runs.
+FString GetAuthenticatedLogs(AGVLocal::FEndpoint Endpoint, const FString& Query, const FString& Token)
+{
+    HINTERNET Session = WinHttpOpen(L"AGVTwin", WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!Session) return {};
+    ON_SCOPE_EXIT { WinHttpCloseHandle(Session); };
+    if (!WinHttpSetTimeouts(Session, 5000, 5000, 5000, 5000)) return {};
+
+    HINTERNET Connection = WinHttpConnect(Session, Endpoint.Host, static_cast<INTERNET_PORT>(Endpoint.Port), 0);
+    if (!Connection) return {};
+    ON_SCOPE_EXIT { WinHttpCloseHandle(Connection); };
+
+    const FString Path = FString(TEXT("/logs")) + Query;
+    HINTERNET Request = WinHttpOpenRequest(Connection, L"GET", *Path, nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+    if (!Request) return {};
+    ON_SCOPE_EXIT { WinHttpCloseHandle(Request); };
+
+    DWORD Policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(Request, WINHTTP_OPTION_REDIRECT_POLICY, &Policy, sizeof(Policy))) return {};
+    const FString Header = FString(TEXT("Authorization: Bearer ")) + Token;
+    if (!WinHttpSendRequest(Request, *Header, Header.Len(), nullptr, 0, 0, 0) ||
+        !WinHttpReceiveResponse(Request, nullptr)) return {};
+
+    DWORD Status = 0, Size = sizeof(Status);
+    if (!WinHttpQueryHeaders(Request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        nullptr, &Status, &Size, nullptr) || Status != 200) return {};
+
+    TArray<ANSICHAR> Body;
+    ANSICHAR Buffer[8192];
+    DWORD Bytes = 0;
+    while (WinHttpReadData(Request, Buffer, sizeof(Buffer), &Bytes))
+    {
+        if (!Bytes)
+        {
+            Body.Add(0);
+            return FString(UTF8_TO_TCHAR(Body.GetData()));
+        }
+        if (Body.Num() + Bytes > 4 * 1024 * 1024) return {};
+        Body.Append(Buffer, static_cast<int32>(Bytes));
+    }
+    return {};
+}
+}
+#endif
+
 AAGVLogManager::AAGVLogManager()
 {
     PrimaryActorTick.bCanEverTick = false;
+}
+
+void AAGVLogManager::BeginPlay()
+{
+    Super::BeginPlay();
+    if (AGVLocal::IsLiveInventory())
+    {
+        StartPolling();
+    }
 }
 
 void AAGVLogManager::StartPolling()
@@ -34,6 +102,7 @@ void AAGVLogManager::StartPolling()
 void AAGVLogManager::StopPolling()
 {
     bPolling = false;
+    ++PollGeneration;
 
     GetWorldTimerManager().ClearTimer(
         PollingTimerHandle
@@ -58,15 +127,49 @@ void AAGVLogManager::RequestLogs()
 
     bRequestInProgress = true;
 
-    const FString URL = FString::Printf(
-        TEXT("%s?after_id=%lld&limit=200"),
-        *ServerURL,
-        static_cast<long long>(LastLogId)
-    );
+    const FString Query = FString::Printf(TEXT("?after_id=%lld&limit=200"), static_cast<long long>(LastLogId));
+    FString BaseURL = ServerURL;
+    const FString TwinURL = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_URL"));
+    if (!TwinURL.IsEmpty())
+    {
+        AGVLocal::FEndpoint Endpoint;
+        if (!AGVLocal::ParseTwinURL(TwinURL, &Endpoint))
+        {
+            ApplyLogsResponse({});
+            return;
+        }
+        BaseURL = FString::Printf(TEXT("http://%s:%d/logs"), Endpoint.Host, Endpoint.Port);
+        const FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_OBSERVATION_API_TOKEN"));
+        if (!Token.IsEmpty())
+        {
+#if PLATFORM_WINDOWS
+            if (AGVLocal::IsValidObservationToken(Token))
+            {
+                const TWeakObjectPtr<AAGVLogManager> WeakThis(this);
+                const uint32 Generation = PollGeneration;
+                Async(EAsyncExecution::ThreadPool, [WeakThis, Generation, Endpoint, Query, Token]()
+                {
+                    FString Body = GetAuthenticatedLogs(Endpoint, Query, Token);
+                    AsyncTask(ENamedThreads::GameThread, [WeakThis, Generation, Body = MoveTemp(Body)]()
+                    {
+                        if (WeakThis.IsValid() && WeakThis->PollGeneration == Generation)
+                        {
+                            WeakThis->ApplyLogsResponse(Body);
+                        }
+                    });
+                });
+                return;
+            }
+#endif
+            // Never fall back to ordinary HTTP with a bearer token.
+            ApplyLogsResponse({});
+            return;
+        }
+    }
 
     ActiveRequest = FHttpModule::Get().CreateRequest();
 
-    ActiveRequest->SetURL(URL);
+    ActiveRequest->SetURL(BaseURL + Query);
     ActiveRequest->SetVerb(TEXT("GET"));
     ActiveRequest->SetHeader(
         TEXT("Accept"),
@@ -95,12 +198,15 @@ void AAGVLogManager::OnLogsResponse(
     FHttpResponsePtr Response,
     bool bWasSuccessful)
 {
-    bRequestInProgress = false;
     ActiveRequest.Reset();
+    const bool bOK = bWasSuccessful && Response.IsValid() && Response->GetResponseCode() == 200;
+    ApplyLogsResponse(bOK ? Response->GetContentAsString() : FString());
+}
 
-    if (!bWasSuccessful ||
-        !Response.IsValid() ||
-        Response->GetResponseCode() != 200)
+void AAGVLogManager::ApplyLogsResponse(const FString& Body)
+{
+    bRequestInProgress = false;
+    if (Body.IsEmpty())
     {
         bServerConnected = false;
 
@@ -117,9 +223,7 @@ void AAGVLogManager::OnLogsResponse(
     TSharedPtr<FJsonObject> Root;
 
     TSharedRef<TJsonReader<>> Reader =
-        TJsonReaderFactory<>::Create(
-            Response->GetContentAsString()
-        );
+        TJsonReaderFactory<>::Create(Body);
 
     if (!FJsonSerializer::Deserialize(Reader, Root) ||
         !Root.IsValid())
