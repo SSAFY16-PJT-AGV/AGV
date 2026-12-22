@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from server.sim_runtime import SimRuntime
@@ -56,7 +57,7 @@ class TerminalRerouteRestoreTest(unittest.TestCase):
                 self.assertEqual(actual['order'], expected['order'])
                 self.assertEqual(evidence['seq'], expected['receipt']['seq'])
                 self.assertEqual(evidence['digest'], expected['receipt']['digest'])
-                with sqlite3.connect(runtime.path) as db:
+                with closing(sqlite3.connect(runtime.path)) as db:
                     self.assertTrue(verify_saved_reroute_robot(db, runtime.map_data, original._inbox.path,
                                                                task, 'sim-r1', 'boot-1'))
                 # Neither a corrupted stop event nor a changed robot inbox
@@ -68,7 +69,7 @@ class TerminalRerouteRestoreTest(unittest.TestCase):
                      'UPDATE sim_inbox_orders SET digest=? WHERE order_id=? AND seq=?', '0' * 64),
                 ):
                     keys = ('sim-r1', event) if path == runtime.path else (task, evidence['seq'])
-                    with sqlite3.connect(path) as db:
+                    with closing(sqlite3.connect(path)) as db, db:
                         saved = db.execute(select_sql, keys).fetchone()[0]
                         db.execute(update_sql, (value, *keys))
                     try:
@@ -78,13 +79,13 @@ class TerminalRerouteRestoreTest(unittest.TestCase):
                             runtime.restore_completed_executor(rejected, task_id=task, session='boot-1',
                                 event_id=event, action_ack=ack, expected_twin_id='AGV_01')
                         if path != runtime.path:
-                            with sqlite3.connect(runtime.path) as db:
+                            with closing(sqlite3.connect(runtime.path)) as db:
                                 with self.assertRaises((ValueError, RuntimeError)):
                                     verify_saved_reroute_robot(db, runtime.map_data, original._inbox.path,
                                                                task, 'sim-r1', 'boot-1')
                         self.assertEqual(rejected.snapshot()['status'], 'idle')
                     finally:
-                        with sqlite3.connect(path) as db:
+                        with closing(sqlite3.connect(path)) as db, db:
                             db.execute(update_sql, (saved, *keys))
                 seen.append(True)
             finally:

@@ -2,7 +2,7 @@
 """서버 연동(agv/link): 주문 검사, 자세 계산, rear_clear 자원, 통일 맵, 가상 매트에서 주문으로 움직이기.
 
 브로커는 쓰지 않는다(FakeLink). 실제 MQTT 왕복은 sim/link_demo.py로 따로 본다.
-서버 코드가 있는 폴더를 AGV_SERVER_REPO로 주면 rear_clear 자원과 통일 맵을 서버 구간 계산으로도 확인한다.
+같은 저장소의 서버 구간 계산으로 rear_clear 자원과 통일 맵을 확인한다. AGV_SERVER_REPO로 비교 대상을 바꿀 수 있다.
 방향을 검사하는 field_map_planner가 있으면 v2·v3 로봇 맵에 사용하고, 예전 지오메트리 전용 서버는 v2로 확인한다.
 """
 import io
@@ -29,7 +29,7 @@ try:
 except ImportError:
     run_sim = None
 
-SERVER = os.environ.get("AGV_SERVER_REPO")
+SERVER = os.environ.get("AGV_SERVER_REPO", ROOT if os.path.isdir(os.path.join(ROOT, "server")) else None)
 if SERVER:
     sys.path.insert(0, SERVER)
 try:
