@@ -385,8 +385,8 @@ function drawTracking(d,t,readers,receivedAt){
   const [label,hint]=({
     waiting:['Jetson 상태 대기 · agv/{id}/state','차량이 보낸 위치를 지도에 표시합니다. 선반 카메라는 별도로 동작합니다.'],
     reading:['Jetson 패치 관측 연결 · '+readers.length+'대','검은 선만으로는 위치를 알 수 없습니다. 색 패치가 보이면 해당 지점에 차량을 표시합니다.'],
-    stale:['JETANK 신호 지연 · 위치 숨김','관측 창에서 카메라와 SSH 연결을 확인하세요. 다른 프로그램이 같은 카메라를 열면 수신이 멈출 수 있습니다.'],
-    disconnected:['Jetson 구독 끊김','관제 서버의 MQTT 연결을 확인하세요.'],
+    stale:['JETANK 신호 지연 · 위치 숨김',d.field_phase?'차량 수신기와 주행 서버의 연결을 확인하세요.':'관측 창에서 카메라와 SSH 연결을 확인하세요. 다른 프로그램이 같은 카메라를 열면 수신이 멈출 수 있습니다.'],
+    disconnected:d.field_phase?['차량 위치 수신 대기','차량 수신기와 주행 서버의 연결을 확인하세요.']:['Jetson 구독 끊김','관제 서버의 MQTT 연결을 확인하세요.'],
     live:['Jetson 위치 수신 · '+positions.size+'대','노드와 색 패치는 마지막으로 확인한 지점입니다. 주행 중인 차량과 위치가 다를 수 있습니다.']
   })[state]||['차량 위치 확인 필요','Jetson이 보낸 지도 ID와 노드, 좌표를 확인하세요.']
   metric('tracking-state',label,state==='live'||state==='reading')
@@ -508,7 +508,10 @@ function drawLive(live){
   drawPlan(live,slots)
   const empty=slots.filter(s=>s.state==='empty').length, occupied=slots.filter(s=>s.state==='occupied').length
   const unknown=slots.length-empty-occupied
-  $('live-mode').textContent=live.source==='simulation'?'가상 카메라 · 가상 로봇':live.dispatch_enabled?(live.mqtt?.ready?'자동 배차 활성':'자동 배차 대기 · 통신 미준비'):'관측 중'
+  $('live-mode').textContent=live.source==='simulation'?'가상 카메라 · 가상 로봇'
+    :live.dispatch_enabled?(live.mqtt?.ready?'자동 배차 활성':'자동 배차 대기 · 통신 미준비')
+    :live.manual_drive_enabled===true?'수동 주행 관제 · 자동 배차 꺼짐'
+    :live.manual_drive_enabled===false?'차량 상태 확인 필요 · 자동 배차 꺼짐':'관측 중'
   $('live-plan').hidden=live.source==='simulation'
   $('live-capabilities').textContent=Object.entries(live.robots||{}).map(([id,robot])=>{
     if(!robot)return `${id} · 상태 대기`
@@ -593,7 +596,8 @@ function render(d,receivedAt=Date.now()){
     if(!fleet.has(id))fleet.set(id,{id,state:{}})
   }
   if(!fleet.size){
-    const waiting=tracking?'새 Jetson 신호를 기다리고 있습니다. 이 화면은 주행 명령을 보내지 않습니다.':'로봇 상태 수신 대기 중'
+    const waiting=d.field_phase?'차량 수신기 연결과 새 위치 보고를 기다립니다.'
+      :tracking?'새 Jetson 신호를 기다리고 있습니다. 이 화면은 주행 명령을 보내지 않습니다.':'로봇 상태 수신 대기 중'
     write($('fleet'),'p',readers.length?'패치 관측 중입니다. 차량 위치가 확인되면 여기에 표시합니다.':waiting)
   }
   Array.from(fleet.values()).forEach((r,i)=>{

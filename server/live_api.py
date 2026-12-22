@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from server.field_projection import field_view
+from server.field_projection import field_view, live_snapshot
 from server.live_inventory import PlanConflict
 from server.live_risk import LiveRisk
 from server.live_twin import LiveTwinGap, TrackingProjection
@@ -42,7 +42,10 @@ router.include_router(create_log_router(_runtime))
 
 @router.get('/live/status')
 def status(request: Request):
-    return JSONResponse(_runtime(request).snapshot(), headers={'Cache-Control': 'no-store'})
+    runtime = _runtime(request)
+    station = getattr(request.app.state, 'field_station', None)
+    field = field_view(station) if station is not None else None
+    return JSONResponse(live_snapshot(runtime, field), headers={'Cache-Control': 'no-store'})
 
 
 @router.put('/live/plan')

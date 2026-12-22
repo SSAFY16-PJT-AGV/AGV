@@ -52,6 +52,13 @@ class IntegratedLauncherTests(unittest.TestCase):
             except SystemExit as exc:
                 return exc.code
 
+    def test_menu_and_cli_use_same_explicit_integrated_session(self):
+        with patch.object(sys, 'argv', ['field_session']), patch.object(field, 'live') as live, \
+                patch('builtins.input', side_effect=['9', '', '9', '"' + str(self.folder) + '"', '0']):
+            self.assertEqual(field.main(), 0)
+        live.assert_called_once_with('live', transit=field.transit_environment(self.folder))
+        self.spawn.assert_not_called()
+
     def test_one_command_server_no_second_camera_or_server_restart(self):
         # A dead command server must end the session. Observers remain reconnectable.
         def launch(cmd, **kwargs):
@@ -75,6 +82,17 @@ class IntegratedLauncherTests(unittest.TestCase):
         for child in (sensor, tunnel):
             self.assertNotIn('AGV_TRANSIT_FOLDER', child.kwargs['env'])
             self.assertNotIn('AGV_TRANSIT_MOSQUITTO', child.kwargs['env'])
+
+    def test_transit_server_owns_one_worker_and_cannot_inherit_reload_or_disable_lifespan(self):
+        overrides = dict(UVICORN_RELOAD='true', UVICORN_LIFESPAN='off', UVICORN_WORKERS='4',
+                         WEB_CONCURRENCY='3', uvicorn_env_file='other.env')
+        workers = field.services('live', self.devices, {**self.env, **overrides}, 'token',
+                                 transit=field.transit_environment(self.folder))
+        server, = (child for child in workers if 'server.main:app' in child.cmd)
+        self.assertFalse(overrides.keys() & server.env.keys())
+        self.assertNotIn('--reload', server.cmd)
+        self.assertEqual(server.cmd[server.cmd.index('--workers') + 1], '1')
+        self.assertFalse(server.restart)
 
     def test_default_launcher_ignores_inherited_transit_settings(self):
         workers = field.services('live', self.devices, self.env, 'token')

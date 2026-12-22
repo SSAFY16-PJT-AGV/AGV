@@ -6,13 +6,14 @@ import unittest
 from server.order_demo_ui import HTML_PAGE
 
 
-STORAGE = r"""const entries = new Map();
-context.localStorage = {
-  get length() {return entries.size},
-  key(i) {return [...entries.keys()][i] ?? null},
-  getItem(k) {return entries.get(k) ?? null},
-  setItem(k, v) {entries.set(k, String(v))},
-  removeItem(k) {entries.delete(k)}
+# The browser and the mock POST endpoint must see the same persisted keys.
+STORAGE = r"""const values = new Map();
+const storage = {
+  get length() {return values.size},
+  key(i) {return [...values.keys()][i] ?? null},
+  getItem(k) {return values.get(k) ?? null},
+  setItem(k, v) {values.set(k, String(v))},
+  removeItem(k) {values.delete(k)}
 };
 """
 
@@ -20,13 +21,10 @@ context.localStorage = {
 class OrderSubmissionTimeoutTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'requires Node for browser JavaScript')
     def test_fleet_lookup_failures_block_new_orders_until_each_is_resolved(self):
-        script = r'''
+        script = STORAGE + r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(0,'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const els=new Map();
-const values=new Map();
-const storage={get length(){return values.size},key(i){return [...values.keys()][i]??null},
- getItem(k){return values.has(k)?values.get(k):null},setItem(k,v){values.set(k,String(v))},removeItem(k){values.delete(k)}};
 function node(id=''){return {id,value:'',disabled:false,hidden:false,textContent:'',children:[],handlers:{},
  classList:{toggle(){}},addEventListener(t,f){this.handlers[t]=f},setAttribute(){},
  replaceChildren(){this.children=[]},appendChild(x){this.children.push(x)}}}
@@ -52,7 +50,6 @@ const context={localStorage:storage,document:{getElementById:el,createElement:()
    return {status:404,ok:false};}
  if(url.endsWith('/map'))throw Error('offline');throw Error(url);
  }};
-''' + STORAGE + r'''
 vm.runInNewContext(source,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const submit=()=>el('product-form').handlers.submit({preventDefault(){}});
@@ -82,13 +79,10 @@ const submit=()=>el('product-form').handlers.submit({preventDefault(){}});
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node for browser JavaScript')
     def test_hung_post_and_lookup_preserve_unknown_without_duplicate_order(self):
-        script = r'''
+        script = STORAGE + r'''
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(0,'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const els=new Map();
-const values=new Map();
-const storage={get length(){return values.size},key(i){return [...values.keys()][i]??null},
- getItem(k){return values.has(k)?values.get(k):null},setItem(k,v){values.set(k,String(v))},removeItem(k){values.delete(k)}};
 function node(id='') {return {id,value:'',disabled:false,hidden:false,textContent:'',children:[],handlers:{},
  classList:{toggle(){}},addEventListener(t,f){this.handlers[t]=f},setAttribute(){},
  replaceChildren(){this.children=[]},appendChild(x){this.children.push(x)}}}
@@ -115,7 +109,6 @@ const context={localStorage:storage,Date:class extends Date{static now(){return 
  if(url.endsWith('/orders'))return {status:404,ok:false};
  if(url.endsWith('/map'))throw Error('offline'); throw Error(url);
  }};
-''' + STORAGE + r'''
 vm.runInNewContext(source,context);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{await flush();await flush();el('product').value='red';

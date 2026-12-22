@@ -47,4 +47,18 @@ def field_view(station):
         state = dict(status=row.get('status'), last_node=row.get('node'),
                      battery=battery if type(battery) in (int, float) and 0 <= battery <= 1 else None)
         robots.append(dict(id=rid, twin=twin, fresh=True, age=age, state=state, position=position))
-    return dict(phase=report['phase'], tracking=tracking, robots=robots)
+    # The Unreal HUD distinguishes supervised control from passive monitoring.
+    # This is a mode indicator, never permission to submit another order.
+    phase = report['phase']
+    supervised = bool(fresh and report.get('editor') and last.get('hold_ready') is True
+                      and not last.get('error') and not last.get('rejected')
+                      and row.get('status') in ('IDLE', 'MOVING', 'WAITING')
+                      and (phase in ('READY', 'PARKED') or phase.startswith('TO_')))
+    return dict(phase=phase, tracking=tracking, robots=robots, manual_drive_enabled=supervised)
+
+
+def live_snapshot(runtime, field):
+    snapshot = runtime.snapshot()
+    if field is not None:
+        return dict(snapshot, manual_drive_enabled=field['manual_drive_enabled'])
+    return snapshot

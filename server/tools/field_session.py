@@ -28,13 +28,16 @@ MODES = {'1': ('live', '실물 관제 + Unreal'), '2': ('web', '실물 관제 �
          '5': ('demo', '기존 가상 물류 시연 + Unreal · 장비 불필요'),
          '6': ('register', '장비 최초 등록 또는 주소 변경'),
          '7': ('prepare', '촬영 전 준비 · Unreal 빌드 및 가상 브로커 설치'),
-         '8': ('risk-demo', 'Unreal 위험도 5단계 반복 · 모의 거리와 위치만 사용')}
+         '8': ('risk-demo', 'Unreal 위험도 5단계 반복 · 모의 거리와 위치만 사용'),
+         '9': ('integrated', '관제탑 + AGV 주행 관제 + Unreal · 새 TeamServe 세션 필요')}
 PY = getattr(sys, '_base_executable', sys.executable)
 HTTP = build_opener(ProxyHandler({}))
 
 
 def local_env(source):
-    env = {k: v for k, v in source.items() if not k.upper().startswith(('AGV_', 'MQTT_'))
+    # A single process must own the station, including its startup and shutdown.
+    env = {k: v for k, v in source.items() if not k.upper().startswith(('AGV_', 'MQTT_', 'UVICORN_'))
+           and k.upper() != 'WEB_CONCURRENCY'
            and not k.lower().endswith('_proxy')}
     env.update(PYTHONPATH=os.pathsep.join((str(ROOT), sysconfig.get_paths()['purelib'])),
                PYTHONUTF8='1', PYTHON_DOTENV_DISABLED='1', NO_PROXY='127.0.0.1,localhost')
@@ -57,7 +60,7 @@ def server_env(source, token, *, config=CONFIG, port=pi_control.TUNNEL, robot='p
 
 def server_cmd(port):
     return [PY, '-B', '-u', '-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1',
-            '--port', str(port), '--no-proxy-headers', '--no-access-log', '--log-level', 'warning']
+            '--port', str(port), '--workers', '1', '--no-proxy-headers', '--no-access-log', '--log-level', 'warning']
 
 
 def transit_environment(folder):
@@ -225,7 +228,7 @@ def execute(mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('mode', nargs='?', choices=[m[0] for m in MODES.values()] + ['integrated'])
+    parser.add_argument('mode', nargs='?', choices=[m[0] for m in MODES.values()])
     parser.add_argument('--transit-folder', type=Path, help='새 TeamServe 세션 폴더 (integrated 전용)')
     args = parser.parse_args()
     if (args.mode == 'integrated') != (args.transit_folder is not None):
@@ -233,7 +236,7 @@ def main():
     while True:
         mode = args.mode
         if mode is None:
-            print('\nAGV · 촬영 관제   |   처음 연결하는 장비는 6번부터 시작하세요.')
+            print('\nAGV · 통합 관제   |   처음 연결하는 장비는 6번부터 시작하세요.')
             for number, (_, label) in MODES.items():
                 print(f'  {number}   {label}')
             choice = input('실행 번호 (0 종료) > ').strip()
@@ -244,7 +247,13 @@ def main():
             mode = MODES[choice][0]
         try:
             if mode == 'integrated':
-                live('live', transit=transit_environment(args.transit_folder))
+                folder = args.transit_folder
+                if folder is None:
+                    text = input('새 TeamServe 세션 폴더 경로 (Enter 취소) > ').strip().strip('"')
+                    if not text:
+                        continue
+                    folder = Path(text)
+                live('live', transit=transit_environment(folder))
             else:
                 execute(mode)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, TimeoutError) as exc:

@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock, patch
 
 from starlette.datastructures import Headers
+from starlette.requests import Request
 
 from server import control
 from server.live_api import status as live_status, stream_live_twin
@@ -94,8 +95,9 @@ class FieldProjectionTests(unittest.TestCase):
             self.assertEqual(live['source'], 'live')
             self.assertIs(live['dispatch_enabled'], False)
             self.assertIs(live.get('manual_drive_enabled'), expected)
-            with patch('server.live_api.require_local_observation_access'):
-                native = json.loads(live_status(NS(app=self.app)).body)
+            request = Request(dict(type='http', app=self.app, headers=[(b'host', b'127.0.0.1')],
+                                   client=('127.0.0.1', 31042)))
+            native = json.loads(live_status(request).body)
             self.assertIs(native.get('manual_drive_enabled'), expected)
 
         check(True)
@@ -146,7 +148,7 @@ class FieldProjectionTests(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         self.app.state.field_station = case.station
         self.assertEqual(self.dashboard()['robots'][0]['state']['last_node'], 'D07')
-        self.assertIs(self.dashboard()['live']['manual_drive_enabled'], True)
+        self.assertIs(self.dashboard()['live'].get('manual_drive_enabled'), True)
         pose = self.stream()[0]['data']
         self.assertEqual((pose['current_node'], pose['status'], pose['position_valid']), ('D07', 'idle', True))
         self.assertEqual(case.packets, [])

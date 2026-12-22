@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from server.field_projection import field_view
+from server.field_projection import field_view, live_snapshot
 from server.live_inventory import LAYOUT, PRODUCT_SHELVES, SHIPPING_SLOTS
 from server.live_mqtt import _json as _mqtt_json
 from server.observation_access import require_local_observation_access
@@ -108,10 +108,10 @@ def status(request: Request):
                              live_twin_enabled=live is not None,
                              source=getattr(app.state, 'control_source', 'mqtt'),
                              robots=robots)
+    field = field_view(station) if station is not None else None
     if live is not None:
-        result['live'] = live.snapshot()
-    if station is not None:
-        field = field_view(station)
+        result['live'] = live_snapshot(live, field)
+    if field is not None:
         result.update(field_phase=field['phase'], robots=field['robots'],
                       vision=dict(camera or {}, tracking=field['tracking']))
     check_file = os.getenv('AGV_JETSON_CHECK_FILE')
