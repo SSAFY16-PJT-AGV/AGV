@@ -41,6 +41,15 @@ public:
         int32 SlotIndex
     ) const;
 
+    // Successful inventory messages on the current socket. This does not
+    // assert camera freshness when the server has no new observation.
+    UFUNCTION(BlueprintPure, Category = "Shelf|Inventory")
+    bool HasReceivedInventoryObservation(int32 SlotIndex) const;
+
+    bool SetObservedSlotProduct(int32 SlotIndex, EProductType ProductType);
+    void RecordInventoryObservation(int32 SlotIndex, bool bApplied);
+    void ResetInventoryObservationReceipts();
+
 protected:
     // 진열대 중심
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Shelf")
@@ -139,4 +148,11 @@ public:
         EProductType ProductType,
         int32 SlotIndex
     ) const;
+
+private:
+    bool SetSlotProductInternal(int32 SlotIndex, EProductType ProductType,
+        bool bEnforceShelfPolicy);
+    bool bLiveInventoryMode = false;
+    UPROPERTY(VisibleInstanceOnly, Category = "Shelf|Inventory")
+    TArray<bool> InventoryObservationReceived;
 };

@@ -4,6 +4,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "AGVGrabbableObject.h"
 #include "Engine/World.h"
+#include "HAL/PlatformMisc.h"
 
 AAGVDisplayShelf::AAGVDisplayShelf()
 {
@@ -74,8 +75,20 @@ void AAGVDisplayShelf::BeginPlay()
 {
     Super::BeginPlay();
 
+    ResetInventoryObservationReceipts();
+    bLiveInventoryMode = FPlatformMisc::GetEnvironmentVariable(
+        TEXT("AGV_TWIN_LIVE_INVENTORY")) == TEXT("1");
+
     // 슬롯 수만큼 초기화
     OccupiedSlots.Init(nullptr, Slots.Num());
+
+    if (bLiveInventoryMode)
+    {
+        UE_LOG(LogTemp, Log,
+            TEXT("[%s] Live inventory: waiting for server observations"),
+            *ShelfId);
+        return;
+    }
 
     if (InitialOccupiedSlots.IsEmpty())
     {
@@ -316,19 +329,58 @@ bool AAGVDisplayShelf::CanAcceptProduct(
     }
 }
 
+bool AAGVDisplayShelf::HasReceivedInventoryObservation(int32 SlotIndex) const
+{
+    return InventoryObservationReceived.IsValidIndex(SlotIndex)
+        && InventoryObservationReceived[SlotIndex];
+}
+
+void AAGVDisplayShelf::RecordInventoryObservation(int32 SlotIndex, bool bApplied)
+{
+    if (InventoryObservationReceived.IsValidIndex(SlotIndex))
+    {
+        InventoryObservationReceived[SlotIndex] = bApplied;
+    }
+}
+
+void AAGVDisplayShelf::ResetInventoryObservationReceipts()
+{
+    InventoryObservationReceived.Init(false, Slots.Num());
+}
+
 bool AAGVDisplayShelf::SetSlotProduct(
     int32 SlotIndex,
     EProductType ProductType
 )
 {
+    return SetSlotProductInternal(SlotIndex, ProductType, true);
+}
+
+bool AAGVDisplayShelf::SetObservedSlotProduct(
+    int32 SlotIndex,
+    EProductType ProductType
+)
+{
+    // In a live twin, a misplaced product is still a physical observation.
+    // Blueprint placement and robot placement keep their normal shelf policy.
+    return SetSlotProductInternal(SlotIndex, ProductType, !bLiveInventoryMode);
+}
+
+bool AAGVDisplayShelf::SetSlotProductInternal(
+    int32 SlotIndex,
+    EProductType ProductType,
+    bool bEnforceShelfPolicy
+)
+{
     if (!GetWorld() ||
         !Slots.IsValidIndex(SlotIndex) ||
+        !IsValid(Slots[SlotIndex]) ||
         !OccupiedSlots.IsValidIndex(SlotIndex))
     {
         return false;
     }
 
-    if (!CanAcceptProduct(ProductType, SlotIndex))
+    if (bEnforceShelfPolicy && !CanAcceptProduct(ProductType, SlotIndex))
     {
         return false;
     }
@@ -372,6 +424,9 @@ bool AAGVDisplayShelf::SetSlotProduct(
     if (!IsValid(DefaultProduct) ||
         DefaultProduct->GetProductType() != ProductType)
     {
+        UE_LOG(LogTemp, Warning,
+            TEXT("[%s] Product class type mismatch: %d"),
+            *ShelfId, static_cast<int32>(ProductType));
         return false;
     }
 

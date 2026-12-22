@@ -90,6 +90,14 @@ void NotifyExternalDisconnect(UWorld* World)
             (*It)->NotifyExternalDisconnected();
         }
     }
+
+    for (TActorIterator<AAGVDisplayShelf> It(World); It; ++It)
+    {
+        if (IsValid(*It))
+        {
+            (*It)->ResetInventoryObservationReceipts();
+        }
+    }
 }
 }
 
@@ -160,6 +168,7 @@ void AAGVWebSocketClient::ConnectToServer()
 
         Socket->Close();
         Socket.Reset();
+        NotifyExternalDisconnect(GetWorld());
     }
 
     FWebSocketsModule& WebSocketsModule =
@@ -211,6 +220,13 @@ void AAGVWebSocketClient::ConnectToServer()
                     if (IsValid(Robot))
                     {
                         Robot->ResetExternalPoseInitialization();
+                    }
+                }
+                for (TActorIterator<AAGVDisplayShelf> It(GetWorld()); It; ++It)
+                {
+                    if (IsValid(*It))
+                    {
+                        (*It)->ResetInventoryObservationReceipts();
                     }
                 }
             }
@@ -1080,7 +1096,7 @@ void AAGVWebSocketClient::HandleShelfInventory(
             return;
         }
 
-        bApplied = Shelf->SetSlotProduct(
+        bApplied = Shelf->SetObservedSlotProduct(
             SlotIndex,
             ProductType
         );
@@ -1092,9 +1108,11 @@ void AAGVWebSocketClient::HandleShelfInventory(
         );
     }
 
+    Shelf->RecordInventoryObservation(SlotIndex, bApplied);
     UE_LOG(LogTemp, Log,
-        TEXT("[Inventory] %s: Shelf=%s, Slot=%d"),
+        TEXT("[Inventory] %s: Shelf=%s, Slot=%d, Occupied=%s"),
         bApplied ? TEXT("Applied") : TEXT("Failed"),
         *ShelfId,
-        SlotIndex);
+        SlotIndex,
+        bOccupied ? TEXT("true") : TEXT("false"));
 }

@@ -16,11 +16,45 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 
 ```powershell
 $env:AGV_TWIN_URL = 'ws://127.0.0.1:8788/ws/digital-twin'
+$env:AGV_TWIN_LIVE_INVENTORY = '1'
 ```
 
 서버가 `AGV_TWIN_UNREAL_TOKEN` 또는 `AGV_OBSERVATION_API_TOKEN`을 설정한 경우, 동일한 값을 Unreal 실행 환경에 전달한다. 토큰은 로컬 소켓 헤더로 전달한다. 물류 시연 시 AGV 액터의 ID가 관제 매핑(`AGV_01`, `AGV_02`)과 일치하고 External 이동 모드인지 확인한다. 작업 시작 전에 소켓을 연결해 `robot.state`, `robot.action`, `shelf.inventory`를 함께 받는다.
 
 신규 수신 코드는 위치가 미확인이거나 연결이 끊기면 외부 보간을 멈추고 상태를 표시한다. Blueprint 배터리 UI는 `bServerBatteryKnown` 값이 false일 때 미확인 상태를 표시할 수 있다. 이 브랜치의 C++ 수정분은 원본 소스 기준 적용 및 통신 규격을 확인했으며, Unreal 5.7 빌드와 PIE에서 실제 3D 시각화 검증을 진행해야 한다.
+
+### 1단계 고정 카메라 선반 재고 시각화 실물 검증
+
+이 단계에서는 중앙 서버의 카메라 전용 모드(`robots: {}`, `dispatch_enabled: false`, `auto_observe: false`)를 사용한다. 카메라의 N02 관측은 `vision/shelf/N02` → 중앙 서버 → `/ws/digital-twin`의 `shelf.inventory` → `AAGVDisplayShelf` 순서로 전달되며 AGV 연결 및 `robot.action` 없이 상품을 생성하거나 제거할 수 있다.
+
+| 실제 카메라/서버 매핑 | Unreal 레벨 매핑 |
+|---|---|
+| 선반 `N02`, 정차 노드 `D02` | `BP_MilkShelf`, `Shelf Id=SHELF_MILK` |
+| 전역 슬롯 5, 선반 내 첫 번째 슬롯 | `slot_index=0`, `Slot_0` |
+| 상품 ArUco 마커 30, `milk` | `product_type=Milk`, `BP_Project_Milk` |
+
+1. Unreal Engine 5.7 및 Git LFS의 실제 `Content` 파일을 준비하고 수정된 C++ 모듈을 빌드한다. 소스만 내려받은 sparse checkout에서는 PIE를 실행할 수 없다. `Content/AGV/NewMap.umap`을 열고 `BP_AGVWebSocketClient` 액터가 하나만 있으며 자동 연결이 켜져 있는지 확인한다.
+2. 레벨에서 `BP_MilkShelf`의 `Shelf Id`가 정확히 `SHELF_MILK`로 설정되어 있고 중복 ID가 없는지, `BP_DisplayShelf`의 `Product Classes` Map에서 Milk 항목이 `BP_Project_Milk`(상품 종류 `Milk`)에 연결되어 있는지 확인한다. 실제 선반 첫 번째 슬롯과 `Slot_0`의 위치·방향을 비교한다. AGV 액터가 있다면 External 이동 모드를 설정한다.
+3. 중앙 서버 PC에서 실제 카메라 전용 관제 설정으로 서버와 MQTT를 실행한다. 같은 PC에서 Unreal Editor를 새로 실행한다. 이미 열려 있던 Editor는 종료한 뒤 아래 실행기로 다시 열어 토큰과 URL 환경을 적용한다.
+
+   ```powershell
+   # 중앙 서버 저장소에서, 실제 설치 경로 및 설정 파일 경로로 변경
+   .\.venv\Scripts\python.exe -m server.tools.live_unreal `
+      --editor 'C:\Program Files\Epic Games\UE_5.7\Engine\Binaries\Win64\UnrealEditor.exe' `
+      --project 'C:\path\to\agvSimulation.uproject' `
+      --settings 'data\field-broker\.env.controller' --web-port 8788
+   ```
+
+   실행기는 `AGV_TWIN_LIVE_INVENTORY=1`, 로컬 WebSocket URL 및 설정의 관측 토큰을 전달한다. 이 모드에서는 Blueprint의 초기 상품 생성이 생략되고 실제 관측을 받은 슬롯만 갱신된다. 잘못된 선반에 놓인 상품도 관측대로 시각화하며 기존 `CanAcceptProduct()`와 AGV 적재 검사에는 영향을 주지 않는다.
+4. Play(PIE)를 시작하고 Output Log에 `[WebSocket] Connected to server` 및 각 선반의 `Live inventory: waiting for server observations`가 표시되는지 확인한다. 중앙 서버 관제에서 카메라가 N02를 관측하고 재고가 최신 상태임을 확인한다.
+5. 실제 N02 전역 슬롯 5를 비운 상태에서 선반과 슬롯 마커가 카메라에 보이도록 유지한다. 빈 슬롯 확인 후 Output Log의 `[Inventory] Applied: Shelf=SHELF_MILK, Slot=0, Occupied=false`와 해당 Unreal 슬롯이 비어 있는지 확인한다.
+6. 슬롯 5에 마커 30이 붙은 Milk 상품을 놓고 카메라의 안정적인 관측을 기다린다. Output Log에서 `[Inventory] Applied: Shelf=SHELF_MILK, Slot=0, Occupied=true` 및 `[SHELF_MILK] Inventory updated: Slot=0, Type=3`을 확인한다. 슬롯 0에 Milk 상품 액터 한 개가 생성되는지 확인하고 같은 상태를 계속 관측해도 상품 수가 증가하지 않는지 확인한다.
+7. 상품을 다시 제거하고 슬롯 마커를 계속 보여 준다. 최신 빈 슬롯 관측 및 `[SHELF_MILK] Inventory cleared: Slot=0`, `[Inventory] Applied: Shelf=SHELF_MILK, Slot=0, Occupied=false`를 확인한다. 슬롯의 상품 한 개가 사라져야 한다.
+8. 재연결은 같은 PIE에서 화면을 유지하면서 WebSocket 연결을 끊고 다시 연결하거나 서버가 내려갔다 복구되는 조건에서 확인한다. 재연결 시 현재 확인된 재고 스냅샷을 다시 받으며 동일한 상품은 중복 생성하지 않는다. `Inventory Observation Received` 배열 또는 `HasReceivedInventoryObservation(0)`은 현재 연결에서 해당 슬롯의 유효한 메시지가 성공적으로 적용되었는지를 나타낸다. 연결이 끊어지면 수신 기록은 초기화하고 마지막 상품 모양은 유지한다.
+
+카메라 미확인(`unknown`)이나 관측 기한 만료는 서버 관제에서 확인한다. `shelf.inventory`는 확인된 점유 상태만 전송하므로 화면에 처음부터 상품이 없거나 마지막으로 확인한 상품이 남아 있더라도, 그 모습만으로 실제 빈 슬롯이나 현재 재고를 판정할 수 없다. 카메라가 마커를 인식할 수 없어 미확인 상태인 경우에는 상품 제거로 판정하지 않는다.
+
+검증 기록은 같은 시각의 실제 카메라 영상 또는 사진, 중앙 서버의 N02 슬롯 5 관측 상태, PIE 화면과 Output Log를 함께 저장한다. 빈 슬롯 → Milk 생성 → 다시 빈 슬롯의 세 상태 및 재연결 후 중복 상품 없음이 확인되어야 1단계 실물 시각화 검증을 통과한 것으로 기록한다. 서버의 WebSocket 프로브 성공은 통신 검증 결과이며 Unreal PIE 화면 및 실제 Pi 카메라까지의 검증은 각각 해당 장비에서 실행해 확인해야 한다.
 
 ## 시스템 아키텍처
 
@@ -435,7 +469,7 @@ AGV_01은 상품별 보관 선반의 2번 슬롯에 적재합니다. 이후 AGV_
 | `occupied` | 상품 존재 여부 (Boolean) |
 | `product_type` | Milk / Tissue / Egg / Juice (occupied가 true일 때 필수) |
 
-서버는 초기 연결 시 각 선반의 모든 슬롯(24개)에 대한 확인된 재고 상태를 전송하고, 이후에는 변경된 슬롯을 갱신합니다. 카메라가 인식하지 못한 슬롯을 빈 슬롯으로 단정하지 않도록 실제 연동에서 미확인 상태 처리 방식을 정의해야 합니다.
+테스트 서버는 초기 연결 시 모든 슬롯(24개)의 재고 상태를 전송합니다. 실제 관제에서는 확인된 슬롯만 전송하고, 이후에는 변경된 확인 상태를 갱신합니다. 카메라가 인식하지 못한 슬롯은 `occupied=false`로 전송하지 않으며 미확인 상태는 중앙 서버 관제에서 조회합니다.
 
 집기·적재 성공 이벤트와 카메라 재고 변화가 서로 충돌하지 않도록 같은 작업에 대해서는 `robot.action`을 먼저 반영해야 합니다. 집기 성공 전 빈 슬롯 메시지를 적용하면 상품이 삭제될 수 있으며, 적재 성공 전 상품 생성 메시지를 적용하면 이미 점유된 슬롯으로 판단할 수 있습니다. 최신 테스트 서버는 기본적으로 작업 성공 이벤트만으로 집기·적재 결과를 갱신하고, 카메라에 의한 독립적인 재고 변화는 `shelf.inventory`로 반영합니다.
 
