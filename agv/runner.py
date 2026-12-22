@@ -202,6 +202,8 @@ RECOVER_DEFAULT = {
 
 
 class ExploreRunner(object):
+    route_observations = None  # 빈 차 주문만. 영상 처리 중에는 발행하지 않는다.
+
     def __init__(self, cfg, logger, mode="drive", explorer=None, ask_fn=None,
                  speed_mm_s=150.0, robot_id="agv1", map_hint=None, trace_path=None, lap_side="left",
                  speedcal=None):
@@ -248,6 +250,7 @@ class ExploreRunner(object):
         self.crossing = None        # 지금 지나는 X자 교차
         self.decision = None        # 마지막으로 고른 갈림길 {pos, side, kind, seq}
         self.split_as_tee = None    # 이번 갈림길이 이미 아는 막다른 길이면 그쪽(스퍼) 방향
+        self._passing_tee = None    # 패치 위 T자와 겹치는 두 줄 (곁가지 방향, T자 확정 여부)
         self.state = "follow"       # follow | reverse | pivot | hold | park
         self._park = None           # 주차하러 가는 중 {target, j, side, res}
         self._parked = None         # 스퍼 끝에 서 있음 {j, side} (재개하면 후진해 나옴)
@@ -476,6 +479,7 @@ class ExploreRunner(object):
         self._stop_req = self.v_plan = self._piv = self._rev = None
         self._resume_split = self._resume_vee = None
         self.choice = self.decision = None
+        self._passing_tee = None
         self._do_stop({"reason": reason, "hold": True})
 
     def resume(self):
@@ -492,6 +496,8 @@ class ExploreRunner(object):
         self.state = "follow"
         self.follow.prev_err = 0.0
         self.lost_s = 0.0
+        self.lost_logged = False
+        self.search_side = None
         hook = getattr(self.ex, "resumed", None)
         if hook is not None:
             hook()
@@ -507,9 +513,27 @@ class ExploreRunner(object):
             je, self._resume_vee = self._resume_vee, None
             self._on_vee(je)
         self._poll_policy()
+        if (self.state == "follow" and self.choice is None and self.v_plan is None
+                and getattr(self.ex, "departure", None) is None):
+            self.follow.reacquire()
         return True
 
+    @property
+    def pending_patch(self):
+        """합류·교차 판정 중 이미 관측 채널에 전달한 현재 주문의 패치."""
+        if self.pending is None or self.route_observations is None:
+            return None
+        owner, color = self.pending.get("observed_patch", (None, None))
+        return color if owner is self.route_observations else None
+
     def _emit(self, ev):
+        if self.route_observations is not None and ev["type"] == "patch":
+            # Keep the camera fix in the same buffer as the unresolved junction.
+            # Both merge and crossing commit paths retire it with self.pending.
+            color = ev["fields"]["color"]
+            self.route_observations.patch(color)
+            if self.pending is not None:
+                self.pending["observed_patch"] = (self.route_observations, color)
         if self.pending is not None:
             self.held.append(ev)
             # 교차 판정으로 기록은 보류해도, 목표 패치면 정지 위치는 지금 정한다(늦으면 지나침)
@@ -556,7 +580,8 @@ class ExploreRunner(object):
             if guard():
                 self.cancel_unstarted_motion("link_lost")
                 return 0.0, 0.0
-            self._unstarted_disconnect_guard = None
+            if any(result):
+                self._unstarted_disconnect_guard = None
         return result
 
     def _step_unfenced(self, frame, dt):
@@ -613,6 +638,9 @@ class ExploreRunner(object):
             return self._step_reverse(an, dt)
         if self.state == "pivot":
             return self._step_pivot(an, dt)
+        departure = getattr(self.ex, "departure", None)
+        if departure is not None:
+            return departure.step(self, an, dt, frame)
         if self.odo < self.suppress_until:
             # 막 되돌아 나와 다시 따라가기 시작함: 방금 지난 갈림길·스퍼를 다시 잡지 않는다
             color = self.patch.update(an)
@@ -620,11 +648,7 @@ class ExploreRunner(object):
                 self._emit(self._ev("patch", self._ago(self.cfg["patch"]["on_frames"]), self.patch_ahead,
                                     color=color))
             self.junc.update(an, self.follow.last_x)
-            self.junc.in_split = False
-            self.junc.state = "one"
-            self.junc._pend = 0
-            self.junc._gaps = []
-            self.junc._last_gap = None
+            self.junc.reset()
             if self._stop_req is not None and self.odo >= self._stop_req["pos"]:
                 self._do_stop(self._stop_req)
             if self.finished or self.state == "hold":
@@ -638,6 +662,11 @@ class ExploreRunner(object):
 
         jevents = self.junc.update(an, self.follow.last_x)
         tee = self.tee.update(an, self.follow.last_x, self.junc.lw)
+        if self.route_observations is not None:
+            active = self.junc.in_split or any(e["type"] == "split" for e in jevents)
+            overlap = (self.patch.active is not None or not self.tee.armed
+                       or any(e["type"] == "merge" for e in jevents))
+            self.route_observations.row(an.rows[an.ctrl_idx][1], active, overlap)
         if tee:
             self._emit(self._ev("tee", self._ago(self.cfg["tee"]["confirm_frames"]), self.ctrl_ahead,
                                 side=tee["side"], measure=self.tee.last))
@@ -646,6 +675,8 @@ class ExploreRunner(object):
         if muted:
             jevents = []
             self.junc.in_split = False
+        elif self._passing_tee is not None:
+            jevents = self._resolve_patch_tee(jevents, tee)
 
         # 1 -> 2: 교차인지 갈림길인지 판단
         if not muted and self.junc.just_changed and self.junc.state == "two":
@@ -671,10 +702,17 @@ class ExploreRunner(object):
                     self._dispatch(ev)
                     for h in held:
                         self._dispatch(h)
+            spur = self._patch_tee_side(an, tee) if self.junc.in_split else None
             self._flush_pending()
             if self.junc.in_split and self.crossing is None:
                 self.split_onset = onset
-                if self.choice is None and self.mode != "passive":
+                if spur and self.state == "follow":
+                    # 좌우를 미리 강제하면 다음 프레임의 T자 인식 기준점까지 바뀐다.
+                    # 본선은 원래 추종기에 맡기고 갈림길 선택은 보류한다.
+                    self._passing_tee = (spur, not self.tee.armed)
+                    self.log.log("note", self._odo(), msg="patch_tee", color=self.patch.active,
+                                 side=spur)
+                elif self.choice is None and self.mode != "passive":
                     if self.state == "hold":
                         self._resume_split = onset      # 대기 중: 재개할 때 새 목표로 고른다
                     else:
@@ -746,6 +784,50 @@ class ExploreRunner(object):
             self.v_plan = None
             return 0.0, 0.0
         return self._drive(an, dt)
+
+    def _patch_tee_side(self, an, tee):
+        """패치와 지도, 조향 줄의 관측이 같은 곁가지를 가리키는지 확인한다."""
+        nav, color = self.ex, self.patch.active
+        if (not color or self.mode != "drive" or self.state != "follow"
+                or not getattr(nav, "route", None) or nav._strict_repeat or nav.spur
+                or nav._target_i is None or not 0 <= nav._route_pos < nav._target_i
+                or self.choice or self.pending or self.crossing or self.v_plan or self._stop_req
+                or an.patch_fracs.get(color, 0) < self.cfg["patch"]["off_frac"]):
+            return None
+        where = nav.where()
+        node = nav.route[nav._route_pos]
+        if (not where or not where["known"] or where["candidates"] != 1
+                or where["last_node"] != node or nav.m.by_color.get(color) != node
+                or nav.m.nodes[node]["crossing"]):
+            return None
+        edge = nav.m.edges[where["edge"]]
+        nxt, direction = edge["to"], edge["dir"]
+        if (edge["from"] != node or nav.route[nav._route_pos + 1] != nxt
+                or (nav.m.kind(nxt) == "merge" and nav.m.kind_seen(nxt, direction) == "split")):
+            # 역방향 합류점은 패치에 겹친 실제 분기일 수 있다.
+            return None
+        side = nav.m.spur_side_at(node, direction)
+        if tee:
+            return side if tee["side"] == side else None
+        if self.tee._side_seen == side and (self.junc.last_onset or {}).get("slanted") == side:
+            return side
+        return None
+
+    def _resolve_patch_tee(self, events, tee):
+        side, confirmed = self._passing_tee
+        if tee and tee["side"] == side:
+            confirmed = True
+            self._passing_tee = (side, True)
+        if self.junc.state == "one":
+            self._passing_tee = None
+            if confirmed:
+                # 같은 T자가 갈라졌다 합쳐진 것처럼 보인 경우 중복 보고하지 않는다.
+                self.split_onset = None
+                return [e for e in events if e["type"] not in ("split", "merge")]
+        elif not confirmed and self.tee._side_seen != side:
+            self._passing_tee = None
+            self._decide_split(self.split_onset)
+        return events
 
     def _decide_split(self, onset):
         """갈라지기 시작함: 정책에 갈 쪽을 묻는다. None이면 갈림길에 들어가기 전에 대기."""
@@ -824,7 +906,7 @@ class ExploreRunner(object):
         if x is None:
             if self.lost_s == 0.0 and self.mode != "passive":
                 # 급커브로 라인이 화면 옆으로 나갔으면 그쪽으로 제자리 회전하며 찾는다
-                self.search_side = self.follow.edge_side(an.w)
+                self.search_side = self.follow.search_direction()
                 if self.search_side:
                     self.log.log("note", self._odo(), msg="line_search", dir=self.search_side,
                                  last_x=round(self.follow.last_x, 1))
@@ -836,7 +918,10 @@ class ExploreRunner(object):
                 self.log.log("gap", self._odo(), reason="line_lost")
                 self.ex.on_gap()
                 if self.mode != "passive":
-                    self._finish("line_lost")
+                    # A connected vehicle must keep publishing while stopped.
+                    # A gap never grants a new route or acknowledges arrival.
+                    if self.route_observations is None or not self.hold("line_lost"):
+                        self._finish("line_lost")
                     return 0.0, 0.0
         else:
             if self.search_side:
@@ -855,6 +940,8 @@ class ExploreRunner(object):
         if x is None and self.search_side:
             w = self.rc["pivot_speed"]
             left, right = (-w, w) if self.search_side == "left" else (w, -w)
+        elif x is None and self.follow.reacquiring:
+            left, right = 0.0, 0.0
         elif x is None and self.lost_s > 0:
             left, right = self.last_cmd[0] * 0.8, self.last_cmd[1] * 0.8  # 잠깐 놓치면 관성 유지
         else:
@@ -880,6 +967,9 @@ class ExploreRunner(object):
             ev = self._ev("tee", when, self.ctrl_ahead, side=self.split_as_tee, known_dead=True)
             self.split_as_tee = None
         else:
+            if self.route_observations is not None:
+                # A dead-end recovery can emit a split before reacquiring one line.
+                self.route_observations.split(self.choice, seen_side, self.junc.state == "one")
             ev = self._ev("split", when, self.ctrl_ahead, choice=side, cmd=self.choice,
                           onset=self.junc.last_onset)
             if self.decision is not None and self.decision["kind"] == "split" and self.decision["seq"] is None:
@@ -917,10 +1007,11 @@ class ExploreRunner(object):
     def _start_recover(self):
         d = self.decision
         # 아직 기록 안 된 갈림길이 있으면 먼저 기록(가지가 화면에서 빠지기 전에 선이 끝난 경우)
-        if self.junc.state == "two" and self.junc.in_split and self.crossing is None:
+        if (self.junc.state == "two" and self.junc.in_split and self.crossing is None
+                and self._passing_tee is None):
             self._emit_split(None)
-        self.junc.in_split = False
-        self.junc.state = "one"
+        self._passing_tee = None
+        self.junc.reset()
         self.choice = None
         self.crossing = None
         self.split_onset = None
@@ -990,6 +1081,12 @@ class ExploreRunner(object):
     def _step_pivot(self, an, dt):
         """스퍼 반대쪽으로 제자리 회전: 스퍼 선이 가운데를 벗어난 뒤, 다른 선이 가운데에 오면 끝."""
         p = self._piv
+        departure = getattr(self.ex, "departure", None) if p.get("kind") == "spur_out" else None
+        if departure is not None:
+            fault = departure.pivot_fault(self.ex, p["side"], dt)
+            if fault:
+                self._finish(fault)
+                return 0.0, 0.0
         p["t"] += dt
         self.t += dt
         segs = [_c for _c in an.rows[an.ctrl_idx][1]]
@@ -1005,7 +1102,8 @@ class ExploreRunner(object):
         if not p["away"]:
             if p["t"] > 0.3 and (e is None or e > 0.35):
                 p["away"] = True
-        elif e is not None and e < self.rc["pivot_center"]:
+        elif (e is not None and e < self.rc["pivot_center"]
+              and (departure is None or departure.mainline_center(an, best))):
             p["n"] += 1
             if p["n"] >= 2:
                 self._rejoin(an, best)
@@ -1022,32 +1120,27 @@ class ExploreRunner(object):
 
     def _reset_tracking(self):
         """제자리 회전 뒤 라인을 다시 잡았을 때: 회전 중 본 모양으로 갈림길·스퍼를 잘못 내지 않게 판정 상태를 비운다."""
+        self._passing_tee = None
         self.follow.prev_err = None
-        self.junc.state = "one"
-        self.junc.in_split = False
-        self.junc._pend = 0
-        self.junc._gaps = []
-        self.junc._pair_slopes = []
+        self.junc.reset()
         self.tee.armed = False
         self.tee._off = 0
         self.suppress_until = self.odo + self.rc["suppress_mm"]
 
     def _rejoin(self, an, x):
+        self._passing_tee = None
         self.state = "follow"
+        self.follow.reset_corner()
         self.follow.last_x = float(x)
         self.follow.missed = 0
         self.follow.prev_err = 0.0
-        self.junc.state = "one"
-        self.junc.in_split = False
-        self.junc._pend = 0
-        self.junc._gaps = []
-        self.junc._pair_slopes = []
+        self.junc.reset()
         self.tee.armed = False
         self.tee._off = 0
         fr = an.patch_fracs
         best = max(fr, key=fr.get) if fr else None
-        if best is not None and fr[best] >= self.cfg["patch"]["off_frac"]:
-            self.patch.active = best
+        visible = best is not None and fr[best] >= self.cfg["patch"]["off_frac"]
+        self.patch.seed(best if visible else self.patch.active)
         self.suppress_until = self.odo + self.rc["suppress_mm"]
         self.lost_s = 0.0
         self.search_side = None
@@ -1064,6 +1157,8 @@ class ExploreRunner(object):
         if kind in ("uturn", "spur_out"):
             self.decision = None
         self.log.log("note", self._odo(), msg=kind + "_done")
+        if self.route_observations is not None:
+            self.route_observations.turn(kind, self._piv["side"])
         if kind in ("spur_out", "uturn"):
             hook = getattr(self.ex, "spur_exited" if kind == "spur_out" else "uturned", None)
             if hook is not None:

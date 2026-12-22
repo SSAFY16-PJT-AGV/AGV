@@ -2,8 +2,10 @@
 """로봇 쪽 MQTT 연결(설계 문서 3장 토픽).
 
     구독  agv/{id}/order   QoS 1  서버 주문
+          agv/{id}/hold    QoS 1  빈 차 전용 관제에서 현재 허가 구간 정지 요청
     발행  agv/{id}/state   QoS 0, retained  상태(5Hz 기본)
           agv/{id}/event   QoS 1  이벤트(지금은 rear_clear만 - 서버가 다른 종류를 받으면 오류로 봄)
+          agv/{id}/obs     QoS 1  빈 차 주행의 패치·분기·회전 관측
           agv/{id}/conn    QoS 1, retained  online / offline(LWT: 끊기면 브로커가 offline을 대신 발행)
 
 paho-mqtt 1.x(젯슨 Python 3.6)와 2.x를 다 쓸 수 있다. 젯슨 설치: pip3 install --user "paho-mqtt<2"
@@ -79,6 +81,10 @@ class MqttLink(object):
         self._disconnect_generation = 0
         self._disconnect_observed = threading.Event()
         self._orders = []
+        self._hold_enabled = False
+        self._hold_mid = None
+        self.hold_ready = False
+        self._route_holds = []
         self._notes = []
         self.connected = False
         self.ever_connected = False
@@ -126,8 +132,11 @@ class MqttLink(object):
             self.connected = True
             self.ever_connected = True
             self.disconnected_at = None
+            hold_enabled = self._hold_enabled
         client.publish(self.topic("conn"), "online", qos=1, retain=True)
         client.subscribe(self.topic("order"), qos=1)
+        if hold_enabled:
+            self._subscribe_hold()
         if self.reconcile_key is not None:
             rc, mid = client.subscribe([(self.topic('reconcile/request'), 1),
                                         (self.topic('reconcile/commit'), 1)])
@@ -138,6 +147,10 @@ class MqttLink(object):
 
     def _on_subscribe(self, client, userdata, mid, granted_qos):
         with self._lock:
+            if self._hold_mid == (self._connection_generation, mid):
+                self._hold_mid = None
+                self.hold_ready = list(granted_qos) == [1]
+                return
             if self._reconcile_mid != (self._connection_generation, mid):
                 return
             self._reconcile_mid = None
@@ -155,11 +168,35 @@ class MqttLink(object):
             self._disconnect_generation += 1
             self._connection_generation += 1
             self._orders = []  # never replay orders from a lost connection
+            self._route_holds = []
+            self._hold_mid = None
+            self.hold_ready = False
             self._reconcile_ready = False
             self._reconcile_queue = []
         self._note("link_disconnected", rc=rc)
 
     def _on_message(self, client, userdata, msg):
+        if msg.topic == self.topic("hold"):
+            if (not self._hold_enabled or type(msg.retain) not in (bool, int) or msg.retain
+                    or type(msg.qos) is not int or msg.qos != 1
+                    or not isinstance(msg.payload, (bytes, bytearray))):
+                return
+            from .reconcile import MAX_MESSAGE, decode_message  # rejects duplicate keys
+            if len(msg.payload) > MAX_MESSAGE:
+                return
+            try:
+                hold = decode_message(bytes(msg.payload))
+            except (TypeError, ValueError, RecursionError):
+                return
+            if (set(hold) != {"robot_session", "map_id", "order_id", "seq"}
+                    or type(hold["seq"]) is not int or hold["seq"] < 1
+                    or any(not isinstance(hold[k], str) for k in ("robot_session", "map_id", "order_id"))):
+                return
+            with self._lock:
+                if (self.connected and not self._disconnect_observed.is_set()
+                        and len(self._route_holds) < 64):
+                    self._route_holds.append(hold)
+            return
         if msg.topic in (self.topic('reconcile/request'), self.topic('reconcile/commit')):
             from .reconcile import MAX_MESSAGE
             if (type(msg.retain) is not bool or msg.retain or type(msg.qos) is not int or msg.qos != 1
@@ -198,6 +235,29 @@ class MqttLink(object):
         with self._lock:
             out, self._orders = self._orders, []
         return [payload for _, payload in out]
+
+    def enable_route_hold(self):
+        """The empty-trip controller may be attached after the MQTT connection."""
+        with self._lock:
+            if self._hold_enabled or self.reconcile_key is not None:
+                return
+            self._hold_enabled = True
+            connected = self.connected
+        if connected:
+            self._subscribe_hold()
+
+    def _subscribe_hold(self):
+        with self._lock:
+            self.hold_ready = False
+            self._hold_mid = None
+            result = self.c.subscribe(self.topic("hold"), qos=1)
+            if isinstance(result, tuple) and result[0] == 0:
+                self._hold_mid = (self._connection_generation, result[1])
+
+    def poll_route_holds(self):
+        with self._lock:
+            out, self._route_holds = self._route_holds, []
+            return out
 
     def disconnect_pending(self):
         """Sticky callback-start signal; only a fresh link clears it."""
@@ -275,6 +335,10 @@ class MqttLink(object):
     def publish_task(self, msg):
         """선반 작업 결과(agv/{id}/task). QoS 1, 끊긴 동안 낸 것은 paho가 큐에 두었다 보냄."""
         return self._publish_q1("task", msg)
+
+    def publish_observation(self, msg):
+        """Queue a non-retained observation without waiting for PUBACK."""
+        return self._publish_q1("obs", msg)
 
     def publish_shelf(self, msg):
         """선반 관측(agv/{id}/shelf). QoS 1."""

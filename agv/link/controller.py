@@ -10,7 +10,7 @@
   3-1. 마지막 노드에 섰고 주문에 선반 작업(action_at_end: load 집기 | unload 놓기 | observe 보기)이 있으면
      tasks(agv.task.TaskExecutor)로 그 작업을 한다. 하는 동안 상태는 WORKING이고, 끝나면 선반 관측
      (작업 전·후)과 작업 결과를 보낸 뒤 작업을 끝낸다. 메시지 형식은 task_msgs.py 한 곳에 있다.
-     tasks가 없으면 끝 동작은 지금처럼 무시한다.
+     실물 차량에서 실행기가 없는 선반 작업은 경로를 시작하기 전에 거부한다.
   4. 브로커 연결이 link_loss_s 넘게 끊기면 그 자리에 선다(설계 7.3절 5번). 다시 붙어도 저절로 가지
      않는다(resume_after_reconnect를 켜면 남은 해제 구간을 이어 감) - 재동기화 규약이 정해지면 바꾼다.
 
@@ -28,11 +28,12 @@ import time
 import uuid
 
 from .geometry import MapGeometry
+from .observations import RouteObservations
 from .orders import OrderBook, OrderRejected
 from .segments import SegmentRules
 from .task_msgs import TaskRejected, decode_action, encode_result, encode_shelf, state_fields
 
-NAV_ERRORS = ("nav_off_route", "nav_spur_missed", "nav_gave_up")
+NAV_ERRORS = ("nav_off_route", "nav_spur_missed", "nav_gave_up", "line_lost")
 
 
 def map_ref_of(navmap):
@@ -60,6 +61,7 @@ class LinkController(object):
         self.error = None
         self.rejected = None
         self._event_n = 0
+        self._obs_n = 0
         self._stopped = set()           # rear_clear를 보낸 (order_id, seq)
         self._last_pub = None
         self._last_status = None
@@ -77,6 +79,11 @@ class LinkController(object):
         if getattr(link, 'reconcile_key', None) is not None:
             from .reconcile import ReconcileRobot
             self._reconcile = ReconcileRobot(link.robot_id, link.reconcile_key)
+        self._route_hold = False
+        self._observe_route = (self.tasks is None and self._reconcile is None
+                               and callable(getattr(self.link, "publish_observation", None)))
+        if self._observe_route and callable(getattr(link, "enable_route_hold", None)):
+            link.enable_route_hold()
 
     def _holds_for(self, release):
         """해제 노드에 섰나. 합류점이 패치에 겹친 자리(J03·J07)는 그 패치에 선 것도 해제 노드로 본다
@@ -106,21 +113,59 @@ class LinkController(object):
         if not pending and (previous is None or previous == current):
             return
         self._strict_disconnect_latched = True
-        if self.error is None:
+        if self.error is None or (self._route_hold and self.error == "nav_off_route"):
             self.error = "link_lost"
             self._note("link_lost", state=None if self.runner is None else self.runner.state)
         runner = self.runner
         if runner is not None and runner.state != "hold" and runner.hold("link_lost"):
             self._note("link_lost_hold")
 
+    def _consume_route_hold(self):
+        # Called under the same connection lock as orders and stop events.
+        poll = getattr(self.link, "poll_route_holds", None)
+        if not self._observe_route or poll is None or self._route_hold:
+            return
+        requests = poll()
+        order = self.book.current
+        if (not requests or self.error or self._strict_disconnect_latched or not self.link.connected
+                or not order or self.book.finished or order["action_at_end"] != {"type": "none"}
+                or getattr(self.runner, "route_observations", None) is None):
+            return
+        expected = dict(robot_session=self.session, map_id=self.book.map_ref,
+                        order_id=order["order_id"], seq=order["seq"])
+        if expected in requests:
+            self._route_hold = True
+            self._note("link_hold_requested", order_id=order["order_id"], seq=order["seq"])
+
     def _handle_fenced(self, payload):
         # Called while MqttLink holds its re-entrant connection lock.
         self._consume_disconnect()
+        self._consume_route_hold()
         self._handle(payload)
 
     def _watch_stop_fenced(self):
         self._consume_disconnect()
+        self._consume_route_hold()
         self._watch_stop()
+
+    def _publish_observations(self):
+        observations = getattr(self.runner, "route_observations", None)
+        if observations is None:
+            return
+        order = self.book.current
+        for fields in observations.drain():
+            if order is None or self.book.finished:
+                continue
+            self._obs_n += 1
+            msg = dict(fields, robot_session=self.session, map_id=self.book.map_ref,
+                       order_id=order["order_id"], seq=order["seq"], obs_id=self._obs_n)
+            try:
+                queued = (self.link.connected and not self._strict_disconnect_latched
+                          and self.link.publish_observation(msg))
+            except Exception as exc:
+                self._note("link_obs_failed", observation=msg, reason=type(exc).__name__)
+            else:
+                self._note("link_obs" if queued else "link_obs_failed", observation=msg)
 
     # ---------- 한 스텝 ----------
     def step(self, now=None, frame=None):
@@ -131,6 +176,8 @@ class LinkController(object):
             self._note(msg, **kw)
         self._consume_disconnect()
         self._watch_link(now)
+        # The frame preceded any order extension now waiting in the MQTT queue.
+        self._publish_observations()
         poll_reconcile = getattr(self.link, 'poll_reconcile', None)
         process_reconcile = getattr(self.link, 'process_reconcile', None)
         if self._reconcile is not None and poll_reconcile is not None and process_reconcile is not None:
@@ -154,6 +201,9 @@ class LinkController(object):
             fence(self._watch_stop_fenced)
         self._step_task(now, frame)
         st = self.state(now)
+        if self._route_hold and self.runner.state == "hold" and not self.error and not self.runner.finished:
+            # motors.set() preceded this request. Await the next frame's zero command.
+            return st
         if (self._last_pub is None or now - self._last_pub >= self.state_period - 1e-6
                 or st["status"] != self._last_status):
             self.link.publish_state(st)
@@ -220,6 +270,12 @@ class LinkController(object):
         self._note("link_order_rejected", order_id=oid, seq=seq, reason=reason)
 
     def _handle(self, payload):
+        if self.error == "line_lost" or getattr(self.runner, "hold_reason", None) == "line_lost":
+            self._note("link_order_ignored", reason="line_lost")
+            return
+        if self._route_hold:
+            self._note("link_order_ignored", reason="nav_off_route")
+            return
         r = self.runner
         try:
             d = self.book.check(payload)
@@ -256,6 +312,11 @@ class LinkController(object):
             return
         task = None
         if d.kind == "new":
+            action = o["action_at_end"]
+            if str(getattr(self.link, "robot_id", "")).startswith("physical-") and action != {"type": "none"}:
+                if self.tasks is None or action.get("type") not in ("pick", "place", "load", "unload", "observe"):
+                    self._reject(o, "unsupported physical task or missing executor")
+                    return
             try:
                 task = decode_action(o["action_at_end"], o["nodes"], self.nav.m,
                                      slot_of=getattr(self.tasks, "slot_of", None))
@@ -332,6 +393,9 @@ class LinkController(object):
             # 이전 작업에서 선 노드의 순번은 새 경로에서 의미가 없다. 새 경로의 첫 노드에 서 있다.
             self._anchor = (o["nodes"][0], 0, r.odo)
             self._order_task = {o["order_id"]: task} if task is not None else {}
+            if self._observe_route:
+                r.route_observations = (RouteObservations()
+                                        if o["action_at_end"] == {"type": "none"} else None)
         self.n_orders += 1
         if self._reconcile is not None:
             self._reconcile_event = None
@@ -355,6 +419,15 @@ class LinkController(object):
         r, b = self.runner, self.book
         if r is None or b.current is None:
             return
+        if self._route_hold:
+            # A pivot cannot stop here. Retry until the runner accepts the hold.
+            if self.error is None and not r.finished:
+                if r.state != "hold":
+                    r.hold("nav_off_route")
+                elif getattr(r, "_sent", None) == (0.0, 0.0):
+                    self.error = "nav_off_route"
+                    self._note("link_hold_zero_output")
+            return  # no rear_clear or task completion for a server hold
         if ((getattr(self.nav, "_strict_repeat", False) or self._reconcile is not None)
                 and self.error is not None
                 and not (self._reconcile is not None and self.error == 'link_lost'
@@ -481,7 +554,7 @@ class LinkController(object):
             return
         if self.error != "link_lost":
             return
-        if self._strict_disconnect_latched or getattr(self.nav, "_strict_repeat", False):
+        if self._route_hold or self._strict_disconnect_latched or getattr(self.nav, "_strict_repeat", False):
             # Keep the disconnect latched even if the link returns during a
             # pivot/reverse/park action that cannot stop immediately. As soon
             # as the runner can hold, stop it and require manual recovery.
@@ -505,6 +578,8 @@ class LinkController(object):
             return "IDLE"
         if r.finished or self.error is not None:
             return "ERROR"
+        if self._route_hold:
+            return "MOVING"
         if self._task is not None:
             return "WORKING"
         if r.state == "hold":
@@ -581,16 +656,31 @@ class LinkController(object):
                 return k
         return None
 
+    def _pending_landmark(self):
+        """A unique observed patch is usable before a merge becomes a map event."""
+        color = getattr(self.runner, "pending_patch", None)
+        if (not color or not self._observe_route or self.book.current is None
+                or self.book.finished or getattr(self.nav, "_strict_repeat", False)):
+            return None
+        matches = [node for node, data in self.nav.m.nodes.items()
+                   if data["kind"] == "patch" and data.get("color") == color]
+        return matches[0] if len(matches) == 1 else None
+
     def state(self, now=None):
         now = self.clock() if now is None else now
         r, nav = self.runner, self.nav
         odo = r.odo if r is not None else None
         w = nav.where(odo) or {}
+        landmark = self._pending_landmark()
+        direction = w.get("dir")
         last, edge, nxt, frac, pose = w.get("last_node"), None, w.get("next_node"), None, None
         eid = w.get("edge")
         src = None
         sp = nav.spur
-        if sp is not None and sp.get("state") == "parked":
+        departure = getattr(nav, "departure", None)
+        if departure is not None:
+            last, edge, nxt, frac, pose, src = departure.report(self.geom, odo)
+        elif sp is not None and sp.get("state") == "parked":
             last, nxt = sp["node"], None
             p = self.geom.node_pose(sp["node"])
             if p is not None:
@@ -614,7 +704,8 @@ class LinkController(object):
             p = self.geom.node_pose(sp["parent"])
             if p is not None:
                 pose, src = p, "spur"
-        elif r is not None and r.state == "hold" and self.here() is not None:
+        elif (r is not None and r.state == "hold" and self.here() is not None
+              and r.hold_reason in ("wait_order", "nav_hold")):
             last = self.here()
             nxt = None
             h = self.geom.heading_at_end(eid) if (eid and nav.m.edges[eid]["to"] == last) else None
@@ -623,6 +714,16 @@ class LinkController(object):
             p = self.geom.node_pose(last, h)
             if p is not None:
                 pose, src = p, ("start" if self.book.current is None else "node")
+        elif landmark is not None:
+            # The camera has already reported this node. The buffered junction
+            # still determines the approach and exit, so do not infer either.
+            last, nxt, direction = landmark, None, None
+        elif getattr(r, "route_observations", None) is not None and (
+                getattr(r, "lost_s", 0.) > 0 or getattr(r, "hold_reason", None) == "line_lost"):
+            # Preserve the observed anchor. A gap gives no new metric pose.
+            if eid is not None:
+                e = nav.m.edges[eid]
+                edge = [e["from"], e["to"]]
         elif self._behind_anchor():
             last, edge, nxt, frac, pose, src = self._anchor_estimate(odo)
         elif eid is not None:
@@ -636,7 +737,7 @@ class LinkController(object):
             "ts": round(now, 3), "map_id": self.book.map_ref, "robot_session": self.session,
             "last_node": last, "edge": edge, "next_node": nxt,
             "progress": None if frac is None else round(frac, 3),
-            "dir": w.get("dir"),
+            "dir": direction,
             "pose": None if pose is None else {
                 "x": round(pose[0], 1), "y": round(pose[1], 1),
                 "th": None if pose[2] is None else round(pose[2], 1), "src": src},
@@ -647,6 +748,13 @@ class LinkController(object):
             "rejected": self.rejected,
         }
         out.update(state_fields(self.tasks))
+        if self._observe_route and (self.book.current is None or
+                                    getattr(r, "route_observations", None) is not None):
+            out["obs_id"] = self._obs_n
+            out["hold_ready"] = getattr(self.link, "hold_ready", False)
+            stop = getattr(r, "_stop_req", None)
+            if stop and stop.get("reason") == "nav_hold" and out["status"] == "MOVING":
+                out["braking_at"] = stop.get("node")
         if self.book.current is not None:
             o = self.book.current
             out.update({"order_id": o["order_id"], "seq": o["seq"], "released_until": o["released_until"]})

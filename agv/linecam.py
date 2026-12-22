@@ -5,10 +5,7 @@
 좌표는 화면 픽셀 기준이다. 버드아이뷰·캘리브레이션 없이 동작하도록 만들었다.
 
 - 라인: HSV에서 어둡고(V 낮음) 채도 낮은(S 낮음) 픽셀. 색 패치 위에 인쇄된 검은 선도 잡힌다.
-- 갈림길: 조향 줄(control row, 차체 바로 앞)에서 라인 조각 수가 바뀌는 순간을 본다.
-    1개 -> 2개로 바뀔 때 두 조각이 붙어 있었으면 split(방금 갈라짐)
-    2개 -> 1개로 바뀔 때 두 조각이 붙어 있었거나 빠르게 좁혀지던 중이면 merge(방금 합쳐짐)
-    떨어진 채로 바뀌면 다른 가지가 화면 옆으로 들어오거나 나간 것이라 무시한다.
+- 갈림길: 조향 줄과 이웃 줄의 두 띠를 추적하고, 진행하면서 간격이 변하는 방향과 대조한다.
   짧은 분기(갈라짐과 합쳐짐이 한 화면에 다 보이는 경우)도 순서대로 두 이벤트가 나온다.
   1 -> 2가 될 때마다 두 조각을 위쪽 줄로 따라가 어느 쪽이 비스듬한지(slanted) 기록한다.
   X자 교차는 "merge 직후, merge 때 다른 선이 들어온 쪽의 반대편으로 비스듬한 선이 갈라짐"이라
@@ -25,6 +22,8 @@
 Python 3.6 + numpy + OpenCV(Jetson 기본 이미지).
 """
 import copy
+import math
+from collections import namedtuple
 
 import cv2
 import numpy as np
@@ -53,8 +52,6 @@ DEFAULT_CONFIG = {
     "junction": {
         "confirm_frames": 3,    # 조각 수 변화가 이만큼 이어져야 인정
         "join_k": 1.7,          # 두 조각 중심 간격 < join_k x 라인폭 이면 "붙어 있음"(합류 판정)
-        "split_sure_k": 1.5,    # 1->2 순간 간격이 이보다 좁으면 무조건 split
-        "split_max_k": 2.6,     # 이 사이면 간격이 벌어지는지(split) 좁아지는지(옆 선 진입)로 판단
         "split_trend_px": 1.0,  # 확인 프레임 동안 간격이 이만큼 이상 벌어져야 split
         "merge_conv_k": 3.2,    # 빠르게 좁혀지던 두 조각은 간격이 이 배수 안이면 합류로 본다(가파른 교차용)
         "slant_rows": 4,        # 1->2 순간 각 조각을 위로 따라가 기울기를 잴 줄 수
@@ -127,8 +124,7 @@ DEFAULT_CONFIG = {
         "jump_frac": 0.3,       # 화면 옆 끝에 붙은 조각이 마지막 라인 위치에서 화면 폭의 이 비율보다 멀면
                                 # 라인이 아니라 매트 밖 바닥·그림자로 보고 무시
         "max_jump_frac": 0.5,   # 옆 끝에 안 붙은 조각도 이 비율보다 멀면 무시(먼 줄에 보이는 매트 밖 바닥)
-        "edge_frac": 0.3,       # 라인을 놓치기 직전 위치가 화면 왼/오른쪽 이 비율 안이면 급커브로 화면 밖에
-                                # 나간 것: 그쪽으로 제자리 회전하며 찾는다
+        "edge_frac": 0.3,       # 화면 가장자리에서 연속해서 바깥쪽으로 나가는 선을 확인한 뒤에만 회전 탐색
         "search_timeout_s": 4.0,  # 그렇게 찾는 최대 시간(그 뒤 정지)
         "min_track": 0.0,       # 라인을 따라갈 때 안쪽 궤도 명령의 하한(0이면 끔). 0.2쯤 주면 양쪽이 같이 밀며 크게 돈다
         "track_jump_frac": 0.2,   # 바로 앞 프레임에 라인을 봤으면, 화면 폭의 이 비율보다 먼 조각으로는 안 넘어감
@@ -173,6 +169,7 @@ class Analysis(object):
         self.raw_all = []       # raw와 같되 매트 밖 바닥으로 뺀 조각도 남김(라인 추종용: 바닥에 붙은 선도 따라감)
         self.ctrl_idx = 0
         self.patch_fracs = {}
+        self.patch_roi = None
         self.line_mask = None
         self.sat_rows = []      # 속도 보정용: 정해진 가로줄마다 채도 높은(패치) 픽셀 비율
         self.dropped_sides = set()  # 매트 밖 바닥으로 보고 뺀 화면 쪽(left/right)
@@ -180,6 +177,7 @@ class Analysis(object):
         self.v_max = None           # 이 프레임에 쓴 라인 밝기 문턱
         self.v_dark = None
         self.line_v = None
+        self.stem = None        # 양쪽 대비와 세로 연결이 확인된 조향 전용 선. 갈래 개수에는 넣지 않는다.
 
 
 def line_thresholds(v, lc):
@@ -218,6 +216,147 @@ def _offmat_sides(per_row, w, frac):
     return out
 
 
+def _patch_stripes(hsv, ys, runs, lc, pc):
+    """Recover only a missing row between coloured shoulders, never an extra fork."""
+    w = hsv.shape[1]
+    low, high = lc["min_w_frac"] * w, lc["max_w_frac"] * w
+    strips = []
+    for y in ys:
+        row = hsv[y]
+        neutral = row[:, 1] < min(lc["s_max"], pc["s_min"])
+        candidates = []
+        for a, b in _runs(neutral, 0):
+            width = b - a + 1
+            if not low <= width <= high:
+                continue
+            # Measure both flanks at the scale of this stripe. A mat edge,
+            # a specular spot or a coloured shadow does not qualify.
+            half = width // 2
+            if not half or a < half or b + half >= w:
+                continue
+            left = row[a-half:a]
+            right = row[b+1:b+1+half]
+            middle = row[a:b+1, 2]
+            if all(np.count_nonzero((side[:, 1] >= pc["s_min"]) &
+                                    (side[:, 2] > middle.max())) > half / 2.
+                   for side in (left, right)):
+                candidates.append((a, b))
+        strips.append(candidates)
+    for i, candidates in enumerate(strips):
+        if runs[i] or len(candidates) != 1:
+            continue
+        a, b = candidates[0]
+        # Demand a connected segment on three consecutive scan rows.
+        for j in range(max(i-2, 0), min(i+1, len(strips)-2)):
+            if all(len(row) == 1 and row[0][0] <= b and row[0][1] >= a
+                   for row in strips[j:j+3]):
+                runs[i] = [(a, b)]
+                break
+
+
+def _local_stem(hsv, ys, lc, ctrl):
+    """Find one continuous stripe under uneven light, independent of patch labels.
+
+    Horizontal closing proposes valleys in brightness and saturation. Check
+    *both* actual shoulders at the measured stripe width, so an edge of the
+    mat, a one-sided shadow or a bright desaturated hole cannot supply a line.
+    Keep this separate from the topology mask: a recovery isn't a new fork.
+    """
+    w = hsv.shape[1]
+    low, high = lc["min_w_frac"] * w, lc["max_w_frac"] * w
+    sv = hsv[ys, :, 1:].astype(np.float32)
+    back = cv2.morphologyEx(sv, cv2.MORPH_CLOSE, np.ones((1, int(high) | 1), np.uint8))
+    s, v = sv[:, :, 0], sv[:, :, 1]
+    bs, bv = back[:, :, 0], back[:, :, 1]
+    # On muted print a smaller luminance drop needs a second, chromatic
+    # edge. On neutral material require the full original dark contrast.
+    def contrast(s, v, bs, bv):
+        return (v < .60 * bv) | ((s < .60 * bs) & (bs - s > .13 * lc["s_max"]))
+
+    mask = (s < lc["s_max"]) & contrast(s, v, bs, bv)
+    chain = []
+    best = None
+    for i, row in enumerate(mask):
+        stripe = None
+        for a, b in _runs(row, lc["gap_close_px"]):
+            width = b - a + 1
+            half = width // 2
+            if not low <= width <= high or not half or a < half or b + half >= w:
+                continue
+            core = sv[i, a:b+1].mean(axis=0)
+            sides = [side.mean(axis=0) for side in (sv[i, a-half:a], sv[i, b+1:b+1+half])]
+            if not all(core[1] < side[1] and contrast(core[0], core[1], *side) for side in sides):
+                continue
+            if stripe is not None:  # ambiguous row, never choose between two branches
+                stripe = None
+                chain = []
+                break
+            stripe = (i, a, b)
+        if stripe is None:
+            continue
+        # One obscured scan row may lie between two overlapping observations.
+        # Do not bridge a fork, or extend a thin stripe into a transverse bar.
+        _, a, b = stripe
+        if chain:
+            prev, l, r = chain[-1]
+            overlap = min(r, b) - max(l, a) + 1
+            if i-prev > 2 or 2*overlap < max(b-a+1, r-l+1):
+                chain = []
+        chain.append(stripe)
+        if len(chain) < 3:
+            continue
+        # The ribbon must extend longitudinally at least its own width.
+        length = ys[i] - ys[chain[0][0]] + (ys[i] - ys[i-1])
+        if length < b - a + 1:
+            continue
+        j, left, right = min(chain, key=lambda t: abs(t[0]-ctrl))
+        if best is None or abs(j-ctrl) < abs(best[0]-ctrl):
+            best = (j, (left, right))
+    return best
+
+
+def _boundary_patch(fracs, hue, sat, colored, pc):
+    """Use chromatic support to disambiguate pixels between nearby hue bands."""
+    # Normally the original area vote is sufficient. When the largest group was
+    # discarded, a low-saturation tail alone can otherwise fire a false stop.
+    count = cv2.countNonZero(colored.view(np.uint8))
+    largest = max(fracs.values(), default=0.) * colored.size
+    if count < pc["on_frac"] * colored.size or 2 * largest >= count:
+        return
+    bands = sorted((lo, hi, name) for name, intervals in pc["colors"].items()
+                   for lo, hi in intervals)
+    for left, right in zip(bands, bands[1:]):
+        gap = right[0] - left[1] - 1
+        if gap <= 0 or left[2] == right[2]:
+            continue
+        if gap > min(left[1] - left[0] + 1, right[1] - right[0] + 1):
+            continue
+        inside = colored & (hue > left[1]) & (hue < right[0])
+        missing = int(inside.sum())
+        if missing <= largest:
+            continue
+        # When most pixels have a label and the area vote agrees with the
+        # centre of the two-band distribution, keep the calibrated vote.
+        # Restrict the mean to this interval (hue wraps at red).
+        if 2 * missing <= count:
+            centre = hue[colored & (hue >= left[0]) & (hue <= right[1])].mean()
+            boundary = (left[1] + right[0]) / 2.
+            if (centre - boundary) * (fracs[right[2]] - fracs[left[2]]) > 0:
+                return
+        strong = colored & (sat >= np.median(sat[colored]))
+        votes = [int((strong & (hue >= lo) & (hue <= hi)).sum())
+                 for lo, hi, _ in (left, right)]
+        winner, other = (left, right) if votes[0] > votes[1] else (right, left)
+        # Retain only a supported label. Never fill a gap with no evidence,
+        # or let a tied vote advance the three-frame tracker.
+        if max(votes) > 2 * min(votes) and fracs[winner[2]] >= pc["off_frac"]:
+            fracs[winner[2]] += missing / float(colored.size)
+        else:
+            fracs[winner[2]] = 0.
+        fracs[other[2]] = 0.
+        return
+
+
 def analyze(bgr, cfg):
     h, w = bgr.shape[:2]
     lc = cfg["line"]
@@ -239,6 +378,10 @@ def analyze(bgr, cfg):
         y0, y1 = max(0, y - 1), min(h, y + 2)
         band = mask[y0:y1].mean(axis=0) > 0.5
         per_row.append([(a, b) for a, b in _runs(band, lc["gap_close_px"]) if (b - a + 1) >= min_w])
+    pc = cfg["patch"]
+    if (lc.get("v_auto") and not all(per_row) and
+            np.count_nonzero(s[ys] >= pc["s_min"]) >= pc["on_frac"] * len(ys) * w):
+        _patch_stripes(hsv, ys, per_row, lc, pc)
     drop = _offmat_sides(per_row, w, lc.get("border_drop_frac", 0.0))
     an.dropped_sides = drop
     for y, allruns in zip(ys, per_row):
@@ -251,8 +394,11 @@ def analyze(bgr, cfg):
         an.raw.append(allruns)
     an.raw_all = per_row
     an.ctrl_idx = int(np.argmin(np.abs(ys - lc["control_row"] * h)))
+    # A clean, connected control stripe already has priority. Only pay for
+    # the local pass when there are gaps or a side bar obscures the track.
+    if lc.get("v_auto") and (not all(per_row) or not an.rows[an.ctrl_idx][1]):
+        an.stem = _local_stem(hsv, ys, lc, an.ctrl_idx)
 
-    pc = cfg["patch"]
     sc = cfg.get("speedcal")
     if sc:
         sat = (s >= pc["s_min"]) & (v >= pc["v_min"])
@@ -260,6 +406,7 @@ def analyze(bgr, cfg):
             an.sat_rows.append(float(sat[max(0, y - 1):min(h, y + 2)].mean()))
     top = int(pc["region_top"] * h)
     hh, ss, vv = hsv[top:, :, 0], hsv[top:, :, 1], hsv[top:, :, 2]
+    an.patch_roi = (hh, ss, vv)
     colored = (ss >= pc["s_min"]) & (vv >= pc["v_min"])
     area = float(colored.size)
     for name, ranges in pc["colors"].items():
@@ -267,6 +414,7 @@ def analyze(bgr, cfg):
         for lo, hi in ranges:
             m |= (hh >= lo) & (hh <= hi)
         an.patch_fracs[name] = float((m & colored).sum()) / area
+    _boundary_patch(an.patch_fracs, hh, ss, colored, pc)
     return an
 
 
@@ -275,15 +423,90 @@ class PatchTracker(object):
 
     def __init__(self, cfg):
         self.c = cfg["patch"]
-        self.active = None
+        # A wide label must not extend its tolerance across a narrower one.
+        self._bands = {}
+        self._widths = np.full(180, 180, dtype=int)
+        for name, ranges in self.c["colors"].items():
+            band = np.zeros(180, dtype=bool)
+            for low, high in ranges:
+                band[low:high + 1] = True
+            self._bands[name] = band
+            self._widths[band] = np.minimum(self._widths[band], band.sum())
+        self.seed(None)
+
+    def seed(self, active):
+        """Forget the previous camera footprint on exit or after a pivot."""
+        self.active = active
         self._cand = None
         self._cand_n = 0
         self._off_n = 0
+        self._footprint = self._visit_hues = None
+
+    def _continuous(self, an):
+        """Keep a visit only while its colour and spatial support agree.
+
+        The reference hue is fixed at entry. Only the footprint moves with
+        the camera, so a sequence of small changes cannot drift indefinitely.
+        This never supplies a vote for a new label.
+        """
+        roi = getattr(an, "patch_roi", None)
+        if roi is None or self.active not in self._bands:
+            return False
+        h, s, v = roi
+        strong = (s >= self.c["s_min"]) & (v >= self.c["v_min"])
+        total = np.count_nonzero(strong)
+        if total < self.c["off_frac"] * strong.size:
+            return False
+        if self._visit_hues is None:
+            if an.patch_fracs.get(self.active, 0.) < self.c["on_frac"]:
+                return False
+            # Calibrated band width gives the scale. Use the measured peak
+            # within that band, including labels that wrap around hue zero.
+            band = self._bands[self.active]
+            hist = np.bincount(h[strong], minlength=180) * band
+            if not hist.any():
+                return False
+            distance = np.abs(np.arange(180) - hist.argmax())
+            width = np.minimum(band.sum(), self._widths)
+            self._visit_hues = 2 * np.minimum(distance, 180 - distance) <= width
+        current = strong & self._visit_hues[h]
+        covered = np.count_nonzero(current)
+        if (2 * covered <= total or covered < self.c["off_frac"] * strong.size):
+            return False
+        prev = self._footprint
+        if prev is None or prev.shape != current.shape:
+            self._footprint = current
+            return False
+        overlap = np.count_nonzero(prev & current)
+        if 2 * overlap <= min(np.count_nonzero(prev), covered):
+            return False
+        self._footprint = current
+        return True
+
+    def _still_visible(self, an):
+        """Only challenge an exit. Weak colour cannot vote for a new visit."""
+        roi = getattr(an, "patch_roi", None)
+        if roi is None or self.active not in self.c["colors"]:
+            return False
+        hue, sat, val = roi
+        same = np.zeros_like(hue, dtype=bool)
+        for lo, hi in self.c["colors"][self.active]:
+            same |= (hue >= lo) & (hue <= hi)
+        same &= val >= self.c["v_min"]
+        if np.count_nonzero(same) < self.c["on_frac"] * same.size:
+            return False
+        # Hue on near-neutral surfaces is unreliable. Require broad support
+        # equivalent to a full entry area after downweighting muted pixels.
+        weight = np.minimum(sat[same].astype(np.float32) / max(self.c["s_min"], 1), 1.)
+        return float(np.square(weight).sum()) >= self.c["on_frac"] * same.size
 
     def update(self, an):
         fr = an.patch_fracs
         best = max(fr, key=fr.get) if fr else None
         bf = fr.get(best, 0.0)
+        if self._continuous(an):
+            self._cand, self._cand_n, self._off_n = None, 0, 0
+            return None
         event = None
         if best is not None and bf >= self.c["on_frac"] and best != self.active:
             if self._cand == best:
@@ -291,36 +514,44 @@ class PatchTracker(object):
             else:
                 self._cand, self._cand_n = best, 1
             if self._cand_n >= self.c["on_frames"]:
-                self.active = best
+                self.seed(best)
+                self._continuous(an)
                 event = best
-                self._off_n = 0
         else:
             self._cand, self._cand_n = None, 0
         if self.active is not None:
-            if fr.get(self.active, 0.0) < self.c["off_frac"]:
+            if (fr.get(self.active, 0.0) < self.c["off_frac"]
+                    and not self._still_visible(an)):
                 self._off_n += 1
                 if self._off_n >= self.c["off_frames"]:
                     self.active = None
+                    self._footprint = self._visit_hues = None
             else:
                 self._off_n = 0
         return event
 
 
+_Pair = namedtuple("_Pair", "gap spread centers frame stem")
+
+
 class JunctionTracker(object):
-    """조향 줄의 라인 조각 수 변화로 split/merge를 판정한다."""
+    """여러 스캔 줄에서 두 선을 잇고, 연속 프레임에서 갈라짐과 합류를 구별한다."""
 
     def __init__(self, cfg):
         self.c = cfg["junction"]
         self.lw = None              # 조향 줄에서 라인 폭(px) 추정
-        self.state = "one"          # 조향 줄: one | two
+        self.reset()
+
+    def reset(self):
+        """회전·복귀 뒤 선 폭만 남기고 이전 교차로의 관측을 모두 버린다."""
+        self.state = "one"
         self._pend = 0
-        self._pend_gap = None
-        self._pend_gaps = []
+        self._history = []
+        self._closing = False
         self._last_gap = None
-        self._gaps = []             # two 상태에서 최근 간격들(합류 추세 판단)
+        self._peak_gap = None
         self._pair_slopes = []      # two 상태에서 (내 선, 다른 선) 기울기(교차 판단)
         self._two_frames = 0        # 이번 two 상태가 이어진 프레임 수
-        self._side_entry = False    # 이번 two 상태가 옆에서 들어온 선으로 시작했는지
         self._entry_gap = None
         self.last_onset = None      # 마지막 1->2 순간 정보 {ratio, trend, slanted}
         self.just_changed = False   # 이번 프레임에 조각 수 상태가 바뀜(confirm_frames 늦게 확정됨)
@@ -335,12 +566,6 @@ class JunctionTracker(object):
 
     def lw_or(self, an):
         return self.lw or 0.06 * an.w
-
-    def _pick_two(self, segs, w):
-        if len(segs) == 2:
-            return segs
-        two = sorted(sorted(segs, key=lambda s: abs(s - w / 2.0))[:2])
-        return two
 
     def _fork(self, an):
         k = self.c["fork_gap_k"]
@@ -379,112 +604,149 @@ class JunctionTracker(object):
             return None, slopes
         return ("left" if abs(slopes[0]) > abs(slopes[1]) else "right"), slopes
 
-    def update(self, an, tracked_x=None):
-        """프레임마다 호출. 반환: 이벤트 목록 [{"type": split|merge, "side": left|right|None}]
-        side는 내가 지난(들어온) 쪽 가지."""
+    def _spread(self, an):
+        """조향 줄에서 양쪽 띠를 각각 이어 본다. 먼 쪽 간격 - 가까운 쪽 간격."""
+        def ribbons(row):
+            return list(zip(an.rows[row][1], an.widths[row]))
+
+        k = an.ctrl_idx
+        origin = ribbons(k)
+        ends = []
+        span = 0
+        stem = False
+        for step in (-1, 1):
+            prev = origin
+            for d in range(1, self.c["slant_rows"] + 1):
+                i = k + d * step
+                if not 0 <= i < len(an.rows):
+                    break
+                runs = ribbons(i)
+                if len(runs) < 2:
+                    if step > 0 and runs:
+                        y, v = runs[0]
+                        stem = all(2 * abs(x - y) <= w + v for x, w in prev)
+                    break
+                # 각 띠는 이웃 줄에서 겹치는 가장 가까운 띠 하나와만 연결한다.
+                links = [min(runs, key=lambda run: abs(run[0] - x)) for x, _ in prev]
+                if links[0][0] >= links[1][0] or any(
+                        2 * abs(x - y) > w + v for (x, w), (y, v) in zip(prev, links)):
+                    break
+                prev = links
+                span += 1
+            ends.append(prev[1][0] - prev[0][0])
+        # 한 줄에만 난 틈이나 두 점만으로 방향을 정하지 않는다.
+        return (ends[0] - ends[1] if span >= 2 else 0.), stem
+
+    def _pair_motion(self, an, pair):
+        """같은 두 띠가 화면 위로 갈수록, 또 접근하는 동안 벌어지는지 확인."""
+        n = self.c["confirm_frames"]
+        gap = pair[1] - pair[0]
+        spread, stem = self._spread(an)
+        self._history.append(_Pair(gap, spread, pair, an, stem))
+        self._history = self._history[-n:]
+        if len(self._history) < n:
+            return 0
+        trend = gap - self._history[0].gap
+        if (trend >= self.c["split_trend_px"] and any(h.stem for h in self._history)
+                and sum(h.spread > 0 for h in self._history) > n // 2):
+            return 1
+        if (trend <= -self.c["split_trend_px"]
+                and sum(h.spread < 0 for h in self._history) > n // 2):
+            return -1
+        return 0
+
+    def _start_pair(self, opening, lw):
+        gap, _, pair, frame, _ = self._history[0]
+        slanted, slopes = self._slanted_side(frame, *pair)
+        self.last_onset = {"ratio": round(gap / lw, 2),
+                           "trend": round(self._history[-1].gap - gap, 1),
+                           "spread": [round(row.spread, 1) for row in self._history],
+                           "slanted": slanted,
+                           "slopes": [None if v is None else round(v, 1) for v in slopes]}
+        self._entry_gap = gap
+        self._peak_gap = max(h.gap for h in self._history)
+        self._two_frames = 0
+        self._pair_slopes = []
+        self.side = {"left": 0, "right": 0}
+        self.in_split = opening
+        self._closing = not opening
+        self.state = "two"
+        self.just_changed = True
+
+    def _end_pair(self, an, x, lw):
         events = []
+        side = None
+        if self.side["left"] != self.side["right"]:
+            side = "left" if self.side["left"] > self.side["right"] else "right"
+        if self.in_split:
+            events.append({"type": "split", "side": side})
+        gap = self._last_gap
+        # 짧은 렌즈 모양에서는 벌어진 두 선이 다시 모여야만 합류도 기록한다.
+        if self._closing and gap is not None:
+            close = gap < self.c["join_k"] * lw
+            converged = self._peak_gap - gap > 0.3 * lw and gap < self.c["merge_conv_k"] * lw
+            # 급한 가지가 합류처럼 보이는 경우에는 붙은 뒤에도 가지 쪽으로 선이 휜다.
+            vee = None
+            if (not close and not self.in_split and side and self._two_frames <= self.c["vee_max_frames"]
+                    and gap < self.c["merge_conv_k"] * lw and gap < self._entry_gap):
+                cont = self._slope(an, x)
+                th = self.c["vee_cont_px"]
+                if cont is not None and (cont >= th if side == "left" else cont <= -th):
+                    vee = "right" if side == "left" else "left"
+            if vee:
+                events.append({"type": "vee", "side": vee, "frames": self._two_frames,
+                               "cont": round(cont, 1),
+                               "gaps": [round(self._entry_gap / lw, 2), round(gap / lw, 2)]})
+            elif close or converged:
+                ps = self._pair_slopes
+                slopes = tuple(sum(col) / len(ps) for col in zip(*ps)) if ps else None
+                events.append({"type": "merge", "side": side, "slopes": slopes})
+        self.state = "one"
+        self.in_split = False
+        self.just_changed = True
+        self._last_gap = None
+        self._closing = False
+        return events
+
+    def update(self, an, tracked_x=None):
+        """보류 중에는 조향을 고르지 않고, 한 갈래에서 한 번만 선택 신호를 낸다."""
         self.just_changed = False
+        self._fork_n = self._fork_n + 1 if self._fork(an) else 0
+        self.fork_ahead = self._fork_n >= self.c["fork_frames"]
         segs = an.rows[an.ctrl_idx][1]
         ws = an.widths[an.ctrl_idx]
         if len(segs) == 1 and (self.lw is None or ws[0] < 1.5 * self.lw):
             self.lw = ws[0] if self.lw is None else 0.9 * self.lw + 0.1 * ws[0]
-        obs, gap = None, None
-        if len(segs) == 1:
-            obs = "one"
-        elif len(segs) >= 2:
-            obs = "two"
-            l, r = self._pick_two(segs, an.w)
-            gap = r - l
-        lw = self.lw_or(an)
-        join = self.c["join_k"] * lw
+        if len(segs) != 2:
+            self._history = []
+            self._pend = self._pend + 1 if self.state == "two" and len(segs) == 1 else 0
+            if self._pend >= self.c["confirm_frames"]:
+                self._pend = 0
+                return self._end_pair(an, segs[0], self.lw_or(an))
+            return []
 
-        if self.state == "two" and obs == "two":
-            l, r = self._pick_two(segs, an.w)
+        self._pend = 0
+        l, r = segs
+        motion = self._pair_motion(an, (l, r))
+        if self.state == "one":
+            if not motion:
+                return []
+            self._start_pair(motion > 0, self.lw_or(an))
+        else:
+            self._two_frames += 1
             ref = tracked_x if tracked_x is not None else an.w / 2.0
             mine_left = abs(l - ref) <= abs(r - ref)
             self.side["left" if mine_left else "right"] += 1
             sm, so = self._slope(an, l if mine_left else r), self._slope(an, r if mine_left else l)
             if sm is not None and so is not None:
                 self._pair_slopes = (self._pair_slopes + [(sm, so)])[-4:]
-        if obs is not None and obs != self.state:
-            self._pend += 1
-            if self._pend == 1:
-                self._pend_gap = gap
-                self._pend_gaps = []
-                self._pend_segs = self._pick_two(segs, an.w) if obs == "two" else None
-                self._pend_an = an
-            if gap is not None:
-                self._pend_gaps.append(gap)
-            if self._pend >= self.c["confirm_frames"]:
-                self.just_changed = True
-                if obs == "two":
-                    g0 = self._pend_gap
-                    self._entry_gap = g0
-                    trend = self._pend_gaps[-1] - self._pend_gaps[0] if self._pend_gaps else 0.0
-                    l0, r0 = self._pend_segs
-                    slanted, slopes = self._slanted_side(self._pend_an, l0, r0)
-                    self.last_onset = {"ratio": round(g0 / lw, 2), "trend": round(trend, 1),
-                                       "slanted": slanted,
-                                       "slopes": [None if v is None else round(v, 1) for v in slopes]}
-                    if g0 < self.c["split_sure_k"] * lw:
-                        self.in_split = True
-                    elif g0 < self.c["split_max_k"] * lw:
-                        self.in_split = trend >= self.c["split_trend_px"]
-                    else:
-                        self.in_split = False
-                    self.side = {"left": 0, "right": 0}
-                    self._gaps = []
-                    self._pair_slopes = []
-                    self._two_frames = 0
-                    self._side_entry = not self.in_split
-                else:
-                    side = None
-                    if self.side["left"] != self.side["right"]:
-                        side = "left" if self.side["left"] > self.side["right"] else "right"
-                    if self.in_split:
-                        events.append({"type": "split", "side": side})
-                    converging = (len(self._gaps) >= 3 and self._gaps[-1] < self._gaps[0] - 0.3 * lw)
-                    if self._last_gap is not None and (
-                            self._last_gap < join
-                            or (converging and self._last_gap < self.c["merge_conv_k"] * lw)):
-                        ps = self._pair_slopes
-                        slopes = None
-                        if ps:
-                            slopes = (sum(a for a, _ in ps) / len(ps), sum(b for _, b in ps) / len(ps))
-                        events.append({"type": "merge", "side": side, "slopes": slopes})
-                    elif (not self.in_split and self._side_entry and self._last_gap is not None
-                          and self._two_frames <= self.c["vee_max_frames"]
-                          and self._last_gap < self.c["merge_conv_k"] * lw
-                          and (self._entry_gap is None or self._last_gap < self._entry_gap)):
-                        # 옆에서 가파르게 들어와 짧게 붙음. 붙은 뒤 내 선이 그 선 쪽으로 휘어 나가면
-                        # 급하게 꺾여 나가는 가지(V자), 반대쪽으로 휘면 옆에서 붙는 합류(T자)다.
-                        other = None if side is None else ("right" if side == "left" else "left")
-                        cont = self._slope(an, segs[0]) if segs else None
-                        th = self.c["vee_cont_px"]
-                        if other is not None and cont is not None and (
-                                cont >= th if other == "right" else cont <= -th):
-                            events.append({"type": "vee", "side": other, "frames": self._two_frames,
-                                           "cont": round(cont, 1),
-                                           "gaps": [round(self._entry_gap / lw, 2) if self._entry_gap else None,
-                                                    round(self._last_gap / lw, 2)]})
-                    self.in_split = False
-                self.state = obs
-                self._pend = 0
-        elif obs is not None:
-            self._pend = 0
-            if obs == "two":
-                self._two_frames += 1
-                # 간격이 갑자기 크게 벌어지면(교차 위 스퍼 띠 조각 등) 다른 선을 잘못 잡은 것으로 보고 무시
-                if not (self._gaps and gap > self._gaps[-1] + 0.8 * lw):
-                    self._last_gap = gap
-                    self._gaps = (self._gaps + [gap])[-5:]
-
-        if self._fork(an):
-            self._fork_n += 1
-        else:
-            self._fork_n = 0
-        self.fork_ahead = self._fork_n >= self.c["fork_frames"]
-        return events
+            if motion < 0:
+                self._closing = True
+            elif motion > 0:
+                self._closing = False
+        self._peak_gap = max(self._peak_gap, r - l)
+        self._last_gap = r - l
+        return []
 
 
 def _line_x(run, ref, lw, wide_k=2.2):
@@ -601,6 +863,74 @@ class Follower(object):
         self.prev_err = 0.0
         self.rejected = 0       # 이번 프레임에 버린 조각 수(디버그용)
         self.missed = 999       # 라인을 못 본 연속 프레임 수
+        self.reacquiring = False
+        self._edge = None
+        self._exit = None
+
+    def reacquire(self):
+        """Discard pre-hold steering history. Wait for a fresh longitudinal track."""
+        self.last_x = self.prev_err = None
+        self.missed = 0
+        self.reset_corner()
+        self.reacquiring = True
+
+    def reset_corner(self):
+        self._edge = self._exit = None
+
+    def search_direction(self):
+        """Only a tracked exit warrants a pivot. An edge coordinate alone does not."""
+        return self._exit
+
+    @staticmethod
+    def _continued_band(an, old, x):
+        """At a merge both near strands can touch the same control band.
+
+        Continue a track already inside it if both adjacent rows overlap.
+        This is insufficient evidence to start from rest or pivot.
+        """
+        i = an.ctrl_idx
+        if old is None or not 0 < i < len(an.raw)-1:
+            return False
+        for a, b in an.raw[i]:
+            if 1 < a <= old <= b < an.w-2 and a <= x <= b:
+                return all(any(l <= b and r >= a for l, r in an.raw[j]) for j in (i-1, i+1))
+        return False
+
+    @staticmethod
+    def _supported(an, x):
+        """Look for a longitudinal stripe, including one curving out of view."""
+        start = 0
+        for i, runs in enumerate(an.raw):
+            width = next((b-a+1 for a, b in runs if a > 1 and b < an.w-2 and a <= x <= b), None)
+            if width is None:
+                start = i+1
+            elif i-start >= 2 and an.rows[i][0]-an.rows[start][0] >= width:
+                return True
+        # A bend can be very wide in a horizontal slice. Follow its two
+        # visible boundaries across rows instead of testing a fixed column.
+        i = an.ctrl_idx
+        seed = next(((a, b) for a, b in an.raw[i] if 1 < a <= x <= b < an.w-2), None)
+        if seed is None:
+            return False
+
+        def end(step):
+            j, run = i, seed
+            while 0 <= j+step < len(an.raw):
+                linked = [(a, b) for a, b in an.raw[j+step]
+                          if 1 < a <= run[1] and run[0] <= b < an.w-2]
+                if len(linked) != 1:
+                    break
+                run = linked[0]
+                j += step
+            return j, run
+
+        top, far = end(-1)
+        bottom, near = end(1)
+        height = an.rows[bottom][0] - an.rows[top][0]
+        span = math.hypot(height, (sum(near) - sum(far)) / 2.)
+        # Project horizontal width onto the normal of the observed segment.
+        width = min(far[1]-far[0], near[1]-near[0]) + 1
+        return bottom-top >= 2 and height > 0 and span >= width * height / span
 
     def _ok(self, run, x, w):
         """마지막 라인 위치에서 갑자기 멀리 있는 조각은 받지 않는다(화면 옆 끝에 붙은 조각은 더 엄하게).
@@ -608,7 +938,7 @@ class Follower(object):
         라인으로 잡아 계속 그쪽으로 도는 것을 막는다."""
         a, b = run
         lim = self.c.get("jump_frac", 0.3) if (a <= 1 or b >= w - 2) else self.c.get("max_jump_frac", 0.5)
-        if self.missed == 0:
+        if self.missed == 0 or self.reacquiring:
             lim = min(lim, self.c.get("track_jump_frac", 0.2))
         return abs(x - self.last_x) <= lim * w
 
@@ -627,6 +957,7 @@ class Follower(object):
         """조향 목표 x(px). choice가 left/right면 갈림길에서 그쪽 가지를 택한다.
         lw(라인폭 px)를 주면 스퍼·교차로 넓어진 조각에서 내 선 쪽 가장자리를 쓴다.
         near_only: 조향 줄과 그보다 가까운 줄에서만 찾는다(라인을 찾아 회전하는 중. 먼 줄에는 매트 밖이 보일 수 있음)."""
+        old = self.last_x
         if self.last_x is None:
             self.last_x = an.w / 2.0
         ctrl_segs = an.rows[an.ctrl_idx][1]
@@ -636,6 +967,17 @@ class Follower(object):
         x = None
         if choice in ("left", "right") and len(ctrl_segs) >= 2:
             x = ctrl_segs[0] if choice == "left" else ctrl_segs[-1]
+        # A transverse remnant may be the only near run. A connected stem
+        # aligned with our track wins over it, but never over a planned fork,
+        # a real near track, or the near-only search during a turn.
+        unplanned = choice is None and not near_only
+        if unplanned and an.stem is not None and len(ctrl_segs) < 2:
+            _, run = an.stem
+            cx = (run[0] + run[1]) / 2.
+            if (run[1] - run[0] + 1 >= wmin and self._ok(run, cx, an.w)
+                    and (not ctrl_segs or not self._supported(an, ctrl_segs[0]))):
+                x = cx
+        local = x is not None and unplanned
         if x is None:
             # 조향 줄 -> 그보다 가까운 줄 -> 먼 줄 순서로 찾는다
             order = [an.ctrl_idx] + list(range(an.ctrl_idx + 1, len(an.rows)))
@@ -657,10 +999,28 @@ class Follower(object):
                 if cand:
                     x = min(cand, key=lambda s: abs(s - self.last_x))
                     break
+        side = None
         if x is not None:
             self.last_x = float(x)
+            side = self.edge_side(an.w)
+            supported = local or (bool(side or self.reacquiring) and self._supported(an, x))
+            if unplanned and (side or self.reacquiring) and not supported:
+                if self.reacquiring or self.missed or not self._continued_band(an, old, x):
+                    self.last_x = old
+                    x = None
+        if x is not None:
+            self.reacquiring = False
+            # A sharp bend carries a trace toward the same side across
+            # frames. Never infer a corner from a single lateral fragment.
+            self._exit = None
+            if side and supported and self._edge == side and self.missed == 0 and old is not None:
+                if abs(x - an.w/2.) > abs(old - an.w/2.):
+                    self._exit = side
+            self._edge = side if supported else None
             self.missed = 0
         else:
+            if self.reacquiring:
+                self.last_x = None
             self.missed += 1
         return x
 
