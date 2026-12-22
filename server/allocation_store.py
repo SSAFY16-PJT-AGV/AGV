@@ -81,6 +81,8 @@ def _verify_field_global(db, *, field_required=False):
         return
     if mode != ('required',) or not field_table:
         raise AllocationConflict('field route mode or provenance table is invalid')
+    if os.getenv('AGV_FIELD_SESSION') == '1':
+        raise AllocationConflict('A simulation journal cannot be used for physical observation')
     if db.execute('PRAGMA foreign_key_check').fetchone() is not None:
         raise AllocationConflict('field simulation database has orphan records')
     jobs = db.execute('SELECT j.task_id,t.status,j.map_id,j.nodes_json,j.released_until '

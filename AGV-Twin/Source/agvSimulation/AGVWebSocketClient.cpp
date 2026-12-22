@@ -111,15 +111,14 @@ void AAGVWebSocketClient::ConnectToServer()
     }
 
     const FString ConfiguredURL = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_URL"));
-    if (!ConfiguredURL.IsEmpty())
+    // A viewer opened without the field launcher must not connect to an
+    // old default test server remembered in a Blueprint.
+    if (!AGVLocal::ParseTwinURL(ConfiguredURL))
     {
-        if (!AGVLocal::ParseTwinURL(ConfiguredURL))
-        {
-            UE_LOG(LogTemp, Error, TEXT("[WebSocket] Invalid local AGV_TWIN_URL"));
-            return;
-        }
-        ServerURL = ConfiguredURL;
+        UE_LOG(LogTemp, Warning, TEXT("[WebSocket] Waiting for a local AGV_TWIN_URL from the field launcher"));
+        return;
     }
+    ServerURL = ConfiguredURL;
 
     bManualDisconnect = false;
     InitializedCargo.Reset();
@@ -851,76 +850,6 @@ void AAGVWebSocketClient::HandleMessage(
         return;
     }
 
-    if (MessageType != TEXT("robot.route"))
-    {
-        return;
-    }
-
-    const TSharedPtr<FJsonObject>* DataObject = nullptr;
-
-    if (!RootObject->TryGetObjectField(
-        TEXT("data"), DataObject)
-        || !DataObject
-        || !DataObject->IsValid())
-    {
-        return;
-    }
-
-    FString AgvId;
-    FString ReleasedUntil;
-
-    if (!(*DataObject)->TryGetStringField(
-        TEXT("agv_id"), AgvId)
-        || !(*DataObject)->TryGetStringField(
-            TEXT("released_until"), ReleasedUntil))
-    {
-        return;
-    }
-
-    const TArray<TSharedPtr<FJsonValue>>* NodesArray = nullptr;
-
-    if (!(*DataObject)->TryGetArrayField(
-        TEXT("nodes"), NodesArray))
-    {
-        return;
-    }
-
-    TArray<FString> NodeIds;
-
-    for (const TSharedPtr<FJsonValue>& Value : *NodesArray)
-    {
-        FString NodeId;
-
-        if (!Value.IsValid() || !Value->TryGetString(NodeId))
-        {
-            UE_LOG(LogTemp, Error,
-                TEXT("[WebSocket] Invalid route node"));
-            return;
-        }
-
-        NodeIds.Add(NodeId);
-    }
-
-    UE_LOG(LogTemp, Warning,
-        TEXT("[WebSocket] Route received: %s, nodes=%d, released_until=%s"),
-        *AgvId,
-        NodeIds.Num(),
-        *ReleasedUntil);
-
-    AAGVRobot* Robot = FindRobotById(AgvId);
-
-    if (!IsValid(Robot))
-    {
-        UE_LOG(LogTemp, Warning,
-            TEXT("[WebSocket] Route target AGV not found: %s"),
-            *AgvId);
-        return;
-    }
-
-    Robot->StartServerRoute(
-        NodeIds,
-        ReleasedUntil
-    );
 }
 
 AAGVRobot* AAGVWebSocketClient::FindRobotById(

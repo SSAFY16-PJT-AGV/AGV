@@ -41,22 +41,6 @@ def ensure_base():
     _pip('-r', str(requirements), *VISION)
 
 
-def _isolated(folder, requirement, module, *options):
-    target = ROOT / '.venv' / folder
-    name, version = requirement.split('==')
-    if (target / module).is_file() and any(
-            dist.name == name and dist.version == version
-            for dist in metadata.distributions(path=[str(target)])):
-        return
-    print(f'{requirement} 설치 · {target}', flush=True)
-    _pip('--upgrade', '--target', str(target), *options, requirement)
-
-
-def ensure_demo():
-    """aMQTT has its own dependency versions and must not replace the server's."""
-    _isolated('broker-deps', 'amqtt==0.11.3', 'amqtt/broker.py')
-
-
 @contextmanager
 def _build_project(project):
     """Keep non-ASCII project paths out of MSVC response files on Windows."""
@@ -161,10 +145,8 @@ def main():
     try:
         ensure_base()
         if sys.argv[1:] == ['--setup-twin']:
-            ensure_demo()
-            _isolated('jetson-check-deps', 'paho-mqtt==1.6.1', 'paho/mqtt/client.py', '--no-deps')
             ensure_unreal(refresh=True)
-            print('Unreal과 시연 환경을 준비했습니다. AGV.cmd로 실행하세요.')
+            print('실물 관제용 Unreal을 준비했습니다. AGV.cmd로 실행하세요.')
     except (RuntimeError, OSError, ValueError) as exc:
         print(f'설치 오류 · {exc}', file=sys.stderr)
         return 1

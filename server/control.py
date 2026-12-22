@@ -13,11 +13,11 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from server.live_inventory import LAYOUT, PRODUCT_SHELVES, SHIPPING_SLOTS
 from server.live_mqtt import _json as _mqtt_json
 from server.observation_access import require_local_observation_access
-from server.twin_websocket import MAX_OBSERVATION_AGE_SECONDS, _message, _robot_mapping
 
 router = APIRouter(prefix='/control')
 vision_router = APIRouter()
 BASE = Path(__file__).resolve().parent
+FIELD_ONLY = os.getenv('AGV_FIELD_SESSION') == '1' or not (BASE / 'twin_websocket.py').is_file()
 PROTECTED = [Depends(require_local_observation_access)]
 HEADERS = {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY'}
 
@@ -76,7 +76,10 @@ def warehouse(request: Request):
 def status(request: Request):
     app = request.app
     service = app.state.mqtt_service
-    mapping = _robot_mapping() or {}
+    mapping = {}
+    if not FIELD_ONLY and os.getenv("AGV_TWIN_WEBSOCKET") == "1":
+        from server.twin_websocket import _message, _robot_mapping
+        mapping = _robot_mapping() or {}
     enabled = bool(mapping) and os.getenv('AGV_TWIN_WEBSOCKET') == '1'
     summary = service.snapshot()
     robots = []
@@ -87,7 +90,7 @@ def status(request: Request):
         age = None if received is None else time.monotonic() - received
         fresh = bool(summary['ready'] and sample['connected'] and sample['ready']
                      and observation.get('state_received_live') and age is not None
-                     and 0 <= age <= MAX_OBSERVATION_AGE_SECONDS)
+                     and 0 <= age <= 1.0)
         state = observation.get('state') or {}
         projected = None
         if enabled and fresh and robot in mapping:

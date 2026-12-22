@@ -26,7 +26,7 @@ from agv.link import MqttLink
 from server.tools.field_broker import field_permissions, prepare
 from server.tools.twin_multi_test import HTTP, ROOT, isolated_environment, stop_process
 from vision import n02_camera
-from vision.live_demo_camera import ShelfCameraFixture
+from server.tests.shelf_fixture import ShelfCameraFixture
 
 
 MOSQUITTO = os.getenv('MOSQUITTO_EXE')

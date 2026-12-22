@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from server.main import load_sim_runtime
+from server.tests.config_fixture import load_sim_runtime
 
 
 class SimConfigTest(unittest.TestCase):

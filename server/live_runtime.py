@@ -153,7 +153,7 @@ class LiveRuntime:
         try:
             robot_map = {r: v['twin_id'] for r, v in self.robots.items()}
             self.operation_logs = OperationLogStore(route_db, robot_map, monotonic=monotonic,
-                source='simulation' if os.getenv('AGV_LIVE_DEMO') == '1' else 'live')
+                source='live')
             self.routes = LiveRouteStore(route_db, map_data, operation_logs=self.operation_logs)
             self.inventory = LiveInventory(inventory_db, camera_shelves, clock=clock,
                                            max_age_seconds=inventory_max_age, map_id=self.map_ref)

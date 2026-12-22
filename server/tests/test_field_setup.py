@@ -43,19 +43,6 @@ class FieldSetupTests(unittest.TestCase):
             setup._pip('package')
         self.run.assert_not_called()
 
-    def test_demo_is_separate_and_repeatable_offline(self):
-        target = self.root / '.venv/broker-deps'
-        with patch.object(setup, '_pip') as install:
-            setup.ensure_demo()
-            install.assert_called_once_with('--upgrade', '--target', str(target), 'amqtt==0.11.3')
-            (target / 'amqtt').mkdir(parents=True)
-            (target / 'amqtt/broker.py').touch()
-            info = target / 'amqtt-0.11.3.dist-info'
-            info.mkdir()
-            (info / 'METADATA').write_text('Name: amqtt\nVersion: 0.11.3\n', encoding='ascii')
-            setup.ensure_demo()
-            install.assert_called_once()
-
     def project(self):
         self.twin = self.root / 'AGV-Twin'
         self.project_file = self.twin / 'agvSimulation.uproject'

@@ -153,7 +153,6 @@ public:
 private:
     bool SetSlotProductInternal(int32 SlotIndex, EProductType ProductType,
         bool bEnforceShelfPolicy);
-    bool bLiveInventoryMode = false;
     UPROPERTY(VisibleInstanceOnly, Category = "Shelf|Inventory")
     TArray<bool> InventoryObservationReceived;
 };

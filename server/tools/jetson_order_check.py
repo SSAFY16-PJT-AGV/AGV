@@ -23,7 +23,7 @@ from server.field_map_planner import plan_field_route
 from server.field_robot_contract import validate_field_robot_order
 from server.live_inventory import LAYOUT, PRODUCT_SHELVES, SHIPPING_SLOTS
 from server.order_publisher import _payload
-from server.tools.live_pipeline_demo import _start
+from server.tools.local_process import _start
 from server.tools.twin_multi_test import BROKER_SCRIPT, ROOT, isolated_environment, stop_process, wait_for_ready_log
 
 RESULT = ROOT / 'data/jetson-order-check.json'

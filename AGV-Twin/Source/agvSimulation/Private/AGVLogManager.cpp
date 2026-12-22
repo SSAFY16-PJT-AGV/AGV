@@ -136,17 +136,15 @@ void AAGVLogManager::RequestLogs()
     bRequestInProgress = true;
 
     const FString Query = FString::Printf(TEXT("?after_id=%lld&limit=200"), static_cast<long long>(LastLogId));
-    FString BaseURL = ServerURL;
     const FString TwinURL = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_URL"));
-    if (!TwinURL.IsEmpty())
+    AGVLocal::FEndpoint Endpoint;
+    if (!AGVLocal::ParseTwinURL(TwinURL, &Endpoint))
     {
-        AGVLocal::FEndpoint Endpoint;
-        if (!AGVLocal::ParseTwinURL(TwinURL, &Endpoint))
-        {
-            ApplyLogsResponse({});
-            return;
-        }
-        BaseURL = FString::Printf(TEXT("http://%s:%d/logs"), Endpoint.Host, Endpoint.Port);
+        ApplyLogsResponse({});
+        return;
+    }
+    const FString BaseURL = FString::Printf(TEXT("http://%s:%d/logs"), Endpoint.Host, Endpoint.Port);
+    {
         const FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_OBSERVATION_API_TOKEN"));
         if (!Token.IsEmpty())
         {

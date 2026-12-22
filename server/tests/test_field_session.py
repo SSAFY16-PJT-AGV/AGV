@@ -1,6 +1,5 @@
 """Operator session tests. No subprocess, device, browser or network access."""
-from contextlib import nullcontext, redirect_stdout
-import inspect
+from contextlib import redirect_stdout
 import io
 import json
 import os
@@ -10,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from server.tools import field_rehearsal, field_session as field, field_status, live_continuous_demo, session_ssh as ssh
+from server.tools import field_session as field, field_status, session_ssh as ssh
 
 
 SESSION = {'AGV_SESSION_SSH': 'test-ssh', 'SSH_AUTH_SOCK': 'test-agent'}
@@ -200,7 +199,9 @@ class FieldSessionTests(unittest.TestCase):
         self.enterContext(patch.object(field.pi_control, 'check_ports'))
         self.enterContext(patch.object(field, 'ensure_unreal', side_effect=RuntimeError('not installed')))
         self.enterContext(patch.object(ssh, 'load_settings', return_value=DEVICES))
-        self.enterContext(patch.object(ssh, 'unlocked', return_value=nullcontext((SESSION, agent))))
+        session = Mock()
+        session.authenticate.return_value = (SESSION, agent)
+        self.enterContext(patch.object(field, 'console_key', return_value=''))
         self.enterContext(patch.object(field.time, 'sleep'))
         self.enterContext(patch.object(field, 'dashboard_ready', return_value=True))
         for index, worker in enumerate(workers):
@@ -209,7 +210,7 @@ class FieldSessionTests(unittest.TestCase):
         services = self.enterContext(patch.object(field, 'services', return_value=workers))
         viewer = self.enterContext(patch.object(field, 'viewer'))
         with self.assertRaisesRegex(RuntimeError, '인증 세션'):
-            field.live('live')
+            field.live('live', session)
         self.assertEqual(services.call_args.args[0], 'web')
         self.browser.assert_called_once_with('http://127.0.0.1:8790/control/')
         viewer.assert_not_called()
@@ -241,48 +242,3 @@ class FieldSessionTests(unittest.TestCase):
             recovered = field_status.status(state)
             self.assertEqual(recovered['sensor'], '15.6 cm')
             self.assertIn('N02', recovered['camera'])
-
-    def test_home_modes_never_open_ssh_and_use_only_the_local_demo_endpoint(self):
-        self.enterContext(patch.dict(os.environ, INHERITED))
-        self.enterContext(patch.object(field, 'ensure_demo'))
-        self.enterContext(patch.object(field, 'ensure_unreal'))
-        self.enterContext(patch.object(field, '_default_editor', return_value='fake-editor'))
-        launch = self.enterContext(patch.object(field, 'launch'))
-        check = self.enterContext(patch.object(field_rehearsal, 'run'))
-        for method in ('unlocked', 'load_settings', 'setup', 'batch'):
-            self.enterContext(patch.object(ssh, method, side_effect=AssertionError('unexpected SSH')))
-        signature = inspect.signature(live_continuous_demo.run)
-        run = self.enterContext(patch.object(live_continuous_demo, 'run'))
-        field.execute('check')
-        check.assert_called_once()
-        run.assert_not_called()
-        field.execute('demo')
-        args = signature.bind(*run.call_args.args, **run.call_args.kwargs)
-        args.apply_defaults()
-        self.assertEqual(args.arguments['broker_host'], '127.0.0.1')
-        self.assertIsNone(args.arguments['mosquitto'])
-        self.assertTrue(args.arguments['unreal_auth'])
-        args.arguments['launch_twin']()
-        self.browser.assert_called_once_with('http://127.0.0.1:18888/control/')
-        environment = launch.call_args.args[2]
-        self.assertEqual(environment['AGV_TWIN_URL'], 'ws://127.0.0.1:18888/ws/digital-twin')
-        self.assertFalse((set(INHERITED) - {'AGV_TWIN_URL'}) & environment.keys())
-        self.popen.assert_not_called()
-        self.http.assert_not_called()
-
-    def test_drill_publishes_synthetic_observations_only_on_loopback(self):
-        client = self.enterContext(patch.object(field_rehearsal.mqtt, 'Client')).return_value
-        self.enterContext(patch.object(field_rehearsal, 'wait_until'))
-        self.enterContext(patch.object(field_rehearsal.time, 'sleep'))
-        read = self.enterContext(patch.object(field_rehearsal, 'read_risk'))
-        field_rehearsal.verify(31234, 'http://127.0.0.1:31235', 'fake-ws', Mock(), [(15, 75)])
-        client.connect.assert_called_once_with('127.0.0.1', 31234, 10)
-        calls = client.publish.call_args_list
-        self.assertEqual([call.args[0] for call in calls],
-                         ['vision/jetson/drill-one/patch', 'agv/drill-one/risk_sensor'] * 2)
-        self.assertTrue(all(call.kwargs['retain'] is False for call in calls))
-        self.assertEqual(json.loads(calls[1].args[1]), {'distance_cm': 'UNKNOWN'})
-        self.assertEqual(json.loads(calls[3].args[1]), {'distance_cm': '15'})
-        read.assert_called_once_with('fake-ws', 15, 75)
-        client.disconnect.assert_called_once()
-        client.loop_stop.assert_called_once()

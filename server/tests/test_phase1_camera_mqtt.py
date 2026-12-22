@@ -22,11 +22,11 @@ from dotenv import dotenv_values
 import paho.mqtt.client as mqtt
 
 from server.tools.field_broker import prepare
-from server.tools.live_pipeline_demo import _get, _port, _start, _wait, _write
+from server.tools.local_process import _get, _port, _start, _wait, _write
 from server.tools.phase1_shelf_probe import Phase1ShelfProbe, run_probe
 from server.tools.twin_multi_test import ROOT, isolated_environment, stop_process
 from vision import n02_camera
-from vision.live_demo_camera import ShelfCameraFixture
+from server.tests.shelf_fixture import ShelfCameraFixture
 
 
 MOSQUITTO = os.getenv('MOSQUITTO_EXE')

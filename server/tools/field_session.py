@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import sysconfig
@@ -13,21 +14,18 @@ from urllib.request import build_opener, ProxyHandler
 import webbrowser
 
 from server.tools import pi_control, session_ssh
-from server.tools.field_setup import ensure_demo, ensure_unreal
+from server.tools.field_setup import ensure_unreal
 from server.tools.live_unreal import _default_editor, editor_environment, launch
 
 ROOT = pi_control.ROOT
 PROJECT = ROOT / 'AGV-Twin/agvSimulation.uproject'
 WEB = 8790
-HOME_WEB = 18888
 CONFIG = ROOT / 'server/examples/live_two_towers.json'
 MODES = {'1': ('live', '실물 관제 + Unreal'), '2': ('web', '실물 관제 웹만'),
          '3': ('sensor', 'Jetson 초음파만 검사 · Pi 불필요'),
-         '4': ('check', '집에서 통신 복구 시험 · 장비 불필요'),
-         '5': ('demo', '기존 가상 물류 시연 + Unreal · 장비 불필요'),
          '6': ('register', '장비 최초 등록 또는 주소 변경'),
-         '7': ('prepare', '촬영 전 준비 · Unreal 빌드 및 가상 브로커 설치'),
-         '8': ('risk-demo', 'Unreal 위험도 5단계 반복 · 모의 거리와 위치만 사용')}
+         '7': ('prepare', '실물 관제용 Unreal 빌드'),
+         '9': ('doctor', 'PC 준비 상태 확인 · 접속 및 장비 변경 없음')}
 PY = getattr(sys, '_base_executable', sys.executable)
 HTTP = build_opener(ProxyHandler({}))
 
@@ -59,11 +57,10 @@ def server_cmd(port):
             '--port', str(port), '--no-proxy-headers', '--no-access-log', '--log-level', 'warning']
 
 
-def viewer(port, token, live):
+def viewer(port, token):
     env = editor_environment(os.environ, {'AGV_TWIN_UNREAL_TOKEN': token}, port)
     env.pop('AGV_OBSERVATION_API_TOKEN', None)
-    if live:
-        env['AGV_TWIN_SHOW_OBSERVATIONS'] = '1'
+    env['AGV_TWIN_SHOW_OBSERVATIONS'] = '1'
     return launch(_default_editor(), PROJECT, env, play=True)
 
 
@@ -76,6 +73,10 @@ class Worker:
     due: float = 0
     started: float = 0
     delay: int = 1
+
+    @property
+    def console_child(self):
+        return os.name == 'nt' and '--session' in self.cmd
 
     def retry(self, now, reason):
         print(f'[{self.name}] {reason} · {self.delay}초 후 다시 연결합니다.', flush=True)
@@ -92,13 +93,22 @@ class Worker:
             self.retry(now, '연결 종료')
         if now >= self.due:
             try:
-                self.process = subprocess.Popen(self.cmd, env=self.env, cwd=ROOT, stdin=subprocess.DEVNULL)
+                options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if self.console_child else {}
+                self.process = subprocess.Popen(self.cmd, env=self.env, cwd=ROOT, stdin=subprocess.DEVNULL, **options)
             except OSError as exc:
                 self.retry(now, f'실행 오류 {exc.errno}')
                 return
             self.started = now
 
     def stop(self):
+        if self.console_child and self.process is not None and self.process.poll() is None:
+            try:
+                # Allow the camera/serial reader to close its SSH pipe before changing modes.
+                self.process.send_signal(signal.CTRL_BREAK_EVENT)
+                self.process.wait(timeout=5)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         pi_control.stop(self.process)
 
     def pause(self):
@@ -165,7 +175,55 @@ def dashboard_ready(port):
         return False
 
 
-def live(mode):
+class OperatorSession:
+    """Keep the private agent for exactly one console, including mode changes."""
+    def __init__(self):
+        self.stack = ExitStack()
+        self.login = None
+
+    def close(self):
+        self.login = None
+        self.stack.close()
+
+    def authenticate(self, settings, sensor_only):
+        session_ssh.validate_targets(settings, sensor_only=sensor_only)
+        if self.login is not None and self.login[1].poll() is not None:
+            self.close()
+        if self.login is None:
+            self.login = self.stack.enter_context(session_ssh.unlocked())
+        env, agent = self.login
+        session_ssh.verify_registered_access(settings, env, sensor_only=sensor_only)
+        return env, agent
+
+
+def console_key():
+    if os.name == 'nt' and sys.stdin.isatty():
+        import msvcrt
+        if msvcrt.kbhit():
+            return msvcrt.getwch().lower()
+    return ''
+
+
+def doctor():
+    """Read local readiness only. Never unlock the key or query any device."""
+    pi_control.WEB = WEB
+    def keys():
+        if not (session_ssh.KEY.is_file() and session_ssh.KEY.with_suffix('.pub').is_file()):
+            raise RuntimeError('6번에서 이 PC를 등록하세요.')
+
+    for name, check in [('Git SSH', session_ssh.git_bin), ('장비 주소 형식', session_ssh.load_settings),
+                        ('전용 키 파일', keys), ('로컬 포트 11883 / 8790', pi_control.check_ports),
+                        ('관측 전용 설정', lambda: server_env({}, ''))]:
+        try:
+            check()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f'[확인 필요] {name} · {exc}')
+        else:
+            print(f'[정상] {name}')
+    print('실물 연결과 센서 수신은 현장 장비를 켠 뒤 1~3번에서 확인하세요.')
+
+
+def live(mode, session):
     sensor_only = mode == 'sensor'
     settings = session_ssh.load_settings(sensor_only)
     if not sensor_only:
@@ -179,69 +237,98 @@ def live(mode):
             mode = 'web'
     token = secrets.token_urlsafe(32)
     with ExitStack() as resources:
-        env, agent = resources.enter_context(session_ssh.unlocked())
+        env, agent = session.authenticate(settings, sensor_only)
         workers = services(mode, settings, env, token)
         for worker in workers:
             resources.callback(worker.stop)
-        print('이 창을 유지하세요. 종료는 Ctrl+C · 주행과 팔 명령은 보내지 않습니다.')
+        print('Q 메뉴 복귀 · Ctrl+C 전체 종료 · 주행과 팔 명령은 보내지 않습니다.')
         pending = not sensor_only
         url = f'http://127.0.0.1:{WEB}/control/'
         if pending:
-            print('관제', url)
+            print('관제', url, '· W 웹 다시 열기 · U Unreal 열기')
+        game = None
+        last_status = None
+        next_status = time.monotonic() + 3
         while agent.poll() is None:
-            ready = tick_services(workers, time.monotonic(), sensor_only=sensor_only)
-            if pending and ready and dashboard_ready(WEB):
+            key = console_key()
+            if key == 'q':
+                return
+            now = time.monotonic()
+            ready = tick_services(workers, now, sensor_only=sensor_only)
+            if not sensor_only and now >= next_status:
+                next_status = now + 5
+                status = connection_status(ready)
+                if status != last_status:
+                    print(status, flush=True)
+                    last_status = status
+            if not ready or sensor_only:
+                time.sleep(.4)
+                continue
+            starting = pending and dashboard_ready(WEB)
+            if starting or key == 'w':
                 pending = False
                 webbrowser.open(url)
-                if mode == 'live':
+            if (starting and mode == 'live') or key == 'u':
+                if game is None or game.poll() is not None:
                     try:
-                        resources.callback(pi_control.stop, viewer(WEB, token, True))
-                    except OSError as exc:
+                        if mode != 'live':
+                            ensure_unreal()
+                        game = viewer(WEB, token)
+                        resources.callback(pi_control.stop, game)
+                    except (RuntimeError, OSError, ValueError) as exc:
                         print('Unreal 시작 실패 · 관제 웹은 유지됩니다.', exc)
-            time.sleep(.7)
-        raise RuntimeError('인증 세션이 종료됐습니다. AGV.cmd를 다시 실행하세요.')
+            time.sleep(.5)
+        raise RuntimeError('인증 세션이 종료됐습니다. 메뉴에서 다시 선택하세요.')
 
 
-def execute(mode):
+def connection_status(ready):
+    if not ready:
+        return 'Pi 터널 또는 관제 시작 대기 · 계정, 장비 IP, SSH 22번 포트를 확인하세요.'
+    try:
+        with HTTP.open(f'http://127.0.0.1:{WEB}/field/status', timeout=1) as response:
+            data = json.load(response)
+        if data.get('pi') != 'MQTT 연결됨':
+            return 'Pi 터널은 연결됨 · MQTT 대기 중 · Pi의 Mosquitto 실행 상태와 MQTT 포트를 확인하세요.'
+        sensor = str(data.get('sensor', ''))
+        if sensor.endswith(' cm'):
+            sensor = '거리 수신'
+        camera = str(data.get('camera', '')).split(' · ')[0]
+        return ' | '.join(('MQTT 연결됨', camera, sensor, str(data.get('unreal', ''))))
+    except (OSError, ValueError, AttributeError):
+        return 'Pi 터널은 연결됨 · 관제 웹 응답 대기 중'
+
+
+def execute(mode, session):
     if mode == 'register':
+        session.close()
         session_ssh.setup()
     elif mode == 'prepare':
-        ensure_demo()
         ensure_unreal(refresh=True)
-        print('UE 5.7 프로젝트와 격리 브로커 준비 완료')
-    elif mode in ('check', 'risk-demo'):
-        ensure_demo()
-        from server.tools.field_rehearsal import run
-        if mode == 'risk-demo':
-            ensure_unreal()
-            run(show_twin=True)
-        else:
-            run()
-    elif mode == 'demo':
-        ensure_demo()
-        ensure_unreal()
-        from server.tools import live_continuous_demo
-        token = secrets.token_urlsafe(32)
-        os.environ['AGV_TWIN_UNREAL_TOKEN'] = token
-
-        def start():
-            webbrowser.open(f'http://127.0.0.1:{HOME_WEB}/control/')
-            return viewer(HOME_WEB, token, False)
-
-        out = ROOT / 'data' / ('rehearsal-' + time.strftime('%Y%m%d-%H%M%S'))
-        live_continuous_demo.run(out, web_port=HOME_WEB, unreal_auth=True, timeout=480, launch_twin=start)
+        print('UE 5.7 실물 관제 모듈 준비 완료')
+    elif mode == 'doctor':
+        doctor()
+    elif mode in ('live', 'web', 'sensor'):
+        live(mode, session)
     else:
-        live(mode)
+        raise ValueError('지원하지 않는 실행 모드입니다.')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', nargs='?', choices=[m[0] for m in MODES.values()])
     args = parser.parse_args()
+    session = OperatorSession()
+    try:
+        return menu(args.mode, session)
+    finally:
+        session.close()
+
+
+def menu(command, session):
     while True:
-        mode = args.mode
+        mode = command
         if mode is None:
-            print('\nAGV · 촬영 관제   |   처음 연결하는 장비는 6번부터 시작하세요.')
+            print('\nAGV · 실물 통신 점검   |   9번 PC 확인 → 6번 최초 등록 → 2번 웹 관제')
             for number, (_, label) in MODES.items():
                 print(f'  {number}   {label}')
             choice = input('실행 번호 (0 종료) > ').strip()
@@ -251,13 +338,13 @@ def main():
                 continue
             mode = MODES[choice][0]
         try:
-            execute(mode)
+            execute(mode, session)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, TimeoutError) as exc:
             print(f'실행 중단 · {exc}', file=sys.stderr)
-            if args.mode:
+            if command:
                 return 1
             continue
-        if args.mode:
+        if command:
             return 0
 
 

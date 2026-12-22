@@ -90,7 +90,7 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
 </style>
 <header><nav><b><i>AGV</i>스마트 마트 <span id="source">연결 확인 중</span></b><time id="clock"></time></nav></header>
 <main>
-<div class="row"><div><h1>물류 관제실</h1><p id="notice" role="status"></p></div><a id="order" hidden href="/order-demo/" target="_blank" rel="noopener">가상 주문 열기 ↗</a></div>
+<div class="row"><div><h1>물류 관제실</h1><p id="notice" role="status"></p></div></div>
 <form hidden id="auth"><input type="password" autocomplete="off" placeholder="관측 API 토큰" aria-label="관측 API 토큰" required> <button>연결</button></form>
 <div class="grid">
 <section><small>MQTT 브로커</small><strong id="mqtt">확인 중</strong></section>
@@ -506,8 +506,8 @@ function drawLive(live){
   drawPlan(live,slots)
   const empty=slots.filter(s=>s.state==='empty').length, occupied=slots.filter(s=>s.state==='occupied').length
   const unknown=slots.length-empty-occupied
-  $('live-mode').textContent=live.source==='simulation'?'가상 카메라 · 가상 로봇':live.dispatch_enabled?(live.mqtt?.ready?'자동 배차 활성':'자동 배차 대기 · 통신 미준비'):'관측 중'
-  $('live-plan').hidden=live.source==='simulation'
+  $('live-mode').textContent=live.dispatch_enabled?(live.mqtt?.ready?'자동 배차 활성':'자동 배차 대기 · 통신 미준비'):'관측 중'
+  $('live-plan').hidden=false
   $('live-capabilities').textContent=Object.entries(live.robots||{}).map(([id,robot])=>{
     if(!robot)return `${id} · 상태 대기`
     const capabilities=robot.task_capabilities||{}
@@ -547,9 +547,8 @@ function drawJetsonCheck(check){
 function render(d,receivedAt=Date.now()){
   const online=d.robots.filter(r=>r.fresh).length
   const liveNative=d.live_twin_enabled===true
-  const mode=({synthetic:'가상 시연 · 모의 차량',unreal:'가상 시연 · Unreal 모드',mqtt:'MQTT 관측'})[d.source]||'수신 중단'
+  const mode=d.source==='mqtt'?'MQTT 관측':'수신 중단'
   $('source').textContent=mode
-  $('order').hidden=!['synthetic','unreal'].includes(d.source)
   const jetson=d.source==='mqtt'&&!d.enabled&&layout?.map_id==='warehouse_01'
   const tracking=jetson&&d.vision?.tracking?.map_id===layout.map_id?d.vision.tracking:null
   const readers=d.connected&&Date.now()-receivedAt<trackingTtlMs&&['live','waiting'].includes(tracking?.state)
@@ -559,7 +558,6 @@ function render(d,receivedAt=Date.now()){
   const positions=drawTracking(d,tracking,readers,receivedAt)
   if(tracking)$('source').textContent='실물 관제 · 조회 전용'
   if(d.live)$('source').textContent=d.live.dispatch_enabled?(d.live.mqtt?.ready?'실물 관제 · 자동 보충':'실물 관제 · 자동 보충 대기'):'실물 관제 · 재고 확인'
-  if(d.live?.source==='simulation')$('source').textContent='격리 MQTT 시연 · 가상 장비'
   document.title=$('source').textContent+' | AGV 관제실'
   $('count-label').textContent=tracking?'JETANK 신호 · 위치 확인':'최근 상태 수신 · 1초 이내'
   const reporting=new Set([...readers.map(r=>r.robot_id),...positions.keys()])
@@ -567,7 +565,7 @@ function render(d,receivedAt=Date.now()){
   else metric('count',!d.source?'—':d.robots.length?online+' / '+d.robots.length+'대':'로봇 수신 대기',online>0&&online===d.robots.length)
   const observationSocket=d.vision&&!d.enabled&&!liveNative
   const peers=observationSocket?d.vision_peers:d.peers
-  $('socket-label').textContent=liveNative&&d.live?.source!=='simulation'?'실물 트윈 WebSocket':observationSocket&&!tracking?'선반 관측 WebSocket':'트윈 WebSocket'
+  $('socket-label').textContent=liveNative?'실물 트윈 WebSocket':observationSocket&&!tracking?'선반 관측 WebSocket':'트윈 WebSocket'
   metric('twin',!d.source?'확인 불가':!d.enabled&&!liveNative&&!observationSocket?'비활성':peers?peers+'개 연결':'연결 대기',peers>0)
   const sample=d.live?.inventory?.practice
   drawJetsonCheck(d.jetson_check)

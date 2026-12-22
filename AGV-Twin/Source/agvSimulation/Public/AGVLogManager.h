@@ -19,7 +19,7 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite,
         Category = "Operation Log")
-    FString ServerURL = TEXT("http://127.0.0.1:8000/logs");
+    FString ServerURL = TEXT("http://127.0.0.1:8790/logs");
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite,
         Category = "Operation Log",

@@ -4,7 +4,6 @@
 #include "Components/StaticMeshComponent.h"
 #include "AGVGrabbableObject.h"
 #include "Engine/World.h"
-#include "HAL/PlatformMisc.h"
 
 AAGVDisplayShelf::AAGVDisplayShelf()
 {
@@ -76,76 +75,9 @@ void AAGVDisplayShelf::BeginPlay()
     Super::BeginPlay();
 
     ResetInventoryObservationReceipts();
-    bLiveInventoryMode = FPlatformMisc::GetEnvironmentVariable(
-        TEXT("AGV_TWIN_LIVE_INVENTORY")) == TEXT("1");
-
-    // 슬롯 수만큼 초기화
     OccupiedSlots.Init(nullptr, Slots.Num());
-
-    if (bLiveInventoryMode)
-    {
-        UE_LOG(LogTemp, Log,
-            TEXT("[%s] Live inventory: waiting for server observations"),
-            *ShelfId);
-        return;
-    }
-
-    if (InitialOccupiedSlots.IsEmpty())
-    {
-        return;
-    }
-
-    if (!InitialProductClass)
-    {
-        UE_LOG(LogTemp, Warning,
-            TEXT("%s: InitialProductClass is not set"),
-            *GetName());
-        return;
-    }
-
-    for (int32 SlotIndex : InitialOccupiedSlots)
-    {
-        if (!Slots.IsValidIndex(SlotIndex))
-        {
-            UE_LOG(LogTemp, Warning,
-                TEXT("%s: Invalid slot index %d"),
-                *GetName(), SlotIndex);
-            continue;
-        }
-
-        // 중복 슬롯 방지
-        if (IsSlotOccupied(SlotIndex))
-        {
-            continue;
-        }
-
-        const FVector SpawnLocation =
-            Slots[SlotIndex]->GetComponentLocation();
-
-        const FRotator SpawnRotation =
-            Slots[SlotIndex]->GetComponentRotation();
-
-        FActorSpawnParameters SpawnParams;
-        SpawnParams.SpawnCollisionHandlingOverride =
-            ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-
-        AAGVGrabbableObject* Product =
-            GetWorld()->SpawnActor<AAGVGrabbableObject>(
-                InitialProductClass,
-                SpawnLocation,
-                SpawnRotation,
-                SpawnParams
-            );
-
-        if (Product)
-        {
-            OccupiedSlots[SlotIndex] = Product;
-
-            UE_LOG(LogTemp, Log,
-                TEXT("%s: Product spawned at slot %d"),
-                *GetName(), SlotIndex);
-        }
-    }
+    UE_LOG(LogTemp, Log,
+        TEXT("[%s] Live inventory: waiting for server observations"), *ShelfId);
 }
 
 bool AAGVDisplayShelf::IsSlotOccupied(int32 SlotIndex) const
@@ -254,6 +186,7 @@ bool AAGVDisplayShelf::PlaceProductAtSlot(
     }
 
     Product->Release();
+    Product->SetActorHiddenInGame(false);
 
     UStaticMeshComponent* Mesh =
         Product->FindComponentByClass<UStaticMeshComponent>();
@@ -363,7 +296,7 @@ bool AAGVDisplayShelf::SetObservedSlotProduct(
 {
     // In a live twin, a misplaced product is still a physical observation.
     // Blueprint placement and robot placement keep their normal shelf policy.
-    return SetSlotProductInternal(SlotIndex, ProductType, !bLiveInventoryMode);
+    return SetSlotProductInternal(SlotIndex, ProductType, false);
 }
 
 TSubclassOf<AAGVGrabbableObject> AAGVDisplayShelf::GetProductClass(EProductType ProductType) const

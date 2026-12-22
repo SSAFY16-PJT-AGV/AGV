@@ -1,18 +1,13 @@
 """Launch the native live Unreal client with the same local observation settings."""
 import argparse
-from contextlib import ExitStack
 import os
 from pathlib import Path
 import secrets
 import subprocess
-import sysconfig
-import time
 
 from dotenv import dotenv_values
 
-from server.tools.twin_multi_test import ROOT, isolated_environment, validate_paths, wait_for_ready_log
-
-
+ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UE_ROOT = Path(r'C:\Program Files\Epic Games\UE_5.7')
 
 
@@ -33,6 +28,18 @@ def _default_project():
     if bundled.is_file() or not sibling.is_file():
         return bundled
     return sibling
+
+
+def _validate_paths(editor, project):
+    editor, project = Path(editor).resolve(), Path(project).resolve()
+    if not editor.is_file():
+        raise ValueError('Unreal Editor 실행 파일을 찾을 수 없습니다.')
+    if not project.is_file() or project.suffix.lower() != '.uproject':
+        raise ValueError('기존 .uproject 파일을 지정해야 합니다.')
+    level = project.parent / 'Content/AGV/NewMap.umap'
+    if not level.is_file() or level.stat().st_size < 256:
+        raise ValueError('NewMap을 찾을 수 없습니다. 트윈 폴더에서 git lfs pull을 확인하세요.')
+    return editor, project
 
 
 def editor_environment(source, settings, web_port):
@@ -59,32 +66,6 @@ def launch(editor, project, env, *, play):
     return process
 
 
-def run_logistics(folder, port, launch_twin):
-    """Run the team's unchanged dual-robot test in its own process, never on the Pi broker."""
-    from server.tools.live_pipeline_demo import _get, _start
-    script = folder / 'test_ws_server_inventory_logistics.py'
-    if not script.is_file() or not (folder / 'warehouse_map.json').is_file():
-        raise ValueError('AGV-Logistics 폴더에 feature/server-logistics-and-logging을 준비하세요.')
-    url = f'http://127.0.0.1:{port}'
-    out = ROOT / 'data' / ('logistics-' + time.strftime('%Y%m%d-%H%M%S'))
-    out.mkdir(parents=True, exist_ok=False)
-    env = isolated_environment({k: v for k, v in os.environ.items() if not k.upper().startswith('AGV_')})
-    env.update(PYTHONPATH=sysconfig.get_path('purelib'), PYTHONUTF8='1')
-    with ExitStack() as stack:
-        log = out / 'server.log'
-        server = _start(stack, ['-B', str(script), '--port', str(port)], env, log)
-        wait_for_ready_log(server, log, f'INFO:     Uvicorn running on {url} (Press CTRL+C to quit)', 'logistics')
-        # This test server allows one WebSocket only. An HTTP check cannot consume its scenario.
-        if _get(url + '/').get('mode') != 'inventory_logistics_test_only':
-            raise RuntimeError('unexpected logistics server')
-        print('팀 물류 시연 · 가상 AGV 2대 ·', url + '/logs', flush=True)
-        viewer = launch_twin()
-        while viewer.poll() is None:
-            if server.poll() is not None:
-                raise RuntimeError(f'물류 서버 종료 · {log}')
-            time.sleep(.5)
-
-
 def run_session(args, editor, project, settings):
     env = editor_environment(os.environ, settings, args.web_port)
     if args.mode == 'pi' or (args.mode == 'connect' and args.show_observations):
@@ -92,43 +73,25 @@ def run_session(args, editor, project, settings):
     if args.mode == 'connect':
         launch(editor, project, env, play=args.play)
         return
-    level = project.parent / 'Content/AGV/NewMap.umap'
-    if not level.is_file() or level.stat().st_size < 256:
-        raise ValueError('NewMap을 찾을 수 없습니다. 트윈 폴더에서 git lfs pull을 확인하세요.')
-
     def start():
         return launch(editor, project, env, play=True)
 
-    if args.mode == 'pi':
-        from server.tools import pi_control
-        if args.web_port != pi_control.WEB:
-            raise ValueError('Pi SSH 실행은 8788 포트를 사용합니다.')
-        # Always monitor the two towers, even if another shell selected a dispatch configuration.
-        os.environ['AGV_LIVE_CONFIG'] = 'server/examples/live_two_towers.json'
-        os.environ['AGV_TWIN_UNREAL_TOKEN'] = env['AGV_TWIN_UNREAL_TOKEN'] = secrets.token_urlsafe(32)
-        if 'AGV_OBSERVATION_API_TOKEN' in env:
-            os.environ['AGV_OBSERVATION_API_TOKEN'] = env['AGV_OBSERVATION_API_TOKEN']
-        pi_control.run(live=True, on_ready=start)
-        return
-
-    # Do not forward operational tokens to any simulation process.
-    env.pop('AGV_OBSERVATION_API_TOKEN', None)
-    env.pop('AGV_TWIN_UNREAL_TOKEN', None)
-    if args.mode == 'logistics':
-        run_logistics(ROOT.parent / 'AGV-Logistics', args.web_port, start)
-        return
-    from server.tools import live_continuous_demo
+    from server.tools import pi_control
+    if args.web_port != pi_control.WEB:
+        raise ValueError('Pi SSH 실행은 8788 포트를 사용합니다.')
+    # Always monitor the two towers, even if another shell selected a dispatch configuration.
+    os.environ['AGV_LIVE_CONFIG'] = 'server/examples/live_two_towers.json'
     os.environ['AGV_TWIN_UNREAL_TOKEN'] = env['AGV_TWIN_UNREAL_TOKEN'] = secrets.token_urlsafe(32)
-    out = ROOT / 'data' / ('live-continuous-' + time.strftime('%Y%m%d-%H%M%S'))
-    print('격리 MQTT · 가상 카메라와 JETANK ·', out, flush=True)
-    live_continuous_demo.run(out, web_port=args.web_port, unreal_auth=True, launch_twin=start, timeout=480)
+    if 'AGV_OBSERVATION_API_TOKEN' in env:
+        os.environ['AGV_OBSERVATION_API_TOKEN'] = env['AGV_OBSERVATION_API_TOKEN']
+    pi_control.run(live=True, on_ready=start)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--editor', type=Path)
     parser.add_argument('--project', type=Path, default=_default_project())
-    parser.add_argument('--mode', choices=('connect', 'demo', 'logistics', 'pi'), default='connect')
+    parser.add_argument('--mode', choices=('connect', 'pi'), default='connect')
     parser.add_argument('--play', action='store_true', help='open NewMap directly in game mode when connecting')
     parser.add_argument('--show-observations', action='store_true',
                         help='show the local control status overlay in connect mode')
@@ -136,7 +99,7 @@ def main(argv=None):
     parser.add_argument('--web-port', type=int, default=8788)
     args = parser.parse_args(argv)
     try:
-        editor, project, _ = validate_paths(args.editor or _default_editor(), args.project, None)
+        editor, project = _validate_paths(args.editor or _default_editor(), args.project)
         settings = dotenv_values(args.settings.resolve(strict=True), interpolate=False) if args.settings else {}
         run_session(args, editor, project, settings)
     except KeyboardInterrupt:

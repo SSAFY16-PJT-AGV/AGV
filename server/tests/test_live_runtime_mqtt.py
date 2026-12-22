@@ -28,7 +28,7 @@ from websockets.sync.client import connect
 from server.route_occurrence import occurrence_clearance
 from server.tests.test_twin_broker_integration import (
     BROKER, connect_publisher, free_port, stop, stop_publisher, wait_for_owned_broker, wait_for_owned_server)
-from server.tools.live_pipeline_demo import _get, _start, _write
+from server.tools.local_process import _get, _start, _write
 from server.tools.twin_multi_test import isolated_environment
 
 

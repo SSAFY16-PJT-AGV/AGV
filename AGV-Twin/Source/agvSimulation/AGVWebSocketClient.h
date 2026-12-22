@@ -44,7 +44,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite,
         Category = "WebSocket")
     FString ServerURL =
-        TEXT("ws://127.0.0.1:8000/ws/digital-twin");
+        TEXT("ws://127.0.0.1:8790/ws/digital-twin");
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite,
         Category = "WebSocket")

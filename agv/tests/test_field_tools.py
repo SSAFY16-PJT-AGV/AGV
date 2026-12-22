@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """현장 선반 시험 도구: 마커 인쇄 파일, shelfcheck(사진으로), 배차기 끝 동작 옵션."""
-import argparse
 import glob
 import json
 import os
@@ -65,19 +64,6 @@ class TestFieldTools(unittest.TestCase):
         rc = shelfcheck.main(["--shelf", "N05", "--camera", "image:" + os.path.join(self.tmp, "s_*.png"),
                               "--no-arm", "--frames", "2", "--out", os.path.join(self.tmp, "out2")])
         self.assertEqual(rc, 1)
-
-    def test_dispatcher_jobs(self):
-        sys.path.insert(0, os.path.join(ROOT, "sim"))
-        sys.path.insert(0, os.path.join(ROOT, "sim", "mat"))
-        import link_demo
-        a = argparse.Namespace(dispatch="N01,D01", releases=None, action='{"type":"observe","shelf":"N01"}',
-                               then="D01,N01,J02;J02,J07,N03,N02,N07,N01,D01",
-                               then_action='{"type":"load","shelf":"N01","slot":1}')
-        jobs = link_demo._jobs(a)
-        self.assertEqual([j[0][-1] for j in jobs], ["D01", "J02", "D01"])
-        self.assertEqual([j[2] and j[2]["type"] for j in jobs], ["observe", None, "load"])
-        with self.assertRaises(ValueError):
-            link_demo._action('["load"]')
 
 
 if __name__ == "__main__":

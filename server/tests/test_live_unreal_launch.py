@@ -82,6 +82,10 @@ class LiveUnrealLaunchTest(unittest.TestCase):
         bundled.parent.mkdir(parents=True)
         sibling.parent.mkdir(parents=True)
         sibling.touch()
+        for project in (bundled, sibling):
+            level = project.parent / 'Content/AGV/NewMap.umap'
+            level.parent.mkdir(parents=True)
+            level.write_bytes(b'x' * 1024)
         args = ['--editor', str(self.editor)]
         with patch.object(live_unreal, 'ROOT', root):
             live_unreal.main(args)
@@ -92,18 +96,11 @@ class LiveUnrealLaunchTest(unittest.TestCase):
             live_unreal.main([*args, '--project', str(self.project)])
             self.assertEqual(self.launch.call_args.args[0][1], str(self.project))
 
-    def test_demo_waits_for_broker_and_generates_one_shared_token(self):
-        os.environ['AGV_TWIN_SHOW_OBSERVATIONS'] = '1'
-        with patch('server.tools.live_continuous_demo.run') as demo:
-            self.assertEqual(self.execute('demo', 18880), 0)
-            self.launch.assert_not_called()
-            self.assertTrue(demo.call_args.kwargs['unreal_auth'])
-            demo.call_args.kwargs['launch_twin']()
-        env = self.check_started(18880)
-        self.assertNotIn('AGV_TWIN_SHOW_OBSERVATIONS', env)
-        self.assertNotIn('AGV_OBSERVATION_API_TOKEN', env)
-        self.assertNotEqual(env['AGV_TWIN_UNREAL_TOKEN'], 'T'*32)
-        self.assertEqual(env['AGV_TWIN_UNREAL_TOKEN'], os.environ['AGV_TWIN_UNREAL_TOKEN'])
+    def test_virtual_launch_modes_are_rejected(self):
+        for mode in ('demo', 'logistics'):
+            with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                self.execute(mode)
+        self.launch.assert_not_called()
 
     def test_pi_uses_monitor_only_config_and_waits_for_tunnel(self):
         os.environ['AGV_LIVE_CONFIG'] = 'unsafe-old-config.json'
@@ -113,8 +110,11 @@ class LiveUnrealLaunchTest(unittest.TestCase):
             self.assertTrue(pi.call_args.kwargs['live'])
             self.assertEqual(os.environ['AGV_LIVE_CONFIG'], 'server/examples/live_two_towers.json')
             pi.call_args.kwargs['on_ready']()
-        self.assertEqual(self.check_started(8788)['AGV_OBSERVATION_API_TOKEN'], 'O'*32)
-        self.assertEqual(self.check_started(8788)['AGV_TWIN_SHOW_OBSERVATIONS'], '1')
+        env = self.check_started(8788)
+        self.assertEqual(env['AGV_OBSERVATION_API_TOKEN'], 'O'*32)
+        self.assertEqual(env['AGV_TWIN_SHOW_OBSERVATIONS'], '1')
+        self.assertEqual(env['AGV_TWIN_UNREAL_TOKEN'], os.environ['AGV_TWIN_UNREAL_TOKEN'])
+        self.assertNotEqual(env['AGV_TWIN_UNREAL_TOKEN'], 'T'*32)
 
     def test_control_status_overlay_is_opt_in_when_connecting(self):
         args = ['--editor', str(self.editor), '--project', str(self.project),
@@ -124,19 +124,11 @@ class LiveUnrealLaunchTest(unittest.TestCase):
         live_unreal.main([*args, '--show-observations'])
         self.assertEqual(self.check_started(8790)['AGV_TWIN_SHOW_OBSERVATIONS'], '1')
 
-    def test_independent_logistics_demo_has_no_live_credentials(self):
-        with patch.object(live_unreal, 'run_logistics') as logistics:
-            self.assertEqual(self.execute('logistics'), 0)
-            logistics.call_args.args[2]()
-        env = self.check_started(8788)
-        self.assertNotIn('AGV_TWIN_SHOW_OBSERVATIONS', env)
-        self.assertNotIn('AGV_TWIN_UNREAL_TOKEN', env)
-        self.assertNotIn('AGV_OBSERVATION_API_TOKEN', env)
-
     def test_lfs_pointer_prevents_start(self):
         self.level.write_text('version https://git-lfs.github.com/spec/v1')
-        with self.assertRaises(SystemExit):
-            self.execute('demo')
+        for mode in ('connect', 'pi'):
+            with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                self.execute(mode)
         self.launch.assert_not_called()
 
     def test_setup_rejects_incomplete_world_partition(self):

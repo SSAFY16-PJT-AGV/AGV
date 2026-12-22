@@ -1,9 +1,4 @@
-"""Launch a loopback-only web order demo with a temporary MQTT broker.
-
-The optional Unreal project must already be built and contain the local
-authentication patch. This tool never terminates an Unreal process.
-"""
-import argparse
+"""Legacy test fixtures, not an operator entry point."""
 import json
 import os
 from pathlib import Path
@@ -200,40 +195,3 @@ def run(map_path, editor=None, project=None, ddc=None, broker_deps=ROOT / '.venv
                         stop_process(broker)
     except KeyboardInterrupt:
         print('시연을 종료했습니다. Unreal은 직접 닫으세요.', flush=True)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--map', required=True, help='Unreal warehouse_map.json')
-    parser.add_argument('--http-port', type=int, default=SERVER_PORT, help='local port for --synthetic')
-    parser.add_argument('--editor', help='UnrealEditor executable')
-    parser.add_argument('--project', help='patched and built .uproject')
-    parser.add_argument('--ddc-path', help='optional existing Unreal derived data cache directory')
-    parser.add_argument('--broker-deps', default=str(ROOT / '.venv' / 'broker-deps'),
-                        help='directory containing separately installed aMQTT')
-    parser.add_argument('--field-config', help='explicit isolated team-map/Unreal correspondence JSON')
-    parser.add_argument('--state-dir', default=None,
-                        help='persistent isolated simulation state directory')
-    parser.add_argument('--synthetic', action='store_true',
-                        help='use a fresh in-process simulated world instead of Unreal')
-    parser.add_argument('--team-shelves', action='store_true',
-                        help='use the six-shelf Unreal demo; use --state-dir for durable state')
-    parser.add_argument('--auto-reroute-sim', action='store_true',
-                        help='enable bounded automatic reroute for isolated simulated robots (requires --field-config)')
-    args = parser.parse_args()
-    try:
-        if args.synthetic and not args.state_dir:
-            raise ValueError('--synthetic requires an explicit new --state-dir')
-        state_dir = args.state_dir if args.team_shelves else args.state_dir or ROOT / 'data' / (
-            'field-order-demo-state' if args.field_config else 'order-demo-state')
-        run(args.map, args.editor, args.project, args.ddc_path, args.broker_deps, state_dir,
-            field_config=args.field_config, synthetic=args.synthetic, team_shelves=args.team_shelves,
-            auto_reroute_sim=args.auto_reroute_sim, http_port=args.http_port)
-    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-        print('시연 실패: {}'.format(exc), file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())

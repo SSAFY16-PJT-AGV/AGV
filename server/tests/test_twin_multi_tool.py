@@ -10,20 +10,6 @@ from server.tools import twin_multi_test as tool
 
 
 class TwinMultiToolTest(unittest.TestCase):
-    def test_simulated_states_remain_on_two_separate_map_segments(self):
-        for elapsed in (0, 0.2, 1.0, 3.0, 10.0, 123.4):
-            states = tool.simulated_states(elapsed)
-            self.assertEqual(set(states), {'sim-r1', 'sim-r2'})
-            for robot, bounds, lane in (('sim-r1', (1500, 6500), 2000),
-                                        ('sim-r2', (2800, 5500), 7000)):
-                value = states[robot]
-                self.assertEqual(value['map_id'], 'twin-validation-v1')
-                self.assertEqual(value['status'], 'MOVING')
-                self.assertLessEqual(bounds[0], value['pose']['x'])
-                self.assertLessEqual(value['pose']['x'], bounds[1])
-                self.assertEqual(value['pose']['y'], lane)
-                self.assertEqual(value['pose']['th'], 0)
-
     def test_test_server_never_inherits_real_broker_credentials_or_proxy(self):
         hostile = {'MQTT_HOST': 'real-broker', 'MQTT_PASSWORD': 'secret',
                    'AGV_SIM_CONFIG': 'real.json', 'AGV_TWIN_ROBOT_MAP': '{}',
@@ -88,18 +74,6 @@ class TwinMultiToolTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 tool.connect_local_publisher(client, 12345)
         client.connect.assert_not_called()
-
-    def test_publish_only_synthetic_state_without_retention(self):
-        client = Mock()
-        client.publish.return_value.is_published.return_value = True
-        tool.publish_states(client, 1.0)
-        calls = client.publish.call_args_list
-        self.assertEqual([call.args[0] for call in calls],
-                         ['agv/sim-r1/state', 'agv/sim-r2/state'])
-        for call in calls:
-            self.assertEqual(call.kwargs, {'qos': 0, 'retain': False})
-            self.assertEqual(json.loads(call.args[1])['map_id'], 'twin-validation-v1')
-
 
 if __name__ == '__main__':
     unittest.main()

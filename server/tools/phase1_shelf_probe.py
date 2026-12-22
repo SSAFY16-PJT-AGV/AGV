@@ -14,7 +14,39 @@ from websockets.sync.client import connect
 
 from server.live_twin import PRODUCTS
 from server.tools.twin_multi_test import HTTP, ROOT
-from sim.live_twin_probe import MAX_WIRE_BYTES, _decode
+
+MAX_WIRE_BYTES = 64 * 1024
+
+
+class ProbeError(ValueError):
+    """Invalid observation envelope."""
+
+
+def _pairs(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ProbeError('duplicate JSON field')
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_value):
+    raise ProbeError('nonfinite JSON number')
+
+
+def _decode(raw):
+    if not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_WIRE_BYTES:
+        raise ProbeError('expected a bounded UTF-8 WebSocket text message')
+    try:
+        result = json.loads(raw, object_pairs_hook=_pairs, parse_constant=_invalid_constant)
+    except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
+        raise ProbeError('invalid WebSocket JSON') from exc
+    if (not isinstance(result, dict) or not isinstance(result.get('type'), str)
+            or not isinstance(result.get('data'), dict)
+            or result.get('schema_version', '1.0') != '1.0'):
+        raise ProbeError('unsupported native Unreal message envelope')
+    return result
 
 
 class Phase1ShelfProbe:

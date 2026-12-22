@@ -48,7 +48,7 @@ public:
     // Read only what this actor has actually accepted over the live socket.
     bool HasLivePose() const
     {
-        return MovementMode == EAGVMovementMode::External && bServerPositionValid
+        return bServerPositionValid
             && bExternalDataReceived && !bExternalDataStale;
     }
     const FString& GetLiveNode() const { return ServerCurrentNode; }
@@ -158,7 +158,7 @@ protected:
 
     // 현재 AGV 이동 모드 (기본값: 기존 수동 조작)
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement")
-    EAGVMovementMode MovementMode = EAGVMovementMode::Manual;
+    EAGVMovementMode MovementMode = EAGVMovementMode::External;
 
     // 서버가 보고한 AGV 상태
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Movement|Server")
@@ -230,15 +230,6 @@ protected:
     TObjectPtr<AAGVPlacementPreview> PlacementPreview;
 
     // 현재 조준 중인 진열대와 슬롯
-    UPROPERTY()
-    TObjectPtr<AAGVDisplayShelf> AimedShelf;
-
-    int32 AimedSlotIndex = INDEX_NONE;
-
-    // 미리보기 갱신
-    void UpdatePlacementPreview();
-
-    // 선택된 주행 경로 강조 표시
     UPROPERTY(EditAnywhere, BlueprintReadWrite,
         Category = "Movement|Simulation|Highlight")
     bool bShowPlannedRoute = true;
@@ -259,8 +250,6 @@ protected:
         Category = "Movement|Simulation|Highlight")
     float PlannedRouteZOffset = 10.0f;
 
-    // 경로 강조 표시 함수
-    void DrawPlannedRoute() const;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|External")
     float ExternalPositionScale = 1000.0f;
@@ -309,59 +298,21 @@ protected:
 
 #pragma region Private
 private:
-    float MoveInput = 0.0f;
-    float TurnInput = 0.0f;
-
     UPROPERTY(Transient)
     TObjectPtr<AWarehouseMapLoader> MapLoader;
 
     UPROPERTY(Transient)
     TObjectPtr<USplineComponent> SimulationSpline;
 
-    TArray<int32> RouteEdgeIndices;
-    TArray<bool> RouteReversed;
-    int32 CurrentRouteStep = 0;
-    float CurrentEdgeDistance = 0.0f;
-    float SimulationHeight = 0.0f;
-    bool bRouteActive = false;
-    bool bAutoRouteAttempted = false;
-    // 서버 경로 수신 후 기존 자동 경로 시작 방지
-    bool bServerRouteReceived = false;
-
-    // 서버가 전달한 전체 경로
-    TArray<FString> ServerRouteNodes;
-
-    // 현재 서버가 주행을 허가한 마지막 노드의 인덱스
-    int32 ServerReleasedNodeIndex = INDEX_NONE;
-
-    // AGV가 실제로 도착한 마지막 서버 경로 노드 인덱스
-    int32 ServerReachedNodeIndex = INDEX_NONE;
-
-    void UpdateSimulationMovement(float DeltaTime);
-    bool PrepareSimulationEdge();
-
-    // 기존 수동 이동 코드를 별도 함수로 분리
-    void UpdateManualMovement(float DeltaTime);
-
-    void MoveForward(float Value);
-    void Turn(float Value);
-
     void LookRight(float Value);
     void LookUp(float Value);
-
-    void UpdateGrabTarget();
-
-    void GrabObject();
-    void ReleaseObject();
+    void SetObservedVisible(bool bVisible);
 
     UPROPERTY()
     AAGVGrabbableObject* HeldActor = nullptr;
 
     bool bRestoredCargo = false;
     bool ClearExternalCargoVisual();
-
-    UPROPERTY()
-    AAGVGrabbableObject* TargetActor = nullptr;
 
     void UpdateExternalInterpolation(float DeltaTime);
 

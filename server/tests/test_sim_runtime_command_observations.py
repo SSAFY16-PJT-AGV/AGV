@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from server.main import load_sim_runtime
+from server.tests.config_fixture import load_sim_runtime
 from server.sim_runtime import SimRuntime
 from server.tests.test_occurrence_allocation_lab import laboratory_map
 

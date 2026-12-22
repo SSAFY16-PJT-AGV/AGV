@@ -1,17 +1,13 @@
 from contextlib import asynccontextmanager
-import json
 import math
 import os
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from server.mqtt_client import start_mqtt, stop_mqtt
 from server.observation_access import require_local_observation_access
-from server.sim_api import router as sim_router
-from server.twin_websocket import router as twin_router
-from server.control import router as control_router, vision_router
+from server.control import router as control_router, vision_router, FIELD_ONLY
 from server.live_api import router as live_router
 from server.field_preview import router as preview_router
 
@@ -21,64 +17,13 @@ def load_live_runtime():
     return load()
 
 
-def load_sim_runtime():
-    """Load explicitly configured isolated simulation; no connection occurs here."""
-    config_path = os.environ.get('AGV_SIM_CONFIG')
-    if not config_path:
-        return None
-    token = os.environ.get('AGV_SIM_API_TOKEN', '')
-    if not (32 <= len(token) <= 512 and all(33 <= ord(c) <= 126 for c in token)):
-        raise ValueError('simulation API token must be 32 to 512 printable ASCII characters')
-    path = Path(config_path).resolve()
-    raw = path.read_bytes()
-    if len(raw) > 1024 * 1024:
-        raise ValueError('simulation configuration is too large')
-    def pairs(items):
-        data = {}
-        for key, value in items:
-            if key in data:
-                raise ValueError('duplicate simulation configuration field')
-            data[key] = value
-        return data
-    config = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs)
-    required = {'database', 'map_file', 'robots', 'mqtt_port', 'mqtt_client_id'}
-    if (not isinstance(config, dict) or not required.issubset(config)
-            or set(config) - required - {'field_simulation', 'command_observations', 'investigation_notes'}
-            or type(config.get('field_simulation', False)) is not bool
-            or type(config.get('command_observations', False)) is not bool
-            or type(config.get('investigation_notes', False)) is not bool
-            or (config.get('command_observations', False) and not config.get('field_simulation', False))):
-        raise ValueError('invalid simulation configuration fields')
-    for key in ('database', 'map_file'):
-        if not isinstance(config[key], str) or not config[key].strip() or config[key] == ':memory:':
-            raise ValueError('invalid simulation file path')
-    db_path = (path.parent / config['database']).resolve()
-    map_path = (path.parent / config['map_file']).resolve()
-    map_raw = map_path.read_bytes()
-    if len(map_raw) > 4 * 1024 * 1024:
-        raise ValueError('simulation map is too large')
-    map_data = json.loads(map_raw.decode('utf-8'), object_pairs_hook=pairs)
-    from server.sim_runtime import SimRuntime
-    options = {}
-    if config.get('field_simulation', False):
-        options['field_simulation'] = True
-    if config.get('command_observations', False):
-        options['command_observations'] = True
-    if config.get('investigation_notes', False):
-        options['investigation_notes'] = True
-    runtime = SimRuntime(db_path, map_data, config['robots'], port=config['mqtt_port'],
-                         client_id=config['mqtt_client_id'], **options)
-    return runtime, token
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if os.getenv('AGV_SIM_CONFIG') or os.getenv('AGV_LIVE_DEMO') == '1' or os.getenv('AGV_FIELD_DRILL') == '1':
+        raise RuntimeError('이 서버는 실물 관제 전용입니다. 가상 실행 설정을 해제하세요.')
     mqtt_service = start_mqtt()
     app.state.mqtt_service = mqtt_service
-    app.state.sim_runtime = None
-    app.state.sim_api_token = None
     app.state.live_runtime = None
-    sim_runtime = None
     live_runtime = None
     try:
         live_runtime = load_live_runtime()
@@ -87,31 +32,24 @@ async def lifespan(app: FastAPI):
                 live_runtime.practice_camera = mqtt_service.vision_snapshot
             live_runtime.start()
             app.state.live_runtime = live_runtime
-        sim_config = load_sim_runtime()
-        if sim_config is not None:
-            sim_runtime, token = sim_config
-            sim_runtime.start()
-            app.state.sim_runtime = sim_runtime
-            app.state.sim_api_token = token
         yield
     finally:
-        app.state.sim_runtime = None
-        app.state.sim_api_token = None
         app.state.live_runtime = None
         try:
-            if sim_runtime is not None:
-                sim_runtime.stop()
+            if live_runtime is not None:
+                live_runtime.stop()
         finally:
-            try:
-                if live_runtime is not None:
-                    live_runtime.stop()
-            finally:
-                stop_mqtt(mqtt_service)
+            stop_mqtt(mqtt_service)
 
 
 app = FastAPI(title="스마트 마트 관제 서버", lifespan=lifespan)
-app.include_router(sim_router)
-app.include_router(twin_router)
+if FIELD_ONLY:
+    # Field consoles never fall back to legacy, generated robot telemetry.
+    from server.live_api import live_digital_twin
+    app.add_api_websocket_route('/ws/digital-twin', live_digital_twin)
+else:
+    from server.twin_websocket import router as twin_router
+    app.include_router(twin_router)
 app.include_router(control_router)
 app.include_router(vision_router)
 app.include_router(live_router)
@@ -132,8 +70,10 @@ def physical_recovery_observations(request: Request):
     """Read explicitly bound isolated claims without enabling physical motion."""
     require_local_observation_access(request)
     try:
-        from server.physical_recovery_diagnostics import PhysicalRecoveryDiagnostics
         diagnostics = getattr(request.app.state, 'physical_recovery_diagnostics', None)
+        if diagnostics is None:
+            raise ValueError('explicit isolated diagnostics unavailable')
+        from server.physical_recovery_diagnostics import PhysicalRecoveryDiagnostics
         if type(diagnostics) is not PhysicalRecoveryDiagnostics:
             raise ValueError('explicit isolated diagnostics unavailable')
         return JSONResponse(content=diagnostics.snapshot(), headers={"Cache-Control": "no-store"})
