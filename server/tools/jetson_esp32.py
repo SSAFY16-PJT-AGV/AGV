@@ -48,13 +48,18 @@ try:
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
     termios.tcflush(fd, termios.TCIFLUSH)
     report(ports=devices)
-    buf = b''
     while True:
         signal.alarm(20)
         if stream:
             time.sleep(.18)
         elif sys.stdin.buffer.readline(8) != b'READ\n':
             break
+        # Samples queued before this request have no acquisition timestamp.
+        # Flush them and discard through the next newline so a partial serial
+        # line at the flush boundary cannot be mistaken for a valid distance.
+        termios.tcflush(fd, termios.TCIFLUSH)
+        buf = b''
+        synchronized = False
         stop = time.monotonic()+1.0
         raw = None
         while time.monotonic() < stop:
@@ -64,6 +69,9 @@ try:
             if not data:
                 raise IOError('ESP32 disconnected')
             buf += data
+            if not synchronized and b'\n' in buf:
+                _, buf = buf.split(b'\n', 1)
+                synchronized = True
             if b'\n' in buf:
                 rows = buf.split(b'\n')
                 raw = rows[-2].strip()
@@ -72,6 +80,8 @@ try:
                     break
             if len(buf) > 4096:
                 buf = b''
+                synchronized = False
+                raw = None
         if raw is None:
             report(status='silent')
         elif re.fullmatch(br'(?:[0-9]{1,4}(?:\.[0-9]{1,8})?|UNKNOWN)',raw):

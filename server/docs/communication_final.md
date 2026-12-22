@@ -36,7 +36,17 @@
 
 ## 차체 거리 보정
 
-현장에 사용한 보정값은 [기준 자세](../examples/jetson-01-n06.json)와 [보라색 현장 추정치](../examples/jetson-01-n04.json)로 제공한다. 동일한 Jetson 1번, 같은 팔 자세, 5번 카메라 24.8° ±1°, 한 변 약 156 mm인 패치가 전제다. 새 장비에서는 현장 치수와 각도를 다시 확인한다. 아래 명령은 기존 보정 파일을 덮어쓰지 않는다.
+현장에 사용한 보정값은 [기준 자세](../examples/jetson-01-n06.json)와 [보라색 현장 추정치](../examples/jetson-01-n04.json)로 제공한다. 동일한 Jetson 1번, 같은 팔 자세, 5번 카메라 24.8° ±1°, 한 변 약 156 mm인 패치가 전제다. 새 장비에서는 현장 치수와 각도를 다시 확인한다. 보정 파일은 대상 장비와 자세를 검증한 뒤 PC의 `.env.pi`에 아래 예시처럼 연결한다. 장비 주소나 로봇 ID가 바뀌면 자동 실행에서는 패치 중심으로 표시하고 수동 보정 실행은 중단된다. 장비를 다시 등록할 때도 보정 설정을 해제한다.
+
+```dotenv
+JETSON_01_SSH_TARGET=user@jetson-host
+AGV_JETSON_01=physical-1
+AGV_RANGE_CALIBRATION_TARGET=user@jetson-host
+AGV_RANGE_CALIBRATION_ROBOT=physical-1
+AGV_LOOP_FORWARD=1
+```
+
+아래 명령은 기존 보정 파일을 덮어쓰지 않는다.
 
 ```powershell
 foreach ($file in 'jetson-01-n06.json','jetson-01-n04.json') {

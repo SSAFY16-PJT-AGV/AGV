@@ -32,10 +32,16 @@ class PassiveTests(unittest.TestCase):
         data = SimpleNamespace(rows=[(10, [15])], ctrl_idx=0, patch_fracs={'orange': .7})
         def read():
             return jetson_reader.read_patch(None, lambda img, cfg: data,
-                                             tracker, {'patch': {'on_frac': .2}})
+                                             tracker, {'patch': {'on_frac': .2, 'off_frac': .06}})
         self.assertEqual(read(), {'color':'orange','line':True})
         data.patch_fracs['red'] = .29
         self.assertIsNone(read()['color'])
+        data.patch_fracs = {'orange': .1}
+        self.assertEqual(read()['color'], 'orange')
+        data.patch_fracs = {'orange': .03}
+        self.assertIsNone(read()['color'])
+        data.patch_fracs = {'orange': 0.}
+        self.assertEqual(read(), {'color': None, 'line': True})
         tracker.active = None
         data.rows = [(10, [])]
         self.assertEqual(read(), {'color':None,'line':False})

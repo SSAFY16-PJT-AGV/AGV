@@ -42,6 +42,12 @@ def read_patch(image, analyze, tracker, cfg, measure=False):
               if weight >= cfg['patch']['on_frac']]
     if len(strong) > 1 or (strong and color != strong[0]):
         color = None
+    # PatchTracker holds the last color for several frames to debounce
+    # navigation events. An observation needs evidence in this frame.
+    if color is not None:
+        weight = analysis.patch_fracs.get(color, 0.0)
+        if weight <= 0 or weight < cfg['patch']['off_frac']:
+            color = None
     report = dict(color=color, line=line)
     if measure and color is not None and color in cfg['patch']['colors']:
         report['outline'] = patch_outline(image, color, cfg)

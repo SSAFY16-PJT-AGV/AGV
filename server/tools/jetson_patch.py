@@ -140,6 +140,15 @@ def main(argv=None):
     robot = settings.get('AGV_JETSON_' + slot, 'physical-' + slot[-1])
     if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', robot or '') or robot.lower().startswith('sim-'):
         raise ValueError('Jetson ID를 확인하세요.')
+    if options.n06_right or options.loop_forward:
+        from server.tools.session_ssh import range_calibration_matches
+        if not range_calibration_matches(settings):
+            message = ('거리 보정 대상이 다릅니다. 현장 측정 후 .env.pi의 '
+                       'AGV_RANGE_CALIBRATION_TARGET과 AGV_RANGE_CALIBRATION_ROBOT을 확인하세요.')
+            if not options.session:
+                parser.error(message)
+            print(message + ' 패치 중심만 표시합니다.', flush=True)
+            options.n06_right = options.loop_forward = False
     source = Path(__file__).with_name('jetson_reader.py').read_bytes()
     if options.session:
         from server.tools.camera_bundle import camera_files, session_reader

@@ -43,8 +43,7 @@ class CameraSessionTests(unittest.TestCase):
             root = Path(tmp)
             (root / '.venv').mkdir()
             self.enterContext(patch.object(bridge, 'ROOT', root))
-            self.enterContext(patch.object(bridge, 'dotenv_values',
-                                           return_value={'JETSON_01_SSH_TARGET': 'unit@host'}))
+            settings = self.enterContext(patch.object(bridge, 'dotenv_values'))
             self.enterContext(patch.dict(os.environ, AGV_SESSION_SSH='test-ssh', SSH_AUTH_SOCK='test-agent'))
             self.enterContext(patch('builtins.input', side_effect=AssertionError('interactive prompt')))
             self.enterContext(patch('builtins.open', side_effect=AssertionError('console opened')))
@@ -55,13 +54,20 @@ class CameraSessionTests(unittest.TestCase):
             ssh = popen.return_value.__enter__.return_value
             ssh.poll.return_value = 1
             package = self.enterContext(patch.object(camera_bundle, 'camera_files', return_value=b'package\n'))
-            for mode in ('installed', 'temporary'):
+            for mode, options, bound in (('installed', [], False),
+                                         ('temporary', ['--loop-forward'], False),
+                                         ('installed', ['--n06-right'], True)):
                 with self.subTest(mode=mode):
+                    settings.return_value = {'JETSON_01_SSH_TARGET': 'unit@host'}
+                    if bound:
+                        settings.return_value.update(AGV_RANGE_CALIBRATION_TARGET='unit@host',
+                                                     AGV_RANGE_CALIBRATION_ROBOT='physical-1')
+                    package.reset_mock()
                     ssh.stdin = io.BytesIO()
                     ssh.stdout = io.BytesIO(('AGV_CAMERA ' + mode +
                         '\nAGV_TILT [null,null]\nAGV_READY\nAGV_PATCH {"color":"green","line":true}\n').encode())
                     with self.assertRaisesRegex(RuntimeError, 'SSH'):
-                        bridge.main(['--slot', '01', '--session'])
+                        bridge.main(['--slot', '01', '--session', *options])
                     args = popen.call_args.args[0]
                     self.assertEqual(args[0], 'test-ssh')
                     self.assertIn('BatchMode=yes', args)
@@ -72,7 +78,8 @@ class CameraSessionTests(unittest.TestCase):
                     self.assertEqual(mqtt.publish.call_args.args[0], 'vision/jetson/physical-1/patch')
                     self.assertEqual(mqtt.publish.call_args.kwargs, dict(qos=0, retain=False))
                     self.assertEqual((root / '.venv/jetson-01.log').read_text().strip(), 'stopped')
-                    self.assertTrue(ssh.stdin.getvalue().endswith(b'NEXT\nNEXT\n'))
+                    request = b'RANGE\n' if bound else b'NEXT\n'
+                    self.assertTrue(ssh.stdin.getvalue().endswith(request * 2))
                     self.assertEqual(package.called, mode == 'temporary')
 
     @unittest.skipUnless(cv2 is not None, 'OpenCV and numpy are needed to test the actual image detector')
@@ -88,17 +95,21 @@ class CameraSessionTests(unittest.TestCase):
                     del sys.modules[name]
             image = np.full((240, 320, 3), (0, 255, 255), dtype=np.uint8)
             image[:, 145:175, :] = 0
+            black_line = np.full_like(image, 255)
+            black_line[:, 145:175, :] = 0
             fake = self.enterContext(patch.object(cv2, 'VideoCapture')).return_value
-            fake.read.return_value = True, image
-            stream = io.BytesIO(camera_bundle.camera_files(ROOT) + b'NEXT\n' * 3)
+            fake.read.side_effect = [(True, image)] * 13 + [(True, black_line)] * 4  # 10 warm-up frames.
+            stream = io.BytesIO(camera_bundle.camera_files(ROOT) + b'NEXT\n' * 7)
             output = io.StringIO()
             namespace = {}
             with patch.object(sys, 'stdin', SimpleNamespace(buffer=stream)), redirect_stdout(output):
                 exec(camera_bundle.session_reader(READER), namespace)
             self.assertIn('AGV_CAMERA temporary', output.getvalue())
             self.assertIn('AGV_TILT [null, null]', output.getvalue())
-            report = output.getvalue().splitlines()[-1].removeprefix('AGV_PATCH ')
-            self.assertEqual(json.loads(report), {'color': 'yellow', 'line': True})
+            reports = [json.loads(line.removeprefix('AGV_PATCH '))
+                       for line in output.getvalue().splitlines() if line.startswith('AGV_PATCH ')]
+            self.assertEqual(reports[2], {'color': 'yellow', 'line': True})
+            self.assertEqual(reports[3:], [{'color': None, 'line': True}] * 4)
             fake.release.assert_called_once()
             self.assertFalse(namespace['folder'].exists())
             self.assertFalse((Path(tmp) / 'AGV').exists())

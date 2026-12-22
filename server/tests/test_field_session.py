@@ -113,8 +113,13 @@ class FieldSessionTests(unittest.TestCase):
                 self.assertNotIn('--enable-motors', worker.cmd)
                 self.assertEqual(worker.env['SSH_AUTH_SOCK'], SESSION['SSH_AUTH_SOCK'])
                 self.assertNotIn('AGV_TWIN_UNREAL_TOKEN', worker.env)
-        self.assertIn('--loop-forward', field.services(
-            'web', dict(DEVICES, AGV_LOOP_FORWARD='1'), SESSION, 'new')[2].cmd)
+        configured = dict(DEVICES, AGV_JETSON_01='physical-1', AGV_LOOP_FORWARD='1')
+        self.assertNotIn('--loop-forward', field.services('web', configured, SESSION, 'new')[2].cmd)
+        configured.update(AGV_RANGE_CALIBRATION_TARGET=DEVICES['JETSON_01_SSH_TARGET'],
+                          AGV_RANGE_CALIBRATION_ROBOT='physical-1')
+        self.assertIn('--loop-forward', field.services('web', configured, SESSION, 'new')[2].cmd)
+        self.assertNotIn('--loop-forward', field.services(
+            'web', dict(configured, JETSON_01_SSH_TARGET='unit@other.invalid'), SESSION, 'new')[2].cmd)
 
     def test_sensor_mode_starts_one_reader_without_pi_mqtt_or_camera(self):
         with patch.object(ssh, 'batch') as tunnel:
@@ -149,6 +154,44 @@ class FieldSessionTests(unittest.TestCase):
             worker.stop()
             stop.assert_called_once_with(worker.process)
 
+    def test_observation_workers_wait_for_own_tunnel_and_pause_during_loss(self):
+        workers = [field.Worker(name, [name], {}) for name in ('pi', 'api', 'camera', 'sensor')]
+        tunnel, api, camera, sensor = workers
+        self.popen.side_effect = [Mock(pid=pid, poll=Mock(return_value=None)) for pid in range(100, 108)]
+
+        owner = {field.pi_control.TUNNEL: 999, field.WEB: 999}
+        with patch.object(field.pi_control, 'listening', side_effect=lambda pid, port: owner[port] == pid), \
+                patch.object(field.pi_control, 'stop') as stop:
+            self.assertFalse(field.tick_services(workers, 0))
+            self.assertEqual(tunnel.process.pid, 100)
+            self.assertIsNone(api.process)
+            self.assertIsNone(camera.process)
+            self.assertIsNone(sensor.process)
+
+            owner.update({field.pi_control.TUNNEL: 100, field.WEB: 101})
+            self.assertTrue(field.tick_services(workers, 1))
+            old_clients = [worker.process for worker in (api, camera, sensor)]
+
+            tunnel.process.poll.return_value = 1
+            owner[field.pi_control.TUNNEL] = 999
+            self.assertFalse(field.tick_services(workers, 2))
+            self.assertEqual([call.args[0] for call in stop.call_args_list], old_clients)
+            self.assertTrue(all(worker.process is None for worker in (api, camera, sensor)))
+
+            self.assertFalse(field.tick_services(workers, 3))
+            self.assertEqual(tunnel.process.pid, 104)
+            self.assertIsNone(api.process)
+            owner.update({field.pi_control.TUNNEL: 104, field.WEB: 105})
+            self.assertTrue(field.tick_services(workers, 4))
+            self.assertEqual([worker.process.pid for worker in (api, camera, sensor)], [105, 106, 107])
+
+    def test_sensor_only_does_not_require_any_local_listener(self):
+        worker = Mock()
+        with patch.object(field.pi_control, 'listening') as listening:
+            self.assertFalse(field.tick_services([worker], 5, sensor_only=True))
+        worker.tick.assert_called_once_with(5)
+        listening.assert_not_called()
+
     def test_login_loss_stops_every_worker_and_missing_unreal_keeps_the_web(self):
         agent = Mock()
         agent.poll.side_effect = [None, None, 1]
@@ -160,6 +203,9 @@ class FieldSessionTests(unittest.TestCase):
         self.enterContext(patch.object(ssh, 'unlocked', return_value=nullcontext((SESSION, agent))))
         self.enterContext(patch.object(field.time, 'sleep'))
         self.enterContext(patch.object(field, 'dashboard_ready', return_value=True))
+        for index, worker in enumerate(workers):
+            worker.process = Mock(pid=100 + index, poll=Mock(return_value=None))
+        self.enterContext(patch.object(field.pi_control, 'listening', return_value=True))
         services = self.enterContext(patch.object(field, 'services', return_value=workers))
         viewer = self.enterContext(patch.object(field, 'viewer'))
         with self.assertRaisesRegex(RuntimeError, '인증 세션'):

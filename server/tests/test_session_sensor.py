@@ -3,6 +3,7 @@ import ast
 import io
 import json
 from pathlib import Path
+import signal
 import sys
 from types import SimpleNamespace
 import unittest
@@ -112,3 +113,28 @@ class SensorSessionTests(unittest.TestCase):
                 self.assertEqual(result['error'], expected)
                 if expected != 'PermissionError':
                     fake_os.open.assert_not_called()
+
+    def test_jetson_reader_discards_queued_and_partial_serial_input(self):
+        _, source = sensor.sensor_command(TARGET)
+        fd = 7
+        fake_os = MagicMock(O_RDONLY=0, O_NONBLOCK=1, O_NOCTTY=2)
+        fake_os.open.return_value = fd
+        fake_os.read.side_effect = [b'34.5\n', b'8.75\n', b'12.3\n']
+        glob = MagicMock()
+        glob.glob.side_effect = [[], [PORT], []]
+        termios = MagicMock(CS8=1, CLOCAL=2, CREAD=4, VMIN=0, VTIME=1)
+        termios.tcgetattr.side_effect = lambda *args: [0]*6 + [[0]*32]
+        select = MagicMock()
+        readable = ([fd], [], [])
+        silent = ([], [], [])
+        select.select.side_effect = [readable, readable, silent, readable, silent]
+        with patch.dict(sys.modules, dict(os=fake_os, glob=glob, termios=termios,
+                                          fcntl=MagicMock(LOCK_EX=1, LOCK_NB=2), select=select,
+                                          time=self.clock)), \
+                patch.object(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(b'READ\nREAD\n'))), \
+                patch.object(signal, 'alarm', create=True):
+            exec(source, {})
+        reports = [json.loads(line.removeprefix('ESP32 ')) for line in self.output.getvalue().splitlines()]
+        self.assertEqual([row.get('value') for row in reports], [None, '8.75', None])
+        self.assertEqual(reports[-1]['status'], 'silent')
+        self.assertEqual(termios.tcflush.call_count, 3)  # Open, plus every acquisition.

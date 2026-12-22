@@ -3,8 +3,11 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from dotenv import dotenv_values
+
+from server.tools import jetson_patch, session_ssh
 from server.tools.jetson_patch import decode
 from server.tools.jetson_reader import patch_outline
 from server.tools.patch_range import RangeSession
@@ -20,6 +23,54 @@ PROFILE = dict(view='AGV_01:J05->N06', tilt_deg=24.8, chassis_offset_mm=[300, -4
                patch_mm=[156, 156], corners_per_mille=[[487,467],[822,533],[836,978],[304,833]])
 OBSERVED = [[821,531],[840,619],[850,753],[840,941],[815,975],[759,979],[539,937],
             [467,912],[304,833],[486,469],[730,506]]
+
+
+class CalibrationRegistrationTests(unittest.TestCase):
+    settings = {'JETSON_01_SSH_TARGET': 'unit@jetson.invalid', 'AGV_JETSON_01': 'tank-one',
+                'AGV_RANGE_CALIBRATION_TARGET': 'unit@jetson.invalid',
+                'AGV_RANGE_CALIBRATION_ROBOT': 'tank-one', 'AGV_LOOP_FORWARD': '1'}
+
+    def test_calibration_matches_only_the_registered_target_and_robot(self):
+        self.assertTrue(session_ssh.range_calibration_matches(self.settings))
+        default_robot = dict(self.settings, AGV_RANGE_CALIBRATION_ROBOT='physical-1')
+        del default_robot['AGV_JETSON_01']
+        self.assertTrue(session_ssh.range_calibration_matches(default_robot))
+        self.assertFalse(session_ssh.range_calibration_matches({'JETSON_01_SSH_TARGET': 'unit@jetson.invalid'}))
+        for key, value in (('JETSON_01_SSH_TARGET', 'unit@other.invalid'),
+                           ('AGV_JETSON_01', 'tank-two'),
+                           ('AGV_RANGE_CALIBRATION_TARGET', ''),
+                           ('AGV_RANGE_CALIBRATION_ROBOT', '')):
+            with self.subTest(key=key), patch.object(jetson_patch, 'dotenv_values',
+                                                   return_value=dict(self.settings, **{key: value})), \
+                    patch.object(jetson_patch.mqtt, 'Client') as mqtt, \
+                    patch.object(jetson_patch.subprocess, 'Popen') as ssh:
+                self.assertFalse(session_ssh.range_calibration_matches(dict(self.settings, **{key: value})))
+                with self.assertRaises(SystemExit):
+                    jetson_patch.main(['--slot', '01', '--loop-forward'])
+                mqtt.assert_not_called()
+                ssh.assert_not_called()
+
+    def test_same_address_registration_invalidates_stale_calibration(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = root / '.env.pi'
+            settings.write_text(''.join('%s=%s\n' % item for item in self.settings.items()))
+            key = root / 'test-key'
+            key.touch()
+            key.with_suffix('.pub').write_text('ssh-ed25519 ' + 'A' * 68 + ' test\n')
+            with patch.object(session_ssh, 'SETTINGS', settings), \
+                    patch.object(session_ssh, 'KEY', key), \
+                    patch.object(session_ssh, 'git_bin', return_value=root), \
+                    patch.object(session_ssh.subprocess, 'run', return_value=Mock(returncode=1)), \
+                    patch('builtins.input', side_effect=['', '', '등록']), patch('builtins.print'):
+                session_ssh.setup()
+            actual = dotenv_values(settings, interpolate=False)
+            self.assertEqual(actual['JETSON_01_SSH_TARGET'], self.settings['JETSON_01_SSH_TARGET'])
+            self.assertEqual(actual['AGV_JETSON_01'], self.settings['AGV_JETSON_01'])
+            self.assertEqual(actual['AGV_LOOP_FORWARD'], '0')
+            self.assertEqual(actual['AGV_RANGE_CALIBRATION_TARGET'], '')
+            self.assertEqual(actual['AGV_RANGE_CALIBRATION_ROBOT'], '')
+            self.assertFalse(session_ssh.range_calibration_matches(actual))
 
 
 @unittest.skipIf(FloorProjection is None, 'optional desktop OpenCV dependencies')

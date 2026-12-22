@@ -38,6 +38,15 @@ def load_settings(sensor_only=False):
     return settings
 
 
+def range_calibration_matches(settings):
+    """The operator's surveyed camera profile must be bound to this device."""
+    target = settings.get('JETSON_01_SSH_TARGET')
+    robot = settings.get('AGV_JETSON_01', 'physical-1')
+    return bool(target and robot
+                and settings.get('AGV_RANGE_CALIBRATION_TARGET') == target
+                and settings.get('AGV_RANGE_CALIBRATION_ROBOT') == robot)
+
+
 def _base_environment():
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('SSH_')}
     env.update(HOME=str(Path.home()), LANG='C.UTF-8', LC_ALL='C.UTF-8', SSH_ASKPASS_REQUIRE='never')
@@ -91,6 +100,13 @@ def setup():
         subprocess.run([str(folder / 'ssh.exe'), '-F', '/dev/null', '-T', '-o', 'StrictHostKeyChecking=ask',
                         '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=12',
                         updates[name], register], env=env, check=True)
+    # A new registration can authorize a replacement device at the same address.
+    # Require the operator to reconfirm the physical setup before reusing a profile.
+    if any(key in old for key in ('AGV_LOOP_FORWARD', 'AGV_RANGE_CALIBRATION_TARGET',
+                                  'AGV_RANGE_CALIBRATION_ROBOT')):
+        updates = dict(AGV_LOOP_FORWARD='0', AGV_RANGE_CALIBRATION_TARGET='',
+                       AGV_RANGE_CALIBRATION_ROBOT='', **updates)
+        print('이전 거리 보정을 해제했습니다. 현장 자세와 장비를 확인한 뒤 다시 설정하세요.')
     from dotenv import set_key
     for name, value in updates.items():
         set_key(str(SETTINGS), name, value, quote_mode='never')

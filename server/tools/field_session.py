@@ -101,6 +101,14 @@ class Worker:
     def stop(self):
         pi_control.stop(self.process)
 
+    def pause(self):
+        """Stop the client while its SSH transport is unverified."""
+        if self.process is not None:
+            self.stop()
+            self.process = None
+        self.due = 0
+        self.delay = 1
+
 
 def services(mode, settings, env, token):
     children = local_env(env)
@@ -111,9 +119,41 @@ def services(mode, settings, env, token):
     api = server_env(env, token, robot=settings.get('AGV_JETSON_01', 'physical-1'))
     camera = [PY, '-B', '-u', '-m', 'server.tools.jetson_patch', '--session', '--slot', '01']
     if settings.get('AGV_LOOP_FORWARD') == '1':
-        camera.append('--loop-forward')
+        if session_ssh.range_calibration_matches(settings):
+            camera.append('--loop-forward')
+        else:
+            print('Jetson 보정 장비가 일치하지 않아 패치 중심만 표시합니다.')
     return [Worker('Pi', tunnel, children), Worker('관제', server_cmd(WEB), api),
             Worker('Jetson 위치', camera, children), Worker('초음파', sensor, children)]
+
+
+def owns_listener(worker, port):
+    process = worker.process
+    if process is None or process.poll() is not None:
+        return False
+    try:
+        return pi_control.listening(process.pid, port)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def tick_services(workers, now, *, sensor_only=False):
+    if sensor_only:
+        workers[0].tick(now)
+        return False
+
+    tunnel, *clients = workers
+    tunnel.tick(now)
+    # Do not let MQTT clients connect to a different process using the local port.
+    # First verify the listener on initial startup and after every SSH restart.
+    if not owns_listener(tunnel, pi_control.TUNNEL):
+        for worker in clients:
+            worker.pause()
+        return False
+
+    for worker in clients:
+        worker.tick(now)
+    return owns_listener(clients[0], WEB)
 
 
 def dashboard_ready(port):
@@ -149,9 +189,8 @@ def live(mode):
         if pending:
             print('관제', url)
         while agent.poll() is None:
-            for worker in workers:
-                worker.tick(time.monotonic())
-            if pending and dashboard_ready(WEB):
+            ready = tick_services(workers, time.monotonic(), sensor_only=sensor_only)
+            if pending and ready and dashboard_ready(WEB):
                 pending = False
                 webbrowser.open(url)
                 if mode == 'live':
@@ -168,7 +207,7 @@ def execute(mode):
         session_ssh.setup()
     elif mode == 'prepare':
         ensure_demo()
-        ensure_unreal()
+        ensure_unreal(refresh=True)
         print('UE 5.7 프로젝트와 격리 브로커 준비 완료')
     elif mode in ('check', 'risk-demo'):
         ensure_demo()
