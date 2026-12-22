@@ -112,13 +112,26 @@ python3 -m vision.n02_camera --start --inventory-config n02.json --inventory-con
    카메라를 구성하거나 로봇의 자동 관측을 준비한다. 로봇이 없는 관측 전용 설정은
    배차만 켜서 사용할 수 없다.
 
+## Unreal 작업 로그
+
+팀 [물류·로그 서버의 통합 규격](https://github.com/SSAFY16-PJT-AGV/AGV/blob/a80de5acd51a51a1469b849e553d90db9468c649/README.md)을
+기존 관제에 적용한다. 로봇과 서버 사이의 MQTT 메시지는 바꾸지 않는다.
+관제에 접속한 Unreal은 같은 호스트와 포트에서 `/ws/digital-twin`을 구독하고
+`GET /logs?after_id=0&limit=200`으로 작업 기록을 읽는다. `logs`, `next_after_id`,
+`has_more`와 `agv_id`, `event_type`, `run_id` 필터는 팀 로그 API를 따른다.
+격리 실행기는 `AGV_LIVE_DEMO=1`을 표시용으로만 설정한다. 이 경우 웹 상태와
+로그의 `source`가 `simulation`이며 실장비용 기본값은 `live`다. 이 표시는
+배차 허용 여부를 바꾸지 않는다. 출발·도착 시각은 경로 완료를 대조한 시각이다.
+집기·적재 성공은 작업과 슬롯 검증을 통과한 경우에만 기록한다. 연결 대기 중이거나
+연습 카메라만 연결한 경우에는 작업 로그가 비어 있어도 정상이다.
+
 ## 팀원 노트북에서 Unreal 확인
 
 관제와 카메라·로봇은 MQTT로 연결하고, Unreal은 관제 서버의 WebSocket을 구독한다.
 웹에서 수량을 입력해도 실제 관측이 오기 전까지 트윈에는 물품을 생성하지 않는다.
 트윈은 전면 칸만 표시하며 뒤쪽 잔량은 관제 웹에서 확인한다.
 
-- 서버는 `feature/live-inventory-control`, Unreal은 [feature/live-replenishment-twin](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-replenishment-twin)을 사용한다.
+- 서버는 `feature/live-inventory-control`, Unreal은 [feature/live-inventory-twin](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-inventory-twin)을 사용한다. [첫 설치와 통합 실행](twin_start.md)을 먼저 확인한다. 아래는 이미 실행 중인 서버에 에디터만 연결하는 절차다.
 - 노트북에서 관제도 실행한다면 같은 물리 로봇에 배차하는 서버는 한 대만 둔다.
   다른 PC에서 실행 중인 관제에 붙을 때는 [별도 PC의 SSH 포워딩 안내](pi_free_field.md)를
   따른다. Pi 접속과 관제 PC로의 SSH 접속은 별개다.
@@ -130,7 +143,7 @@ python3 -m vision.n02_camera --start --inventory-config n02.json --inventory-con
   `.env.twin`에는 필요한 로컬 토큰만 넣는다.
 
 ```powershell
-.\start-live-unreal.cmd --editor 'C:\Program Files\Epic Games\UE_5.7\Engine\Binaries\Win64\UnrealEditor.exe' --project '..\AGV-Live-Twin\agvSimulation.uproject' --settings .env.twin --web-port 8788
+.\start-live-unreal.cmd --mode connect --project '..\AGV-Twin\agvSimulation.uproject' --settings .env.twin --web-port 8788
 ```
 
 `Content/AGV/NewMap`에서 Play를 누른다. 관제의 트윈 연결 수가 증가하는지,

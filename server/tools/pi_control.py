@@ -82,7 +82,7 @@ def stop(process):
             process.wait()
 
 
-def run(live=False):
+def run(live=False, *, on_ready=None):
     args = ssh_args(dotenv_values(ROOT / '.env.pi', interpolate=False))
     check_ports()
     print('Pi MQTT 관제 · 실물 통합    ' if live else 'Pi MQTT 관제 · 조회 전용    ', args[-1], flush=True)
@@ -137,6 +137,8 @@ def run(live=False):
         else:
             raise RuntimeError('SSH 또는 관제 서버가 종료되었습니다.')
         print(url, '  이 창을 유지하세요. 종료는 Ctrl+C', flush=True)
+        if on_ready:
+            on_ready()
         while tunnel.poll() is None and server.poll() is None:
             time.sleep(0.5)
         raise RuntimeError('SSH 또는 관제 서버가 종료되었습니다. 연결 상태를 확인하고 다시 실행하세요.')

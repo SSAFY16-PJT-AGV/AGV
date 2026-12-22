@@ -1,5 +1,11 @@
 # 스마트 마트 물류 자동화 시스템
 
+[팀원 노트북에서 서버와 Unreal 함께 실행](server/docs/twin_start.md) · [팀 브랜치 27개 검토](server/docs/branch_review_20261222.md)
+
+서버는 `feature/live-inventory-control`, UE 5.7은 `feature/live-inventory-twin`을 사용합니다.
+두 프로젝트를 준비하고 `setup-live-twin.cmd`를 한 번 실행한 뒤
+`start-live-unreal.cmd --mode demo`로 관제 서버와 NewMap을 함께 시작합니다.
+
 **12월 22일 · 관제 웹에서 보관 수량과 보충할 고객 칸 지정**
 
 서버는 앞줄 관측과 줄별 장부를 분리합니다. Pi에 연결한 실제 웹캠의 연습 마커를
@@ -7,7 +13,7 @@ MQTT로 받아 SQLite에 기록했습니다. 선반 보정, 실물 집기·적�
 현장 확인이 필요합니다. 격리 브로커에서는 가상 장비로 N01 → N02 → N06 운반과
 트윈 메시지를 확인했습니다.
 
-[선입선출 예시와 실행법](server/docs/live_replenishment.md) · [관제탑 두 대 설정](server/examples/live_two_towers.json) · [카메라 보정](vision/README.md) · [연동 대상 Unreal 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-replenishment-twin)
+[선입선출 예시와 실행법](server/docs/live_replenishment.md) · [관제탑 두 대 설정](server/examples/live_two_towers.json) · [카메라 보정](vision/README.md) · [연동 대상 Unreal 브랜치](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-inventory-twin)
 
 ## 이전 실물 점검 기록 · 2026-12-21
 
