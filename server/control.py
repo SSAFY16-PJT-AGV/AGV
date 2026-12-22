@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from server.field_projection import field_view
 from server.live_inventory import LAYOUT, PRODUCT_SHELVES, SHIPPING_SLOTS
 from server.live_mqtt import _json as _mqtt_json
 from server.observation_access import require_local_observation_access
@@ -80,7 +81,9 @@ def status(request: Request):
     enabled = bool(mapping) and os.getenv('AGV_TWIN_WEBSOCKET') == '1'
     summary = service.snapshot()
     robots = []
-    for robot in sorted(mapping.keys() | summary['robots'].keys()):
+    station = getattr(app.state, 'field_station', None)
+    passive_ids = mapping.keys() | summary['robots'].keys() if station is None else set()
+    for robot in sorted(passive_ids):
         sample = service.twin_observation(robot)
         observation = sample['observation'] or {}
         received = sample['received_at']
@@ -107,6 +110,10 @@ def status(request: Request):
                              robots=robots)
     if live is not None:
         result['live'] = live.snapshot()
+    if station is not None:
+        field = field_view(station)
+        result.update(field_phase=field['phase'], robots=field['robots'],
+                      vision=dict(camera or {}, tracking=field['tracking']))
     check_file = os.getenv('AGV_JETSON_CHECK_FILE')
     if check_file:
         result['jetson_check'] = _jetson_check(Path(check_file))
@@ -143,6 +150,9 @@ async def vision_socket(ws: WebSocket):
     try:
         while True:
             observation = service.vision_snapshot()
+            station = getattr(ws.app.state, 'field_station', None)
+            if station is not None:
+                observation = dict(observation or {}, tracking=field_view(station)['tracking'])
             await ws.send_json({'type': 'vision.observation', 'data': observation})
             try:
                 interval = 0.2 if 'tracking' in observation else 0.5

@@ -2,16 +2,22 @@
 import os
 import time
 
+from server.field_projection import field_view
+
 
 def status(state):
     service = state.mqtt_service
     runtime = state.live_runtime
     online = service.snapshot()['ready'] and runtime is not None and runtime.mqtt.ready
-    tracking = (service.vision_snapshot() or {}).get('tracking') or {}
+    station = getattr(state, 'field_station', None)
+    if station is not None:
+        tracking = field_view(station)['tracking']
+    else:
+        tracking = (service.vision_snapshot() or {}).get('tracking') or {}
     rid = os.getenv('AGV_JETSON_01', 'physical-1')
     positions = [p for p in tracking.get('robots', []) if p.get('robot_id') == rid]
     camera = '신호 대기'
-    if online and positions:
+    if (station is not None or online) and positions:
         camera = '위치 수신 · ' + (positions[0].get('current_node') or '이동 중')
     elif online and any(r.get('robot_id') == rid for r in tracking.get('patch_readers', [])):
         camera = '영상 수신 · 패치 대기'

@@ -60,7 +60,8 @@ class TrackingProjection:
                 if self.sent.get(agv) == captured:
                     continue
                 messages.append(_message('robot.state', dict(
-                    agv_id=agv, mode='external', status=pose['source'], current_node=pose['current_node'],
+                    agv_id=agv, mode='external', status=pose.get('vehicle_status', pose['source']),
+                    current_node=pose['current_node'],
                     x=pose['x'], y=pose['y'], yaw=pose.get('yaw'), position_valid=True,
                     battery=None, battery_known=False)))
         for agv in self.sent.keys() - current.keys():

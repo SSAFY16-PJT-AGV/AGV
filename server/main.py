@@ -14,6 +14,7 @@ from server.twin_websocket import router as twin_router
 from server.control import router as control_router, vision_router
 from server.live_api import router as live_router
 from server.field_preview import router as preview_router
+from server.integrated_station import configured_station, router as station_router
 
 
 def load_live_runtime():
@@ -78,15 +79,21 @@ async def lifespan(app: FastAPI):
     app.state.sim_runtime = None
     app.state.sim_api_token = None
     app.state.live_runtime = None
+    app.state.field_station = None
+    station = None
     sim_runtime = None
     live_runtime = None
     try:
         live_runtime = load_live_runtime()
+        station = configured_station(live_runtime)
         if live_runtime is not None:
             if os.getenv('AGV_N02_CAMERA') == '1' and not live_runtime.robots:
                 live_runtime.practice_camera = mqtt_service.vision_snapshot
             live_runtime.start()
             app.state.live_runtime = live_runtime
+        if station is not None:
+            station.start()
+            app.state.field_station = station
         sim_config = load_sim_runtime()
         if sim_config is not None:
             sim_runtime, token = sim_config
@@ -95,10 +102,13 @@ async def lifespan(app: FastAPI):
             app.state.sim_api_token = token
         yield
     finally:
+        app.state.field_station = None
         app.state.sim_runtime = None
         app.state.sim_api_token = None
         app.state.live_runtime = None
         try:
+            if station is not None:
+                station.close()
             if sim_runtime is not None:
                 sim_runtime.stop()
         finally:
@@ -116,6 +126,7 @@ app.include_router(control_router)
 app.include_router(vision_router)
 app.include_router(live_router)
 app.include_router(preview_router)
+app.include_router(station_router)
 
 
 @app.get('/field/status')
@@ -142,13 +153,28 @@ def physical_recovery_observations(request: Request):
                             headers={"Cache-Control": "no-store"}) from None
 
 
+def robot_snapshot(state):
+    data = state.mqtt_service.snapshot()
+    station = getattr(state, 'field_station', None)
+    if station is None:
+        return data
+    report = station.status_snapshot()
+    link = report['robot']['link']
+    fresh = report['broker'] and link == 'ONLINE'
+    robots = dict(data['robots'])
+    robots[station.base.split('/')[1]] = dict(
+        state=report['last'] if fresh else None, state_received_live=fresh,
+        connection_report='online' if report['broker'] and link != 'OFFLINE' else 'offline',
+        connection_received_live=report['broker'] and report['last'] is not None)
+    return dict(data, robots=robots)
+
+
 @app.get("/robots")
 def robot_observations(request: Request):
     """Return historical MQTT observations, never an authorization to move."""
     require_local_observation_access(request)
     try:
-        service = request.app.state.mqtt_service
-        data = service.snapshot()
+        data = robot_snapshot(request.app.state)
         if (not isinstance(data, dict)
                 or type(data.get("connected")) is not bool
                 or type(data.get("ready")) is not bool
@@ -170,7 +196,7 @@ def robot_battery_observations(request: Request):
     """Summarize reported battery data without treating it as live evidence."""
     require_local_observation_access(request)
     try:
-        data = request.app.state.mqtt_service.snapshot()
+        data = robot_snapshot(request.app.state)
         if (not isinstance(data, dict)
                 or type(data.get("connected")) is not bool
                 or type(data.get("ready")) is not bool

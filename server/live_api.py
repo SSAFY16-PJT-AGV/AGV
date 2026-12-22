@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
+from server.field_projection import field_view
 from server.live_inventory import PlanConflict
 from server.live_risk import LiveRisk
 from server.live_twin import LiveTwinGap, TrackingProjection
@@ -92,10 +93,12 @@ async def stream_live_twin(websocket, runtime):
     # Use the same validated snapshot as the controller UI. Never override
     # registered robot telemetry, simulation sessions or dispatch-enabled runs.
     tracking = None
-    if (os.getenv('AGV_PASSIVE_PATCH') == '1'
+    station = getattr(websocket.app.state, 'field_station', None)
+    if ((station is not None or os.getenv('AGV_PASSIVE_PATCH') == '1')
             and getattr(runtime, 'robots', None) == {}
             and not runtime.twin.mapping and runtime.dispatch_enabled is False
-            and runtime.operation_logs.source == 'live' and runtime.practice_camera):
+            and runtime.operation_logs.source == 'live'
+            and (station is not None or runtime.practice_camera)):
         tracking = TrackingProjection()
     await websocket.accept()
     risk = LiveRisk(runtime, getattr(websocket.app.state, 'mqtt_service', None), tracking)
@@ -112,8 +115,10 @@ async def stream_live_twin(websocket, runtime):
                 await websocket.send_json(message)
             camera = None
             if tracking is not None:
-                snapshot = runtime.practice_camera() or {}
-                camera = snapshot.get('tracking')
+                if station is not None:
+                    camera = field_view(station)['tracking']
+                else:
+                    camera = (runtime.practice_camera() or {}).get('tracking')
                 for message in tracking.update(camera, time.time()):
                     await websocket.send_json(message)
             overlay = risk.update(camera)

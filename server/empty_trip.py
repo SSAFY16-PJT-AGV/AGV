@@ -102,6 +102,17 @@ class Service:
     def watching(self,now):
         return any(0<=now-t<.6 for t in self.watchers.values())
 
+    def status_snapshot(self):
+        """Use one instant for motion authority, display age and the last observation."""
+        with self.lock:
+            now = time.monotonic()
+            packet = self.m.frame(now)
+            robot = packet['robots'][0]
+            captured = None if robot['age'] is None else packet['sent_at'] - robot['age']
+            return dict(phase=self.m.phase, reason=self.m.reason, sent=self.m.sent, broker=self.link,
+                        editor=self.watching(now), last=self.m.last, robot=robot, captured_at=captured,
+                        **{k: packet[k] for k in ('route_check','replan','last_confirmed') if k in packet})
+
     def stop(self,reason):
         with self.lock:
             if self.m.phase in ('DONE','STOP','FAILED'):
@@ -177,12 +188,7 @@ def make_app(svc,port):
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
     @app.get('/status')
     def state():
-        with svc.lock:
-            now=time.monotonic()
-            packet=svc.m.frame(now)
-            return dict(phase=svc.m.phase,reason=svc.m.reason,sent=svc.m.sent,broker=svc.link,
-                        editor=svc.watching(now),last=svc.m.last,robot=packet['robots'][0],
-                        **{k:packet[k] for k in ('route_check','replan','last_confirmed') if k in packet})
+        return svc.status_snapshot()
 
     @app.post('/command')
     async def submit(request:Request):

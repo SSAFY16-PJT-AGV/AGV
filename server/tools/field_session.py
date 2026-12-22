@@ -1,9 +1,10 @@
-"""One operator console, with independent, observation-only service retries."""
+"""One operator console. Only observation services retry automatically."""
 from contextlib import ExitStack
 from dataclasses import dataclass
 import argparse
 import json
 import os
+from pathlib import Path
 import secrets
 import subprocess
 import sys
@@ -59,6 +60,20 @@ def server_cmd(port):
             '--port', str(port), '--no-proxy-headers', '--no-access-log', '--log-level', 'warning']
 
 
+def transit_environment(folder):
+    """Reject the wrong or a reused session before opening SSH. The API owns the session lock."""
+    path = Path(folder).resolve(strict=True)
+    config = json.loads((path / 'session.json').read_bytes())
+    if not isinstance(config, dict) or config.get('editor_port') != WEB:
+        raise ValueError(f'통합 관제에는 -TeamServe -EditorPort {WEB} 세션이 필요합니다.')
+    if any((path / name).exists() for name in ('STOP', 'local.key', 'submitted.json', 'arrivals.jsonl', 'broker.log')):
+        raise ValueError('이미 사용한 주행 세션입니다. 새 세션 폴더를 지정하세요.')
+    broker = Path(os.environ.get('AGV_TRANSIT_MOSQUITTO') or ROOT / '.venv/mqtt-tools/mosquitto.exe')
+    if not broker.is_file():
+        raise ValueError('AGV_TRANSIT_MOSQUITTO에 설치된 mosquitto.exe의 경로를 지정하세요.')
+    return {'AGV_TRANSIT_FOLDER': str(path), 'AGV_TRANSIT_MOSQUITTO': str(broker.resolve())}
+
+
 def viewer(port, token, live):
     env = editor_environment(os.environ, {'AGV_TWIN_UNREAL_TOKEN': token}, port)
     env.pop('AGV_OBSERVATION_API_TOKEN', None)
@@ -76,8 +91,11 @@ class Worker:
     due: float = 0
     started: float = 0
     delay: int = 1
+    restart: bool = True
 
     def retry(self, now, reason):
+        if not self.restart:
+            raise RuntimeError(f'[{self.name}] {reason} · 주행 서버는 자동 재시작하지 않습니다. 차량 상태를 확인하세요.')
         print(f'[{self.name}] {reason} · {self.delay}초 후 다시 연결합니다.', flush=True)
         self.due = now + self.delay
         self.delay = min(15, self.delay * 2)
@@ -102,13 +120,20 @@ class Worker:
         pi_control.stop(self.process)
 
 
-def services(mode, settings, env, token):
+def services(mode, settings, env, token, *, transit=None):
     children = local_env(env)
     sensor = [PY, '-B', '-u', '-m', 'server.tools.jetson_esp32', '--session']
     if mode == 'sensor':
         return [Worker('초음파', sensor + ['--sensor-only'], children)]
     tunnel = session_ssh.batch(pi_control.ssh_args(settings), env)
     api = server_env(env, token, robot=settings.get('AGV_JETSON_01', 'physical-1'))
+    if transit is not None:
+        if api['AGV_JETSON_01'] != 'physical-1':
+            raise ValueError('통합 주행 세션에는 physical-1을 등록하세요.')
+        api.update(transit)
+        # The AGV receiver already owns the Jetson camera. Start only the USB range reader.
+        return [Worker('Pi', tunnel, children), Worker('통합 관제', server_cmd(WEB), api, restart=False),
+                Worker('초음파', sensor, children)]
     camera = [PY, '-B', '-u', '-m', 'server.tools.jetson_patch', '--session', '--slot', '01']
     if settings.get('AGV_LOOP_FORWARD') == '1':
         camera.append('--loop-forward')
@@ -125,7 +150,7 @@ def dashboard_ready(port):
         return False
 
 
-def live(mode):
+def live(mode, *, transit=None):
     sensor_only = mode == 'sensor'
     settings = session_ssh.load_settings(sensor_only)
     if not sensor_only:
@@ -140,10 +165,13 @@ def live(mode):
     token = secrets.token_urlsafe(32)
     with ExitStack() as resources:
         env, agent = resources.enter_context(session_ssh.unlocked())
-        workers = services(mode, settings, env, token)
+        workers = services(mode, settings, env, token, transit=transit)
         for worker in workers:
             resources.callback(worker.stop)
-        print('이 창을 유지하세요. 종료는 Ctrl+C · 주행과 팔 명령은 보내지 않습니다.')
+        if transit is not None:
+            print('통합 관제 · 별도 주행 명령을 기다립니다. 차량 정지 후 Ctrl+C로 종료하세요.')
+        else:
+            print('이 창을 유지하세요. 종료는 Ctrl+C · 주행과 팔 명령은 보내지 않습니다.')
         pending = not sensor_only
         url = f'http://127.0.0.1:{WEB}/control/'
         if pending:
@@ -196,9 +224,12 @@ def execute(mode):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', nargs='?', choices=[m[0] for m in MODES.values()])
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('mode', nargs='?', choices=[m[0] for m in MODES.values()] + ['integrated'])
+    parser.add_argument('--transit-folder', type=Path, help='새 TeamServe 세션 폴더 (integrated 전용)')
     args = parser.parse_args()
+    if (args.mode == 'integrated') != (args.transit_folder is not None):
+        parser.error('통합 모드는 integrated --transit-folder 폴더 형식으로 실행하세요.')
     while True:
         mode = args.mode
         if mode is None:
@@ -212,7 +243,10 @@ def main():
                 continue
             mode = MODES[choice][0]
         try:
-            execute(mode)
+            if mode == 'integrated':
+                live('live', transit=transit_environment(args.transit_folder))
+            else:
+                execute(mode)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, TimeoutError) as exc:
             print(f'실행 중단 · {exc}', file=sys.stderr)
             if args.mode:

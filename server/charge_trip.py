@@ -177,7 +177,7 @@ class ChargeMission(Mission):
         self.replan = self.held_at = self.waiting = None
         self.stops.clear()
 
-    def _camera_hold(self):
+    def _camera_hold(self, msg):
         """Either MQTT topic may arrive first. Pair the state with its observation."""
         if self.phase == 'HOLDING':
             return True
@@ -189,6 +189,12 @@ class ChargeMission(Mission):
             # A patch unreachable from the last confirmed entry is different
             # from an overlapping split with no confirmed exit yet.
             self.hold('unresolved_patch')
+        elif (not _estimated(msg) and msg.get('next_node') is not None
+              and msg.get('braking_at') == msg.get('last_node') == self.releases[self.release]
+              and self.evidence.waypoint != msg['last_node']):
+            # A state may precede its camera observation on the other topic.
+            # The paired observation must actually identify this stop.
+            self.hold('route_conflict')
         else:
             return False
         return True
@@ -226,7 +232,7 @@ class ChargeMission(Mission):
             return True
         if self.phase in ROUTE_HOLD:
             raise ValueError('unexpected motion after route hold')
-        return status == 'MOVING' and self._camera_hold()
+        return status == 'MOVING' and self._camera_hold(msg)
 
     def _locate(self, msg):
         """A stopped camera observation can give us a route, never a movement permit."""
@@ -277,7 +283,7 @@ class ChargeMission(Mission):
         if self.phase in ROUTE_HOLD or (self.waiting is not None and self.evidence.conflict):
             self._locate(self.last)
             return
-        if self.last_seq == stage and self.last['status'] == 'MOVING' and self._camera_hold():
+        if self.last_seq == stage and self.last['status'] == 'MOVING' and self._camera_hold(self.last):
             return
         if self.phase == 'HOLDING' or self.evidence.conflict:
             return
@@ -566,6 +572,27 @@ class ChargeMission(Mission):
         return bool(incoming) and all(
             direction != ('fwd' if self.map.dir(e) == FWD else 'rev') for e in incoming)
 
+    def _braking_continuation(self, msg, stage):
+        """At the stop patch the navigator names the next map edge before the axle stops."""
+        node, nxt = self.releases[stage], msg['next_node']
+        number = msg.get('obs_id')
+        if (msg.get('braking_at') != node or self.map.kind(node) != 'patch'
+                or msg['edge'] != [node, nxt] or msg.get('pose') is not None
+                or stage in self.stops or self.waiting is not None
+                or not number or number < self.evidence.last_id or self.evidence.conflict):
+            return False
+        # _camera_hold checks the matching observation in either arrival order.
+        # Do not allow a reverse edge, a spur, or an arbitrary next node.
+        previous = self.order['nodes'][self.release_index - 1]
+        incoming = [e for e in self.map.edges_into(node) if self.map.edges[e]['from'] == previous]
+        if len(incoming) != 1:
+            return False
+        entry = incoming[0]
+        if msg.get('dir') != ('fwd' if self.map.dir(entry) == FWD else 'rev'):
+            return False
+        exits = self.map.next_edges(entry)
+        return len(exits) == 1 and self.map.edges[exits[0]]['to'] == nxt
+
     def _route_conflict(self):
         # Older receivers without a hold subscription cannot be stopped by
         # a scoped request. Preserve their existing fail-closed path.
@@ -623,6 +650,12 @@ class ChargeMission(Mission):
         if status == 'MOVING':
             route = self.order['nodes'][:self.release_index + 1]
             last, nxt, edge = msg['last_node'], msg['next_node'], msg['edge']
+            if last == self.releases[stage] and nxt is not None:
+                if not self._braking_continuation(msg, stage):
+                    return self._route_conflict()
+                # Still approaching. Neither arrival nor a grant to use the exit.
+                self.last_seq = stage
+                return
             # Only non-interpolated reports remain, including a pivot with no edge.
             index = route.index(last) if last in route else None
             valid = (index is not None and (nxt is None or route[index+1:index+2] == [nxt])
@@ -731,7 +764,7 @@ class ChargeService(Service):
                         route_check=self.m.route_check, replan=self.m.replan)) + '\n')
 
     def connect(self, host, port):
-        exe = Path(__file__).resolve().parents[1] / '.venv/mqtt-tools/mosquitto.exe'
+        exe = getattr(self, 'broker_path', None) or Path(__file__).resolve().parents[1] / '.venv/mqtt-tools/mosquitto.exe'
         if self.broker is not None and self.broker.poll() is None:
             raise RuntimeError('session broker already running')
         with (self.folder / 'broker.log').open('ab' if self.persistent else 'xb') as log:

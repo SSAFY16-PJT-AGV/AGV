@@ -24,7 +24,8 @@ def camera_files(root):
     defaults = {k: config[k] for k in ('line', 'patch')}
     linecam = ('import copy, cv2, numpy as np\nDEFAULT_CONFIG = %r\n' % defaults
                + _parts(path, ('merge_config', '_runs', 'Analysis', 'line_thresholds',
-                               '_offmat_sides', 'analyze', 'PatchTracker')))
+                               '_offmat_sides', '_patch_stripes', '_local_stem',
+                               '_boundary_patch', 'analyze', 'PatchTracker')))
     overrides = json.loads((folder / 'config/explore.json').read_text(encoding='utf-8'))
     settings = {k: overrides[k] for k in ('camera', 'line', 'patch') if k in overrides}
     data = json.dumps([hw, linecam, json.dumps(settings)]).encode('ascii')
