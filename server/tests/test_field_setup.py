@@ -60,6 +60,7 @@ class FieldSetupTests(unittest.TestCase):
         self.twin = self.root / 'AGV-Twin'
         self.project_file = self.twin / 'agvSimulation.uproject'
         self.dll = self.twin / 'Binaries/Win64/UnrealEditor-agvSimulation.dll'
+        self.stamp = self.dll.with_name('AGV-build.json')
         self.engine = self.root / 'Epic Games/UE_5.7/Engine'
         editor = self.engine / 'Binaries/Win64/UnrealEditor.exe'
         self.build = self.engine / 'Build/BatchFiles/Build.bat'
@@ -73,6 +74,8 @@ class FieldSetupTests(unittest.TestCase):
     def test_unreal_checks_assets_even_with_existing_dll(self):
         self.project()
         self.dll.touch()
+        inputs = setup._build_inputs(self.project_file, self.engine)
+        self.stamp.write_text(json.dumps(setup._build_stamp(inputs, self.dll)), encoding='utf-8')
         with self.assertRaisesRegex(RuntimeError, 'git lfs pull'):
             setup.ensure_unreal()
         with patch.object(setup, 'check_assets') as check:
@@ -80,7 +83,7 @@ class FieldSetupTests(unittest.TestCase):
             check.assert_called_once_with(self.twin)
         self.run.assert_not_called()
 
-    def test_unreal_builds_only_missing_module_and_verifies_result(self):
+    def test_unreal_builds_until_success_then_reuses_verified_module(self):
         self.project()
         self.build.parent.mkdir(parents=True)
         self.build.touch()
@@ -93,7 +96,51 @@ class FieldSetupTests(unittest.TestCase):
                  '-NoFASTBuild', '-NoSNDBS', '-MaxParallelActions=4'], cwd=self.twin)
             self.dll.touch()
             setup.ensure_unreal()
-            self.run.assert_called_once()
+            self.assertEqual(self.run.call_count, 2)
+            self.assertTrue(self.stamp.is_file())
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 2)
+
+    def test_unreal_rebuilds_on_source_removal_engine_change_or_replaced_module(self):
+        self.project()
+        self.build.parent.mkdir(parents=True)
+        self.build.touch()
+        # An old DLL without a successful-build stamp is not trusted.
+        self.dll.touch()
+        with patch.object(setup, 'check_assets'):
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 1)
+            source = self.twin / 'Source/agvSimulation/Private/Added.cpp'
+            source.write_text('void Test() {}', encoding='utf-8')
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 2)
+            source.unlink()
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 3)
+            (self.engine / 'Build/Build.version').write_text(
+                json.dumps(dict(MajorVersion=5, MinorVersion=7, PatchVersion=4)), encoding='utf-8')
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 4)
+            self.dll.write_bytes(b'replaced editor module')
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 5)
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 5)
+
+    def test_unreal_failed_refresh_invalidates_existing_success_stamp(self):
+        self.project()
+        self.build.parent.mkdir(parents=True)
+        self.build.touch()
+        self.dll.touch()
+        with patch.object(setup, 'check_assets'):
+            setup.ensure_unreal()
+            self.run.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, 'Visual Studio'):
+                setup.ensure_unreal(refresh=True)
+            self.assertFalse(self.stamp.exists())
+            self.run.return_value.returncode = 0
+            setup.ensure_unreal()
+            self.assertEqual(self.run.call_count, 3)
 
     def test_unreal_rejects_wrong_engine(self):
         self.project()

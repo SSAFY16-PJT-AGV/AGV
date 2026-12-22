@@ -366,6 +366,19 @@ bool AAGVDisplayShelf::SetObservedSlotProduct(
     return SetSlotProductInternal(SlotIndex, ProductType, !bLiveInventoryMode);
 }
 
+TSubclassOf<AAGVGrabbableObject> AAGVDisplayShelf::GetProductClass(EProductType ProductType) const
+{
+    const TSubclassOf<AAGVGrabbableObject>* ProductClass = ProductClasses.Find(ProductType);
+    if (!ProductClass || !(*ProductClass))
+    {
+        return TSubclassOf<AAGVGrabbableObject>();
+    }
+
+    const AAGVGrabbableObject* DefaultProduct = (*ProductClass)->GetDefaultObject<AAGVGrabbableObject>();
+    return IsValid(DefaultProduct) && DefaultProduct->GetProductType() == ProductType
+        ? *ProductClass : TSubclassOf<AAGVGrabbableObject>();
+}
+
 bool AAGVDisplayShelf::SetSlotProductInternal(
     int32 SlotIndex,
     EProductType ProductType,
@@ -403,29 +416,10 @@ bool AAGVDisplayShelf::SetSlotProductInternal(
         }
     }
 
-    // Find product blueprint
-    const TSubclassOf<AAGVGrabbableObject>* ProductClass =
-        ProductClasses.Find(ProductType);
-
-    if (!ProductClass || !(*ProductClass))
+    const TSubclassOf<AAGVGrabbableObject> ProductClass = GetProductClass(ProductType);
+    if (!ProductClass)
     {
-        UE_LOG(LogTemp, Warning,
-            TEXT("[%s] Product class not found: %d"),
-            *ShelfId,
-            static_cast<int32>(ProductType));
-
-        return false;
-    }
-
-    const AAGVGrabbableObject* DefaultProduct =
-        (*ProductClass)->GetDefaultObject<
-        AAGVGrabbableObject>();
-
-    if (!IsValid(DefaultProduct) ||
-        DefaultProduct->GetProductType() != ProductType)
-    {
-        UE_LOG(LogTemp, Warning,
-            TEXT("[%s] Product class type mismatch: %d"),
+        UE_LOG(LogTemp, Warning, TEXT("[%s] Invalid product class: %d"),
             *ShelfId, static_cast<int32>(ProductType));
         return false;
     }
@@ -437,7 +431,7 @@ bool AAGVDisplayShelf::SetSlotProductInternal(
 
     AAGVGrabbableObject* Product =
         GetWorld()->SpawnActor<AAGVGrabbableObject>(
-            *ProductClass,
+            ProductClass,
             Slots[SlotIndex]->GetComponentLocation(),
             Slots[SlotIndex]->GetComponentRotation(),
             SpawnParams

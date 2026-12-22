@@ -72,6 +72,37 @@ class LiveTwinApiTest(unittest.TestCase):
             self.check_accepted({})
             self.check_denied({'Origin': 'http://127.0.0.1:8000'})
 
+    def test_reconnected_peer_gets_current_cargo_and_slots_without_replayed_actions(self):
+        def complete(action, shelf, slot_id, carrying):
+            row = dict(slot_id=slot_id, state='empty' if action == 'load' else 'occupied',
+                       product_type=None if action == 'load' else 'milk')
+            self.twin.confirmed_task('physical-1', dict(type='task_result', action=action, result='done',
+                robot_session='session-1', event_id=action, order_id=action, shelf=shelf, slot=1,
+                slot_id=slot_id, item='milk', carrying=carrying,
+                shelf_state=dict(shelf=shelf, seen=True, slots=[row])))
+            self.twin.inventory_snapshot({'slots': [row]})
+            self.twin.robot_state('physical-1', dict(status='IDLE', map_id='mat_ssafy_v3@v0',
+                last_node=shelf, battery=None, carrying=carrying))
+
+        def reconnect(expected_cargo, expected_slots):
+            with self.http.websocket_connect(self.url) as socket:
+                messages = [socket.receive_json() for _ in range(3)]
+            self.assertEqual([message['type'] for message in messages],
+                             ['shelf.inventory', 'shelf.inventory', 'robot.state'])
+            self.assertEqual([(message['data']['shelf_id'], message['data']['occupied'])
+                              for message in messages[:2]], expected_slots)
+            self.assertTrue(messages[-1]['data']['position_valid'])
+            self.assertEqual(messages[-1]['data']['carrying'], expected_cargo)
+            self.assertFalse(any(message['type'] == 'robot.action' for message in self.twin.events_since()[1]))
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.twin.inventory_snapshot({'slots': [dict(slot_id=5, state='occupied', product_type='milk'),
+                                                   dict(slot_id=21, state='empty', product_type=None)]})
+            complete('load', 'N02', 5, 'milk')
+            reconnect('Milk', [('SHELF_MILK', False), ('SHELF_CUSTOMER', False)])
+            complete('unload', 'N06', 21, None)
+            reconnect(None, [('SHELF_MILK', False), ('SHELF_CUSTOMER', True)])
+
     def test_camera_only_patch_and_loss_visible_on_native_websocket(self):
         with patch.dict(os.environ, {'AGV_PASSIVE_PATCH': '1'}, clear=True):
             tracker = JetsonTracking()
@@ -94,9 +125,11 @@ class LiveTwinApiTest(unittest.TestCase):
                 self.assertEqual((data['x'], data['y']), tracker.layout.xy['N06'])
                 self.assertIsNone(data['yaw'])
                 self.assertFalse(data['battery_known'])
+                self.assertNotIn('carrying', data)
                 invalid = socket.receive_json()['data']
                 self.assertFalse(invalid['position_valid'])
                 self.assertNotIn('x', invalid)
+                self.assertNotIn('carrying', invalid)
 
     def test_no_replay_or_invented_position_during_signal_loss(self):
         with patch.dict(os.environ, {'AGV_PASSIVE_PATCH': '1'}, clear=True):

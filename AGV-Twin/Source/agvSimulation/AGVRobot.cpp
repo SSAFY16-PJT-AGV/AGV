@@ -367,6 +367,7 @@ void AAGVRobot::GrabObject()
     if (ObjectToGrab->bIsGrabbed)
     {
         HeldActor = ObjectToGrab;
+        bRestoredCargo = false;
         TargetActor = nullptr;
 
         if (IsValid(PlacementPreview))
@@ -473,6 +474,7 @@ bool AAGVRobot::ApplyExternalGrabSuccess(EProductType ProductType)
     }
 
     HeldActor = NearestObject;
+    bRestoredCargo = false;
 
     // 진열대 슬롯 상태 갱신
     for (TActorIterator<AAGVDisplayShelf> It(GetWorld()); It; ++It)
@@ -494,6 +496,79 @@ bool AAGVRobot::ApplyExternalGrabSuccess(EProductType ProductType)
     return true;
 }
 
+bool AAGVRobot::ClearExternalCargoVisual()
+{
+    // The observed product no longer belongs to this robot. Do not drop a stale
+    // visual into the scene or transfer it to an inferred shelf.
+    if (IsValid(HeldActor) && !HeldActor->Destroy())
+    {
+        return false;
+    }
+    HeldActor = nullptr;
+    bRestoredCargo = false;
+    if (IsValid(PlacementPreview))
+    {
+        PlacementPreview->HidePreview();
+    }
+    AimedShelf = nullptr;
+    AimedSlotIndex = INDEX_NONE;
+    return true;
+}
+
+bool AAGVRobot::RestoreExternalCargo(const TOptional<EProductType>& ProductType)
+{
+    if (MovementMode != EAGVMovementMode::External || !GetWorld() || !IsValid(GrabPoint))
+    {
+        return false;
+    }
+
+    if (!ProductType.IsSet())
+    {
+        return ClearExternalCargoVisual();
+    }
+    if (IsValid(HeldActor) && HeldActor->bIsGrabbed && HeldActor->GetProductType() == ProductType.GetValue())
+    {
+        bRestoredCargo = true;
+        return true;
+    }
+
+    TSubclassOf<AAGVGrabbableObject> ProductClass;
+    for (TActorIterator<AAGVDisplayShelf> It(GetWorld()); It; ++It)
+    {
+        if (IsValid(*It))
+        {
+            ProductClass = (*It)->GetProductClass(ProductType.GetValue());
+            if (ProductClass)
+            {
+                break;
+            }
+        }
+    }
+    if (!ProductClass)
+    {
+        return false;
+    }
+
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    AAGVGrabbableObject* Product = GetWorld()->SpawnActor<AAGVGrabbableObject>(
+        ProductClass, GrabPoint->GetComponentLocation(), GrabPoint->GetComponentRotation(), SpawnParams);
+    if (!IsValid(Product))
+    {
+        return false;
+    }
+    Product->Grab(GrabPoint);
+    if (!Product->bIsGrabbed || !ClearExternalCargoVisual())
+    {
+        Product->Destroy();
+        return false;
+    }
+
+    HeldActor = Product;
+    bRestoredCargo = true;
+    return true;
+}
+
 bool AAGVRobot::ApplyExternalGrabSuccessAtSlot(
     AAGVDisplayShelf* SourceShelf,
     int32 SlotIndex,
@@ -507,13 +582,17 @@ bool AAGVRobot::ApplyExternalGrabSuccessAtSlot(
 
     if (!GetWorld() ||
         !IsValid(GrabPoint) ||
-        !IsValid(SourceShelf))
+        !IsValid(SourceShelf) ||
+        SlotIndex < 0 || SlotIndex >= 4)
     {
         return false;
     }
 
-    // Prevent duplicate grabbing
-    if (IsValid(HeldActor))
+    // A reconnect state can already show the cargo before its exact slot
+    // action arrives. Only replace a visual restored from that observation.
+    const bool bMatchingRestoredCargo = bRestoredCargo && IsValid(HeldActor)
+        && HeldActor->GetProductType() == ProductType;
+    if (IsValid(HeldActor) && !bMatchingRestoredCargo)
     {
         UE_LOG(LogTemp, Warning,
             TEXT("[%s] Already holding a product"),
@@ -527,6 +606,11 @@ bool AAGVRobot::ApplyExternalGrabSuccessAtSlot(
 
     if (!IsValid(Product))
     {
+        if (bMatchingRestoredCargo)
+        {
+            bRestoredCargo = false;
+            return true; // The inventory snapshot already reflects the pick.
+        }
         UE_LOG(LogTemp, Warning,
             TEXT("[%s] GRAB FAILED: Empty slot"),
             *GetAGVId());
@@ -549,7 +633,11 @@ bool AAGVRobot::ApplyExternalGrabSuccessAtSlot(
         return false;
     }
 
-    // Attach product to AGV
+    // Attach the known source product, replacing the reconstructed visual.
+    if (bMatchingRestoredCargo && !ClearExternalCargoVisual())
+    {
+        return false;
+    }
     Product->Grab(GrabPoint);
 
     if (!Product->bIsGrabbed)
@@ -558,6 +646,7 @@ bool AAGVRobot::ApplyExternalGrabSuccessAtSlot(
     }
 
     HeldActor = Product;
+    bRestoredCargo = false;
 
     // Update shelf occupancy
     if (!SourceShelf->RemoveProductFromSlot(Product))
@@ -595,6 +684,7 @@ void AAGVRobot::ReleaseObject()
             AimedSlotIndex))
         {
             HeldActor = nullptr;
+            bRestoredCargo = false;
 
             if (IsValid(PlacementPreview))
             {
@@ -620,6 +710,7 @@ void AAGVRobot::ReleaseObject()
     // 진열대를 바라보지 않으면 바닥에 놓기
     HeldActor->Release();
     HeldActor = nullptr;
+    bRestoredCargo = false;
 
     if (IsValid(PlacementPreview))
     {
@@ -650,6 +741,7 @@ bool AAGVRobot::ApplyExternalReleaseSuccess()
     }
 
     HeldActor = nullptr;
+    bRestoredCargo = false;
 
     if (IsValid(PlacementPreview))
     {
@@ -750,6 +842,7 @@ bool AAGVRobot::ApplyExternalPlaceSuccess(
 
     // 적재 성공
     HeldActor = nullptr;
+    bRestoredCargo = false;
 
     if (IsValid(PlacementPreview))
     {
@@ -766,6 +859,32 @@ bool AAGVRobot::ApplyExternalPlaceSuccess(
         SlotIndex);
 
     return true;
+}
+
+bool AAGVRobot::ApplyExternalPlaceResult(AAGVDisplayShelf* TargetShelf,
+    int32 SlotIndex, EProductType ProductType)
+{
+    if (MovementMode != EAGVMovementMode::External || !IsValid(TargetShelf)
+        || !TargetShelf->CanAcceptProduct(ProductType, SlotIndex)
+        || (IsValid(HeldActor) && HeldActor->GetProductType() != ProductType))
+    {
+        return false;
+    }
+
+    // During reconnect an explicit empty-cargo observation or the inventory
+    // snapshot can already reflect this confirmed placement. Do not overwrite
+    // an occupied slot with a different product or spawn a duplicate.
+    AAGVGrabbableObject* Existing = TargetShelf->GetProductAtSlot(SlotIndex);
+    if (IsValid(Existing))
+    {
+        return !Existing->bIsGrabbed && Existing->GetProductType() == ProductType
+            && ClearExternalCargoVisual();
+    }
+    if (IsValid(HeldActor))
+    {
+        return ApplyExternalPlaceSuccess(TargetShelf, SlotIndex);
+    }
+    return TargetShelf->SetSlotProduct(SlotIndex, ProductType);
 }
 
 bool AAGVRobot::CanGrabObject() const

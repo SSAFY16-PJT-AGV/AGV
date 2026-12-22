@@ -61,6 +61,9 @@ public:
 
 private:
     TSharedPtr<IWebSocket> Socket;
+    // Each native live connection needs one authoritative cargo observation
+    // per robot. Subsequent successful action events own the animated transfer.
+    TSet<FString> InitializedCargo;
 
     void HandleMessage(const FString& Message);
 

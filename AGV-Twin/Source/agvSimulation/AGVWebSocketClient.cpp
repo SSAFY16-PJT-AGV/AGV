@@ -6,6 +6,7 @@
 #include "AGVGrabbableObject.h"
 #include "AGVDisplayShelf.h"
 #include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
 #include "EngineUtils.h"
@@ -121,6 +122,7 @@ void AAGVWebSocketClient::ConnectToServer()
     }
 
     bManualDisconnect = false;
+    InitializedCargo.Reset();
 
     if (GetWorld())
     {
@@ -598,6 +600,31 @@ void AAGVWebSocketClient::HandleMessage(
             else Robot->InvalidateExternalObservation();
         }
 
+        // Native live snapshots carry the authoritative product or explicit
+        // null. Passive tracking omits carrying entirely and must not clear it.
+        if (AGVLocal::IsLiveInventory() && !InitializedCargo.Contains(AGVId))
+        {
+            const TSharedPtr<FJsonValue>* Carrying = (*DataObject)->Values.Find(TEXT("carrying"));
+            if (Carrying && Carrying->IsValid())
+            {
+                TOptional<EProductType> Observed;
+                FString ProductName;
+                EProductType ProductType;
+                const bool bKnownEmpty = (*Carrying)->Type == EJson::Null;
+                const bool bKnownProduct = (*Carrying)->Type == EJson::String
+                    && (*Carrying)->TryGetString(ProductName)
+                    && TryParseProductType(ProductName, ProductType);
+                if (bKnownProduct)
+                {
+                    Observed = ProductType;
+                }
+                if ((bKnownEmpty || bKnownProduct) && Robot->RestoreExternalCargo(Observed))
+                {
+                    InitializedCargo.Add(AGVId);
+                }
+            }
+        }
+
         return;
     }
 
@@ -778,10 +805,21 @@ void AAGVWebSocketClient::HandleMessage(
                 return;
             }
 
-            bApplied = Robot->ApplyExternalPlaceSuccess(
-                TargetShelf,
-                SlotIndex
-            );
+            if (AGVLocal::IsLiveInventory() && (*DataObject)->HasField(TEXT("product_type")))
+            {
+                FString ProductTypeString;
+                EProductType ProductType;
+                if (!(*DataObject)->TryGetStringField(TEXT("product_type"), ProductTypeString)
+                    || !TryParseProductType(ProductTypeString, ProductType))
+                {
+                    return;
+                }
+                bApplied = Robot->ApplyExternalPlaceResult(TargetShelf, SlotIndex, ProductType);
+            }
+            else
+            {
+                bApplied = Robot->ApplyExternalPlaceSuccess(TargetShelf, SlotIndex);
+            }
         }
         else
         {
@@ -791,6 +829,19 @@ void AAGVWebSocketClient::HandleMessage(
             return;
         }
 
+        if (AGVLocal::IsLiveInventory())
+        {
+            if (bApplied)
+            {
+                InitializedCargo.Add(AGVId);
+            }
+            else
+            {
+                // A failed visual transfer can be repaired by the next
+                // authoritative robot state and independent inventory update.
+                InitializedCargo.Remove(AGVId);
+            }
+        }
         UE_LOG(LogTemp, Log,
             TEXT("[WebSocket] Action %s: AGV=%s, action=%s"),
             bApplied ? TEXT("applied") : TEXT("not applied"),

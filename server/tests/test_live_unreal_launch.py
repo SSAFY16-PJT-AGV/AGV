@@ -75,6 +75,23 @@ class LiveUnrealLaunchTest(unittest.TestCase):
             live_unreal.main([*args, '--editor', str(root)])
         self.assertEqual(self.launch.call_count, 2)
 
+    def test_default_project_prefers_bundled_and_accepts_sibling_checkout(self):
+        root = self.project.parent / 'AGV-One'
+        bundled = root / 'AGV-Twin/agvSimulation.uproject'
+        sibling = root.parent / 'AGV-Twin/agvSimulation.uproject'
+        bundled.parent.mkdir(parents=True)
+        sibling.parent.mkdir(parents=True)
+        sibling.touch()
+        args = ['--editor', str(self.editor)]
+        with patch.object(live_unreal, 'ROOT', root):
+            live_unreal.main(args)
+            self.assertEqual(self.launch.call_args.args[0][1], str(sibling))
+            bundled.touch()
+            live_unreal.main(args)
+            self.assertEqual(self.launch.call_args.args[0][1], str(bundled))
+            live_unreal.main([*args, '--project', str(self.project)])
+            self.assertEqual(self.launch.call_args.args[0][1], str(self.project))
+
     def test_demo_waits_for_broker_and_generates_one_shared_token(self):
         os.environ['AGV_TWIN_SHOW_OBSERVATIONS'] = '1'
         with patch('server.tools.live_continuous_demo.run') as demo:

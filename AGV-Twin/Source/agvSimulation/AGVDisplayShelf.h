@@ -47,6 +47,7 @@ public:
     bool HasReceivedInventoryObservation(int32 SlotIndex) const;
 
     bool SetObservedSlotProduct(int32 SlotIndex, EProductType ProductType);
+    TSubclassOf<AAGVGrabbableObject> GetProductClass(EProductType ProductType) const;
     void RecordInventoryObservation(int32 SlotIndex, bool bApplied);
     void ResetInventoryObservationReceipts();
 

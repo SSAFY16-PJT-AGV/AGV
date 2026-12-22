@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
+#include "Misc/Optional.h"
 #include "AGVRobot.generated.h"
 
 class UBoxComponent;
@@ -108,6 +109,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "AGV|External")
     bool ApplyExternalGrabSuccess(EProductType ProductType);
 
+    // Restore the reported cargo only; shelf inventory has its own authoritative feed.
+    bool RestoreExternalCargo(const TOptional<EProductType>& ProductType);
+
     bool ApplyExternalGrabSuccessAtSlot(
         AAGVDisplayShelf* SourceShelf,
         int32 SlotIndex,
@@ -122,6 +126,9 @@ public:
         AAGVDisplayShelf* TargetShelf,
         int32 SlotIndex
     );
+
+    bool ApplyExternalPlaceResult(AAGVDisplayShelf* TargetShelf,
+        int32 SlotIndex, EProductType ProductType);
 #pragma endregion
 
 #pragma region Protected
@@ -349,6 +356,9 @@ private:
 
     UPROPERTY()
     AAGVGrabbableObject* HeldActor = nullptr;
+
+    bool bRestoredCargo = false;
+    bool ClearExternalCargoVisual();
 
     UPROPERTY()
     AAGVGrabbableObject* TargetActor = nullptr;

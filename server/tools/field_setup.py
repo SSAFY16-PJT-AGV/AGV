@@ -1,5 +1,6 @@
 """Prepare the local Windows environment without starting any hardware."""
 from contextlib import contextmanager
+from hashlib import file_digest, sha256
 from importlib import metadata
 import json
 from pathlib import Path
@@ -84,8 +85,33 @@ def _build_project(project):
         folder.rmdir()
 
 
-def ensure_unreal():
-    """Validate the bundled project and build the editor module only if absent."""
+def _file_fingerprint(path):
+    if not path.is_file():
+        return None
+    with path.open('rb') as source:
+        return file_digest(source, 'sha256').hexdigest()
+
+
+def _build_inputs(project, engine):
+    """Fingerprint project build inputs and the selected engine installation."""
+    files = [project, engine / 'Build/Build.version',
+             engine / 'Binaries/Win64/UnrealEditor.modules']
+    for folder in ('Source', 'Config'):
+        files.extend(path for path in (project.parent / folder).rglob('*') if path.is_file())
+    digest = sha256()
+    for path in sorted(files):
+        digest.update(str(path).encode('utf-8') + b'\0')
+        digest.update((_file_fingerprint(path) or 'missing').encode('ascii') + b'\0')
+    return digest.hexdigest()
+
+
+def _build_stamp(inputs, dll):
+    return dict(inputs=inputs, dll=_file_fingerprint(dll),
+                modules=_file_fingerprint(dll.with_name('UnrealEditor.modules')))
+
+
+def ensure_unreal(*, refresh=False):
+    """Validate content and let Unreal Build Tool check changed build inputs."""
     from server.tools.live_unreal import _default_editor
 
     twin = ROOT / 'AGV-Twin'
@@ -107,18 +133,28 @@ def ensure_unreal():
         if (version.get('MajorVersion'), version.get('MinorVersion')) != (5, 7):
             raise RuntimeError('AGV_UE_ROOT가 Unreal Engine 5.7 설치 폴더인지 확인하세요.')
     dll = twin / 'Binaries/Win64/UnrealEditor-agvSimulation.dll'
-    if dll.is_file():
-        return
+    stamp = dll.with_name('AGV-build.json')
+    inputs = _build_inputs(project, engine)
+    if not refresh and dll.is_file():
+        try:
+            if json.loads(stamp.read_text(encoding='utf-8')) == _build_stamp(inputs, dll):
+                return
+        except (OSError, ValueError):
+            pass  # Missing or interrupted preparation must run Unreal Build Tool again.
+    stamp.unlink(missing_ok=True)
     build = engine / 'Build/BatchFiles/Build.bat'
     if not build.is_file():
         raise RuntimeError(f'Unreal 빌드 도구가 없습니다. UE 5.7 설치를 확인하세요. {build}')
-    print('Unreal 5.7 모듈을 처음 빌드합니다. 몇 분 걸릴 수 있습니다.', flush=True)
+    print('Unreal 5.7 모듈을 확인하고 필요한 변경을 빌드합니다.', flush=True)
     with _build_project(project) as source:
         result = subprocess.run([str(build), 'agvSimulationEditor', 'Win64', 'Development',
                                  f'-Project={source}', '-WaitMutex', '-NoXGE', '-NoUBA',
                                  '-NoFASTBuild', '-NoSNDBS', '-MaxParallelActions=4'], cwd=source.parent)
     if result.returncode or not dll.is_file():
         raise RuntimeError('Unreal 모듈 빌드 실패. Visual Studio의 C++ 게임 개발 도구와 위 로그를 확인하세요.')
+    if inputs != _build_inputs(project, engine):
+        raise RuntimeError('Unreal 빌드 중 소스가 변경되었습니다. 7번으로 다시 준비하세요.')
+    stamp.write_text(json.dumps(_build_stamp(inputs, dll)), encoding='utf-8')
 
 
 def main():
@@ -127,7 +163,7 @@ def main():
         if sys.argv[1:] == ['--setup-twin']:
             ensure_demo()
             _isolated('jetson-check-deps', 'paho-mqtt==1.6.1', 'paho/mqtt/client.py', '--no-deps')
-            ensure_unreal()
+            ensure_unreal(refresh=True)
             print('Unreal과 시연 환경을 준비했습니다. AGV.cmd로 실행하세요.')
     except (RuntimeError, OSError, ValueError) as exc:
         print(f'설치 오류 · {exc}', file=sys.stderr)

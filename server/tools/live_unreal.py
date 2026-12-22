@@ -27,6 +27,14 @@ def _default_editor():
     return editor
 
 
+def _default_project():
+    bundled = ROOT / 'AGV-Twin/agvSimulation.uproject'
+    sibling = ROOT.parent / 'AGV-Twin/agvSimulation.uproject'
+    if bundled.is_file() or not sibling.is_file():
+        return bundled
+    return sibling
+
+
 def editor_environment(source, settings, web_port):
     if type(web_port) is not int or not 1 <= web_port <= 65535:
         raise ValueError('invalid local control port')
@@ -119,7 +127,7 @@ def run_session(args, editor, project, settings):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--editor', type=Path)
-    parser.add_argument('--project', type=Path, default=ROOT.parent / 'AGV-Twin/agvSimulation.uproject')
+    parser.add_argument('--project', type=Path, default=_default_project())
     parser.add_argument('--mode', choices=('connect', 'demo', 'logistics', 'pi'), default='connect')
     parser.add_argument('--play', action='store_true', help='open NewMap directly in game mode when connecting')
     parser.add_argument('--show-observations', action='store_true',
