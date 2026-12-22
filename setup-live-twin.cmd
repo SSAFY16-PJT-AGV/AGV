@@ -16,11 +16,11 @@ if not exist "%BUILD%" (
     goto :failure
 )
 if not exist "%TWIN%\agvSimulation.uproject" (
-    echo Put feature/live-inventory-twin in AGV-Twin next to AGV-Server.
+    echo Put final/communication-unreal in AGV-Twin next to AGV-Server.
     goto :failure
 )
 if not exist "%TWIN%\Source\agvSimulation\Private\AGVLocalEndpoint.h" (
-    echo Wrong Unreal version. Use feature/live-inventory-twin.
+    echo Wrong Unreal version. Use final/communication-unreal.
     goto :failure
 )
 if not exist ".venv\Scripts\python.exe" (

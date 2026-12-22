@@ -27,11 +27,29 @@ def command(target, size):
             'cd "$HOME/AGV" && python3 -Bu -c ' + shlex.quote(bootstrap)]
 
 
-def decode(line, stamp):
+def decode(line, stamp, measure=None):
     result = json.loads(line.decode('ascii'))
+    if (measure is not None and isinstance(result, dict) and result.get('color') in COLORS
+            and type(result.get('line')) is bool and set(result) == {'color', 'line', 'outline'}):
+        outline = result.pop('outline')
+        if (not isinstance(outline, list) or len(outline) > 32
+                or not all(isinstance(p, list) and len(p) == 2 and all(
+                    type(n) is int and 0 <= n <= 1000 for n in p) for p in outline)):
+            raise ValueError('패치 외곽 좌표를 확인하세요.')
+    else:
+        outline = []
     if (not isinstance(result, dict) or set(result) != {'color', 'line'}
             or result['color'] not in COLORS + (None,) or type(result['line']) is not bool):
         raise ValueError('Jetson 패치 형식을 확인하세요.')
+    if measure is not None:
+        offset = measure(result['color'], outline, stamp)
+        if result['color'] in measure.headings:
+            # An unavailable distance is not a measurement at the node centre.
+            result['approach_mm'] = None
+            if offset is not None:
+                result['approach_mm'], result['lateral_mm'] = offset
+                if result['color'] != 'yellow':
+                    result['heading_deg'] = measure.headings[result['color']]
     return dict(result, map_id='mat_ssafy_v3@v0', captured_at=stamp)
 
 
@@ -47,28 +65,51 @@ def receive(pipe, prefix, on_tilt=None):
     raise RuntimeError('SSH 연결이 끝났거나 카메라 응답 시간이 초과됐어요. 다른 카메라 프로그램과 위 오류를 확인하세요.')
 
 
-def relay(ssh, client, robot, report, on_tilt=None):
+def relay(ssh, client, robot, report, on_tilt=None, measure=None):
     receive(ssh.stdout, b'AGV_READY', on_tilt)
     topic = 'vision/jetson/' + robot + '/patch'
     report('camera-ready')
     previous = None
+    last_range = None
+    layout = None
+    if measure is not None and len(measure.headings) > 1:
+        from server.map_tracking import DisplayMap
+        layout = DisplayMap()
     while True:
         start = time.monotonic()
         stamp = time.time()
-        ssh.stdin.write(b'NEXT\n')
+        ssh.stdin.write(b'RANGE\n' if measure is not None else b'NEXT\n')
         ssh.stdin.flush()
-        sample = decode(receive(ssh.stdout, b'AGV_PATCH '), stamp)
+        observation = receive(ssh.stdout, b'AGV_PATCH ')
         if time.monotonic() - start > 0.75:
             report('delay')
             if previous != 'delay':
                 print('카메라 응답 지연 · 이전 좌표를 숨깁니다.', flush=True)
                 previous = 'delay'
             continue
+        sample = decode(observation, stamp, measure)
+        if time.monotonic() - start > 0.75:
+            continue
         info = client.publish(topic, json.dumps(sample).encode('ascii'), qos=0, retain=False)
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError('Pi 관제 창과 MQTT 터널 연결을 확인하세요.')
         color, line = sample['color'], sample['line']
         report('patch' if color else 'line' if line else 'camera-only')
+        if layout and color:
+            distance = sample.get('approach_mm')
+            lateral = sample.get('lateral_mm')
+            key = (color, distance is not None)
+            if distance is not None:
+                if last_range is None or key != last_range[:2] or max(
+                        abs(distance - last_range[2]), abs(lateral - last_range[3])) >= 10:
+                    print('%s  |  차체 중심 기준 전방 %d mm · 오른쪽 %+d mm · 가정 방향 %d°' %
+                          (layout.colors[color], distance, lateral, measure.headings[color]), flush=True)
+                    last_range = (*key, distance, lateral)
+            elif last_range is None or key != last_range[:2]:
+                print('%s  |  거리 확인 중 · 위치 대기' % layout.colors[color], flush=True)
+                last_range = (*key, 0, 0)
+        else:
+            last_range = None
         if previous != (color, line):
             print('Jetson %s  |  선 %s  |  색 패치 %s' %
                   (robot, '검출' if line else '없음', color or '없음'), flush=True)
@@ -79,7 +120,15 @@ def relay(ssh, client, robot, report, on_tilt=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--slot', choices=['01', '02'], default='01')
-    slot = parser.parse_args().slot
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--n06-right', action='store_true',
+                        help='Jetson 1, fixed camera facing yellow from the right-hand bend only')
+    modes.add_argument('--loop-forward', action='store_true',
+                       help='Jetson 1, same mount and floor, outer loop N04 -> N05 -> N08 -> N06')
+    options = parser.parse_args()
+    slot = options.slot
+    if (options.n06_right or options.loop_forward) and slot != '01':
+        parser.error('차체 보정은 Jetson 1번 전용입니다.')
     settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
     robot = settings.get('AGV_JETSON_' + slot, 'physical-' + slot[-1])
     if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', robot or '') or robot.lower().startswith('sim-'):
@@ -88,6 +137,15 @@ def main():
     args = command(settings.get('JETSON_' + slot + '_SSH_TARGET'), len(source))
     stage = ROOT / '.venv' / ('jetson-' + slot + '.log')
     last = None
+    measure = None
+    if options.n06_right or options.loop_forward:
+        from server.tools.patch_range import RangeSession
+        purple = ROOT / 'data' / 'jetson-01-n04.json'
+        measure = RangeSession(stage.with_suffix('.range.json'), ROOT / 'data' / 'jetson-01-n06.json',
+                               loop_forward=options.loop_forward,
+                               purple_reference=purple if purple.is_file() else None)
+        print('차체 보정 · 보라 → 초록 → 하늘 → 노랑 → 빨강 → 파랑 → 분홍 → 주황 방향 전용'
+              if options.loop_forward else 'N06 보정 · 커브 쪽에서 노랑을 보는 자세 전용')
 
     def report(name):
         nonlocal last
@@ -96,6 +154,8 @@ def main():
             last = name
 
     def on_tilt(angles):
+        if measure is not None:
+            measure.tilt = angles[0]
         values = ['미확인' if a is None else '%g°' % a for a in angles]
         print('카메라 5번 · 현재 %s · 저장 %s (조회 전용)' % tuple(values), flush=True)
         stage.with_suffix('.tilt').write_text(json.dumps(angles), encoding='ascii')
@@ -122,7 +182,7 @@ def main():
             try:
                 ssh.stdin.write(source)
                 ssh.stdin.flush()
-                relay(ssh, client, robot, report, on_tilt)
+                relay(ssh, client, robot, report, on_tilt, measure)
             finally:
                 if ssh.poll() is None:
                     ssh.stdin.close()

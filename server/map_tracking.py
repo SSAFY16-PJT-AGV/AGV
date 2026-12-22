@@ -146,12 +146,28 @@ class JetsonTracking:
         """A camera-only reader is never evidence of a connected robot controller."""
         if not self.patch_ready or robot not in self.robots:
             return
-        if (not isinstance(data, dict) or set(data) != {'map_id', 'captured_at', 'color', 'line'}
+        if (not isinstance(data, dict)
+                or set(data) - {'approach_mm', 'lateral_mm', 'heading_deg'} != {'map_id', 'captured_at', 'color', 'line'}
                 or data['map_id'] != 'mat_ssafy_v3@v0'
                 or not _number(data['captured_at'], 0, 1e11)
                 or type(data['line']) is not bool
                 or (data['color'] is not None and
                     (not isinstance(data['color'], str) or data['color'] not in self.layout.colors))):
+            self.patches.pop(robot, None)
+            return
+        node = self.layout.colors.get(data['color'])
+        approach = data.get('approach_mm')
+        lateral = data.get('lateral_mm')
+        # The legacy J05 -> N06 calibration implicitly faces left.
+        heading = data.get('heading_deg', 180)
+        allowed = (90, -90) if node in ('N07', 'N08') else (0, 180)
+        if ('heading_deg' in data and (not node or approach is None or lateral is None
+                                       or type(heading) is not int or heading not in allowed)
+                or approach is not None and (type(approach) is not int or not 80 <= approach <= 420
+                                             or self.robots[robot] != 'AGV_01'
+                                             or 'heading_deg' not in data and node != 'N06')
+                or 'lateral_mm' in data and (approach is None or type(lateral) is not int
+                                             or not -120 <= lateral <= 120)):
             self.patches.pop(robot, None)
             return
         captured = data['captured_at']
@@ -163,12 +179,21 @@ class JetsonTracking:
             return
         self.last_patch[robot] = captured
         reader = dict(robot_id=robot, color=data['color'], line=data['line'])
-        node = self.layout.colors.get(data['color'])
         position = None
-        if node:
+        # Explicit null means the reader saw a colour but could not measure range.
+        if node and ('approach_mm' not in data or approach is not None):
             x, y = self.layout.xy[node]
             position = dict(robot_id=robot, agv_id=self.robots[robot], current_node=node,
                             x=x, y=y, yaw=None, source='patch', captured_at=captured)
+            if approach is not None:
+                # Forward is (ux, uy), right is (-uy, ux) in display coordinates.
+                ux, uy = {0: (1, 0), 180: (-1, 0), 90: (0, 1), -90: (0, -1)}[heading]
+                right = lateral or 0
+                position.update(x=round(x - (approach * ux - right * uy) / 1000, 6),
+                                y=round(y - (approach * uy + right * ux) / 1000, 6),
+                                yaw=float(heading), approach_mm=approach)
+                if lateral is not None:
+                    position['lateral_mm'] = lateral
         self.patches[robot] = (time.monotonic() + TTL - max(0, age), reader, position)
 
     def accept(self, robot, kind, value, retained):

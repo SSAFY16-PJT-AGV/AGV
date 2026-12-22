@@ -1,5 +1,6 @@
 """Native live WebSocket authentication and unavailable-state projection."""
 import os
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -8,7 +9,8 @@ from fastapi import FastAPI, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 from server.live_api import router as live_router
-from server.live_twin import LiveTwin
+from server.live_twin import LiveTwin, TrackingProjection
+from server.map_tracking import JetsonTracking, TTL
 from server.twin_websocket import router as native_router
 
 
@@ -69,6 +71,48 @@ class LiveTwinApiTest(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.check_accepted({})
             self.check_denied({'Origin': 'http://127.0.0.1:8000'})
+
+    def test_camera_only_patch_and_loss_visible_on_native_websocket(self):
+        with patch.dict(os.environ, {'AGV_PASSIVE_PATCH': '1'}, clear=True):
+            tracker = JetsonTracking()
+            tracker.patch_ready = True
+            colors = iter(['yellow', None])
+            def read():
+                color = next(colors)
+                tracker.accept_patch('physical-1', dict(map_id='mat_ssafy_v3@v0', color=color,
+                                                         line=True, captured_at=time.time()))
+                return {'tracking': tracker.snapshot(True)}
+            self.app.state.live_runtime = SimpleNamespace(
+                twin=LiveTwin({}), robots={}, operation_logs=SimpleNamespace(source='live'),
+                dispatch_enabled=False, practice_camera=read)
+            with self.http.websocket_connect(self.url) as socket:
+                msg = socket.receive_json()
+                self.assertEqual(msg['type'], 'robot.state')
+                data = msg['data']
+                self.assertTrue(data['position_valid'])
+                self.assertEqual((data['agv_id'], data['current_node']), ('AGV_01', 'N06'))
+                self.assertEqual((data['x'], data['y']), tracker.layout.xy['N06'])
+                self.assertIsNone(data['yaw'])
+                self.assertFalse(data['battery_known'])
+                invalid = socket.receive_json()['data']
+                self.assertFalse(invalid['position_valid'])
+                self.assertNotIn('x', invalid)
+
+    def test_no_replay_or_invented_position_during_signal_loss(self):
+        with patch.dict(os.environ, {'AGV_PASSIVE_PATCH': '1'}, clear=True):
+            projection = TrackingProjection()
+            tracker = JetsonTracking()
+            tracker.patch_ready = True
+            now = time.time()
+            tracker.accept_patch('physical-1', dict(map_id='mat_ssafy_v3@v0', color='orange',
+                                                     line=False, captured_at=now))
+            snap = tracker.snapshot(True)
+            self.assertEqual(projection.update(dict(snap, map_id='wrong'), now), [])
+            self.assertEqual(projection.update(snap, now)[0]['data']['current_node'], 'N01')
+            self.assertEqual(projection.update(snap, now + .1), [])
+            expired = projection.update(snap, now + TTL + .01)
+            self.assertFalse(expired[0]['data']['position_valid'])
+            self.assertEqual(projection.update(None, now + 2), [])
 
 
 if __name__ == '__main__':

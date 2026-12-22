@@ -7,7 +7,32 @@ import sys
 COLORS = ('orange', 'blue', 'red', 'purple', 'green', 'yellow', 'pink', 'skyblue')
 
 
-def read_patch(image, analyze, tracker, cfg):
+def patch_outline(image, color, cfg):
+    """Normalized convex outline only. The camera frame stays on the Jetson."""
+    import cv2
+    import numpy as np
+    pc = cfg['patch']
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    h, w = hsv.shape[:2]
+    mask = np.zeros((h, w), np.uint8)
+    for low, high in pc['colors'][color]:
+        mask |= cv2.inRange(hsv, (low, pc['s_min'], pc['v_min']), (high, 255, 255))
+    # A black crossing separates the coloured square into several components.
+    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
+    parts = [c for c in contours if cv2.contourArea(c) > w * h * 0.003]
+    if not parts:
+        return []
+    hull = cv2.convexHull(np.concatenate(parts))
+    if cv2.contourArea(hull) < w * h * .05:
+        return []
+    poly = cv2.approxPolyDP(hull, max(1., min(w, h) * .006), True)
+    if not 3 <= len(poly) <= 32:
+        return []
+    return [[int(round(1000. * x / (w - 1))), int(round(1000. * y / (h - 1)))]
+            for x, y in poly.reshape(-1, 2)]
+
+
+def read_patch(image, analyze, tracker, cfg, measure=False):
     analysis = analyze(image, cfg)
     tracker.update(analysis)
     color = tracker.active if tracker.active in COLORS else None
@@ -17,7 +42,10 @@ def read_patch(image, analyze, tracker, cfg):
               if weight >= cfg['patch']['on_frac']]
     if len(strong) > 1 or (strong and color != strong[0]):
         color = None
-    return dict(color=color, line=line)
+    report = dict(color=color, line=line)
+    if measure and color is not None and color in cfg['patch']['colors']:
+        report['outline'] = patch_outline(image, color, cfg)
+    return report
 
 
 def main():
@@ -49,13 +77,14 @@ def main():
         print('AGV_READY', flush=True)
         while True:
             signal.alarm(15)
-            if sys.stdin.buffer.readline(8) != b'NEXT\n':
+            request = sys.stdin.buffer.readline(8)
+            if request not in (b'NEXT\n', b'RANGE\n'):
                 break
             signal.alarm(10)
             frame = camera.read()
             if frame is None:
                 raise RuntimeError('Jetson camera returned no frame')
-            report = read_patch(frame, analyze, tracker, cfg)
+            report = read_patch(frame, analyze, tracker, cfg, request == b'RANGE\n')
             print('AGV_PATCH ' + json.dumps(report), flush=True)
     finally:
         camera.close()

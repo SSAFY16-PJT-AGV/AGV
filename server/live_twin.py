@@ -10,7 +10,7 @@ import threading
 import time
 from collections import deque
 
-from server.map_tracking import DisplayMap, TTL, robot_mapping
+from server.map_tracking import DisplayMap, MAP_ID, TTL, robot_mapping
 from server.team_shelf_order_slots import PRODUCT_MARKERS
 
 
@@ -32,6 +32,43 @@ def _slot(slot_id):
 
 def _message(kind, data):
     return {'type': kind, 'schema_version': '1.0', 'data': data}
+
+
+class TrackingProjection:
+    """Project JetsonTracking snapshots per viewer, separate from dispatch state."""
+
+    def __init__(self):
+        self.mapping = robot_mapping()
+        self.sent = {}
+
+    def update(self, tracking, now):
+        current = {}
+        messages = []
+        if tracking and tracking.get('map_id') == MAP_ID and tracking.get('state') == 'live':
+            # JetsonTracking already handles color lookup, official state precedence
+            # and monotonic expiry. A line detection alone never enters robots.
+            for pose in tracking.get('robots', []):
+                agv = self.mapping.get(pose.get('robot_id'))
+                captured = pose.get('captured_at')
+                if (not agv or agv != pose.get('agv_id') or agv in current
+                        or pose.get('source') not in ('patch', 'node', 'pose')
+                        or type(captured) not in (int, float) or not -.25 <= now - captured < TTL
+                        or not all(type(pose.get(k)) in (int, float) and math.isfinite(pose[k])
+                                   for k in ('x', 'y'))):
+                    continue
+                current[agv] = captured
+                if self.sent.get(agv) == captured:
+                    continue
+                messages.append(_message('robot.state', dict(
+                    agv_id=agv, mode='external', status=pose['source'], current_node=pose['current_node'],
+                    x=pose['x'], y=pose['y'], yaw=pose.get('yaw'), position_valid=True,
+                    battery=None, battery_known=False)))
+        for agv in self.sent.keys() - current.keys():
+            messages.append(_message('robot.state', dict(
+                agv_id=agv, mode='external', status='stale', current_node='', position_valid=False,
+                battery=None, battery_known=False)))
+        self.sent = current
+        return messages
 
 
 def inventory_message(row):

@@ -1,0 +1,9 @@
+{
+  "view": "AGV_01:N01->N04",
+  "tilt_deg": 24.8,
+  "projected_mm": 259,
+  "chassis_to_crossing_mm": [
+    100,
+    150
+  ]
+}

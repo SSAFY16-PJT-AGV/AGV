@@ -74,6 +74,110 @@ class PassiveTopicTests(unittest.TestCase):
         self.send('agv/physical-1/conn', b'offline')
         self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N05')
 
+    def test_calibrated_yellow_approach_uses_display_metres_only(self):
+        for index, (mm, x) in enumerate(((420, 1.913), (135, 1.628), (80, 1.573))):
+            self.wall.return_value = 100 + index
+            self.read(color='yellow', approach_mm=mm)
+            self.assertEqual(self.tracking()['robots'], [
+                dict(robot_id='physical-1', agv_id='AGV_01', current_node='N06', source='patch',
+                     x=x, y=0.868, yaw=180.0, approach_mm=mm, captured_at=100 + index)])
+        self.assertEqual(self.service.snapshot()['robots'], {})
+        self.assertIsNone(self.service.twin_observation('physical-1')['observation'])
+        self.send('agv/physical-1/state', dict(status='IDLE', last_node='N01', map_id='mat_ssafy_v3@v0'))
+        self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N01')
+
+    def test_lateral_offset_and_interrupted_line_on_calibrated_camera(self):
+        for index, (lateral, y) in enumerate(((-120, 0.748), (-40, 0.828), (0, 0.868), (120, 0.988))):
+            self.wall.return_value = 100 + index
+            self.read(color='yellow', line=False, approach_mm=300, lateral_mm=lateral)
+            self.assertEqual(self.tracking()['robots'], [
+                dict(robot_id='physical-1', agv_id='AGV_01', current_node='N06', source='patch',
+                     x=1.793, y=y, yaw=180.0, approach_mm=300, lateral_mm=lateral, captured_at=100 + index)])
+        self.read(color='yellow', line=False, approach_mm=None, captured_at=103.1)
+        self.assertEqual(self.tracking()['robots'], [])
+        self.assertEqual(self.tracking()['patch_readers'], [dict(robot_id='physical-1', color='yellow', line=False)])
+
+    def test_calibrated_heading_projects_forward_and_right_on_all_patch_colours(self):
+        cases = [('orange', 'N01', 0, 0.266, 0.108), ('blue', 'N02', 180, 0.543, 0.908),
+                 ('red', 'N03', 0, 0.493, 0.828), ('purple', 'N04', 180, 1.456, 0.188),
+                 ('green', 'N05', 180, 1.806, 0.188), ('yellow', 'N06', 0, 1.293, 0.828),
+                 ('pink', 'N07', 90, 0.188, 0.308), ('skyblue', 'N08', -90, 1.794, 0.708)]
+        for index, (color, node, heading, x, y) in enumerate(cases):
+            with self.subTest(color=color):
+                self.wall.return_value = 100 + index
+                self.read(color=color, heading_deg=heading, approach_mm=200, lateral_mm=40)
+                pose, = self.tracking()['robots']
+                self.assertEqual((pose['current_node'], pose['x'], pose['y'], pose['yaw']),
+                                 (node, x, y, heading))
+                self.assertEqual((pose['approach_mm'], pose['lateral_mm']), (200, 40))
+        self.assertEqual(self.service.snapshot()['robots'], {})
+
+    def test_heading_requires_the_full_calibration_and_correct_axis_on_agv_01(self):
+        base = dict(color='blue', approach_mm=200, lateral_mm=0, heading_deg=0)
+        for changes in (dict(robot='physical-2'), dict(color=None), dict(color='pink'),
+                        dict(color='skyblue', heading_deg=180), dict(heading_deg=-90),
+                        dict(color='yellow', heading_deg=90), dict(heading_deg=False),
+                        dict(heading_deg=0.0), dict(heading_deg='0'), dict(heading_deg=None),
+                        dict(heading_deg=45), dict(approach_mm=None), dict(lateral_mm=121),
+                        dict(approach_mm=79)):
+            with self.subTest(changes=changes):
+                self.read(**dict(base, **changes))
+                self.assertFalse(self.tracking()['patch_readers'])
+                self.assertFalse(self.tracking()['robots'])
+        for missing in base.keys() - {'color'}:
+            with self.subTest(missing=missing):
+                self.read(**{k: v for k, v in base.items() if k != missing})
+                self.assertFalse(self.tracking()['patch_readers'])
+                self.assertFalse(self.tracking()['robots'])
+
+    def test_explicit_unknown_approach_hides_pose_while_legacy_patch_remains_unchanged(self):
+        self.read(color='yellow', approach_mm=120)
+        self.read(color='yellow', approach_mm=None, captured_at=100.1)
+        data = self.tracking()
+        self.assertEqual((data['state'], data['robots']), ('waiting', []))
+        self.assertEqual(data['patch_readers'], [dict(robot_id='physical-1', color='yellow', line=True)])
+        self.read(color='yellow', captured_at=100.2)
+        self.assertEqual(self.tracking()['robots'], [
+            dict(robot_id='physical-1', agv_id='AGV_01', current_node='N06', source='patch',
+                 x=1.493, y=0.868, yaw=None, captured_at=100.2)])
+
+    def test_invalid_approaches_never_fall_back_to_node_position(self):
+        for bad in (79, 421, 0, -1, True, 100.0, '100', [], {}):
+            with self.subTest(approach=bad):
+                self.connect()
+                self.read(color='yellow', approach_mm=100)
+                self.read(color='yellow', approach_mm=bad, captured_at=100.1)
+                self.assertEqual(self.tracking()['robots'], [])
+                self.assertEqual(self.tracking()['patch_readers'], [])
+        for bad in (dict(robot='physical-2'), dict(color='blue'), dict(extra=0)):
+            with self.subTest(context=bad):
+                self.read(**{'color': 'yellow', 'approach_mm': 100, 'captured_at': 100.2, **bad})
+                self.assertEqual(self.tracking()['robots'], [])
+                self.assertEqual(self.tracking()['patch_readers'], [])
+
+    def test_lateral_requires_valid_approach_and_bounded_integer(self):
+        for offset in (-121, 121, 5.5, '0', False, None, []):
+            with self.subTest(lateral=offset):
+                self.read(color='yellow', approach_mm=300, lateral_mm=offset)
+                self.assertEqual(self.tracking()['patch_readers'], [])
+        self.read(color='yellow', lateral_mm=0)
+        self.assertEqual(self.tracking()['patch_readers'], [])
+        self.read(color='yellow', approach_mm=None, lateral_mm=0)
+        self.assertEqual(self.tracking()['patch_readers'], [])
+
+    def test_approach_uses_mapped_id_and_never_refreshes_expired_or_retained_pose(self):
+        with patch.dict(os.environ, AGV_JETSON_01='tank', AGV_JETSON_02='physical-1'):
+            self.service = MqttService('localhost', 1883, client=self.client)
+        self.connect()
+        self.read('physical-1', color='yellow', approach_mm=300)
+        self.read('tank', color='yellow', approach_mm=300, retained=True)
+        self.assertEqual(self.tracking()['robots'], [])
+        self.read('tank', color='yellow', approach_mm=300)
+        self.assertEqual(self.tracking()['robots'][0]['agv_id'], 'AGV_01')
+        self.clock.return_value += 2
+        self.read('tank', color='yellow', approach_mm=300)
+        self.assertEqual(self.tracking()['robots'], [])
+
     def test_expiry_out_of_order_and_replay_after_loss(self):
         self.read(captured_at=99.2)
         self.clock.return_value = 10.3

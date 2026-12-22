@@ -3,13 +3,14 @@ import asyncio
 import secrets
 import os
 import re
+import time
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from server.live_inventory import PlanConflict
-from server.live_twin import LiveTwinGap
+from server.live_twin import LiveTwinGap, TrackingProjection
 from server.observation_access import require_local_observation_access
 from server.operation_log_api import create_log_router
 
@@ -87,6 +88,14 @@ async def stream_live_twin(websocket, runtime):
     if not hasattr(websocket.app.state, 'twin_peers'):
         websocket.app.state.twin_peers = set()
     peers = websocket.app.state.twin_peers
+    # Use the same validated snapshot as the controller UI. Never override
+    # registered robot telemetry, simulation sessions or dispatch-enabled runs.
+    tracking = None
+    if (os.getenv('AGV_PASSIVE_PATCH') == '1'
+            and getattr(runtime, 'robots', None) == {}
+            and not runtime.twin.mapping and runtime.dispatch_enabled is False
+            and runtime.operation_logs.source == 'live' and runtime.practice_camera):
+        tracking = TrackingProjection()
     await websocket.accept()
     peers.add(id(websocket))
     revision = None
@@ -99,6 +108,10 @@ async def stream_live_twin(websocket, runtime):
                 return
             for message in messages:
                 await websocket.send_json(message)
+            if tracking is not None:
+                snapshot = runtime.practice_camera() or {}
+                for message in tracking.update(snapshot.get('tracking'), time.time()):
+                    await websocket.send_json(message)
             try:
                 event = await asyncio.wait_for(websocket.receive(), timeout=0.1)
                 if event['type'] == 'websocket.disconnect':

@@ -13,8 +13,8 @@ Windows x64, Python 3.12와 `py` 실행기, Unreal Engine 5.7, Visual Studio 202
 ```powershell
 git lfs install
 $repo = 'https://github.com/SSAFY16-PJT-AGV/AGV.git'
-git clone --depth 1 -b feature/live-inventory-control $repo AGV-Server
-git clone --depth 1 -b feature/live-inventory-twin $repo AGV-Twin
+git clone --depth 1 -b final/communication $repo AGV-Server
+git clone --depth 1 -b final/communication-unreal $repo AGV-Twin
 git -C AGV-Twin lfs pull
 git clone --depth 1 -b feature/server-logistics-and-logging $repo AGV-Logistics
 Set-Location AGV-Server
@@ -56,7 +56,7 @@ PI_MQTT_PORT=1883
 .\start-live-unreal.cmd --mode connect --play --show-observations --web-port 8788 --settings .env.twin
 ```
 
-Windows에서 `--mode pi`와 위의 `--show-observations` 연결은 팀 관제의 `/control/status`를 1초마다 읽습니다. Unreal 왼쪽 아래의 `Practice tags only`는 우유·휴지·계란·주스의 마커 검출 수입니다. 3초 이상 지난 값을 숨깁니다. `Last check`는 Jetson의 마지막 진단 수신 시각과 주문 칸 번호입니다. 60초가 지나면 `Past check`로 표시합니다. 이 두 줄은 선반 재고와 로봇 위치, 운반 성공 로그에 영향을 주지 않습니다. 데모 모드에서는 이 표시를 끕니다.
+Windows에서 `--mode pi`와 위의 `--show-observations` 연결은 팀 관제의 `/control/status`를 1초마다 읽습니다. Unreal 왼쪽 아래의 `Practice tags only`는 우유·휴지·계란·주스의 마커 검출 수입니다. 3초 이상 지난 값을 숨깁니다. Jetson 1번의 최근 위치와 수신 경과 시간은 [통신 최종 안내](communication_final.md)에 따라 확인합니다. 수신 점검 기록은 관제 웹에서 확인합니다. 데모 모드에서는 이 표시를 끕니다.
 
 ## 4. Jetson 주문 수신 점검 · 비구동
 
@@ -71,7 +71,7 @@ Windows에서 `--mode pi`와 위의 `--show-observations` 연결은 팀 관제�
 3. 앞뒤로 우유가 5개면 첫 등록은 5개입니다. 신뢰할 수 있는 집기 결과가 도착하면 잔량 4개로 차감합니다. 같은 마커가 계속 보여도 반복 차감되지 않습니다. 손으로 수량을 바꾼 경우 웹에서 해당 줄을 다시 맞춥니다.
 4. 피킹 직후 다음 물품이 즉시 밀려오면 카메라가 빈칸을 확인하기 어렵습니다. 다음 물품을 잠시 멈추거나 별도 센서로 확인해야 합니다. 실물 로봇 배차에는 작업용 그리퍼 코드와 현장 보정이 추가로 필요합니다.
 
-[실물 재고와 FIFO 절차](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/live-inventory-control/server/docs/live_replenishment.md) · [검토한 팀 브랜치 27개](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/live-inventory-control/server/docs/branch_review_20261222.md)
+[실물 재고와 FIFO 절차](https://github.com/SSAFY16-PJT-AGV/AGV/blob/final/communication/server/docs/live_replenishment.md) · [검토한 팀 브랜치 27개](https://github.com/SSAFY16-PJT-AGV/AGV/blob/final/communication/server/docs/branch_review_20261222.md)
 
 ## 검증 범위
 
