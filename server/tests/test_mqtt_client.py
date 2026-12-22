@@ -125,6 +125,45 @@ class MqttServiceTest(unittest.TestCase):
         self.client.on_subscribe(self.client, None, 17, [reason(), reason(True)], None)
         self.assertFalse(self.service.snapshot()['ready'])
 
+    def test_running_receiver_retries_subscription_with_backoff(self):
+        def subscribe(topics):
+            self.client.subscriptions.append(topics)
+            return 0, 16 + len(self.client.subscriptions)
+
+        self.client.subscribe = subscribe
+        with patch('server.subscription_retry.threading.Timer') as timer:
+            self.service.start()
+            self.client.on_connect(self.client, None, None, reason(), None)
+            self.client.on_subscribe(self.client, None, 17, [reason(), reason(True)], None)
+            self.assertFalse(self.service.snapshot()['ready'])
+            delay, retry = timer.call_args.args
+            self.assertEqual(delay, 1)
+            timer.return_value.start.assert_called_once()
+            retry()
+            self.assertEqual(len(self.client.subscriptions), 2)
+            self.client.on_subscribe(self.client, None, 17, [reason(), reason()], None)
+            self.assertFalse(self.service.snapshot()['ready'])
+            self.client.on_subscribe(self.client, None, 18, [reason(), reason()], None)
+            self.assertTrue(self.service.snapshot()['ready'])
+            self.service.stop()
+
+    def test_failed_request_retries_and_disconnect_cancels_pending_timer(self):
+        with patch('server.subscription_retry.threading.Timer') as timer, \
+                patch.object(self.client, 'subscribe', side_effect=[OSError(), (1, 17)]) as subscribe:
+            self.service.start()
+            self.client.on_connect(self.client, None, None, reason(), None)
+            delay, retry = timer.call_args.args
+            self.assertEqual(delay, 1)
+            retry()
+            self.assertFalse(self.service.snapshot()['ready'])
+            delay, retry = timer.call_args.args
+            self.assertEqual(delay, 2)
+            self.client.on_disconnect(self.client, None, None, reason(), None)
+            timer.return_value.cancel.assert_called_once()
+            retry()
+            self.assertEqual(subscribe.call_count, 2)
+            self.service.stop()
+
     def test_subscribe_failure_does_not_escape_the_network_callback(self):
         def fail(_):
             raise OSError('disconnected during subscribe')

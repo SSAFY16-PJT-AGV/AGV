@@ -123,12 +123,31 @@ class LiveMqttTest(unittest.TestCase):
             'agv/physical-1/conn': 1, 'agv/physical-1/state': 0, 'agv/physical-1/event': 1,
             'agv/physical-1/task': 1, 'agv/physical-1/shelf': 1, 'vision/shelf/N02': 1})
         self.deliver(packet('vision/shelf/N02', camera_frame()))
+        self.deliver(packet('agv/physical-1/task', task_result()))
         self.assertFalse(self.received)
+        self.assertFalse(self.receiver.acks)
         self.receiver.grant()
         self.assertTrue(self.service.ready)
         self.deliver(packet('vision/shelf/N02', camera_frame()))
         self.assertEqual(self.received[0], ('vision', 'N02', camera_frame(), self.service.generation))
         self.assertEqual(self.receiver.acks[-1], (5, 1))
+
+    def test_observation_only_receiver_drops_and_acknowledges_pre_ready_camera_frames(self):
+        receiver = FakeClient('receiver')
+        reports = []
+        service = LiveMqtt('127.0.0.1', 1883, {}, {'N02': 'camera-02'}, enabled=True,
+                           security=(None, None, None), client_factory=lambda _: receiver,
+                           on_message=lambda *args: reports.append(args), on_disconnect=lambda _: None)
+        self.addCleanup(service.stop)
+        service.start()
+        receiver.on_message(receiver, None, packet('vision/shelf/N02', camera_frame(), mid=4))
+        receiver.on_message(receiver, None, packet('agv/physical-1/task', task_result(), mid=5))
+        self.assertFalse(reports)
+        self.assertEqual(receiver.acks, [(4, 1)])
+        receiver.grant()
+        receiver.on_message(receiver, None, packet('vision/shelf/N02', camera_frame(), mid=6))
+        self.assertEqual(reports, [('vision', 'N02', camera_frame(), service.generation)])
+        self.assertEqual(receiver.acks, [(4, 1), (6, 1)])
 
     def test_existing_robot_retained_connection_is_delivered_after_suback_only(self):
         self.deliver(packet('agv/physical-1/conn', b'online', retain=True, mid=7))
@@ -151,6 +170,41 @@ class LiveMqttTest(unittest.TestCase):
         self.receiver.on_connect(self.receiver, None, None, reason(), None)
         self.receiver.grant()
         self.assertFalse(self.received)
+
+    def test_rejected_suback_retries_without_using_partial_reports(self):
+        with patch('server.subscription_retry.threading.Timer') as timer, \
+                patch.object(self.receiver, 'subscribe', return_value=(0, 33)) as subscribe:
+            grants = [reason(qos) for _topic, qos in self.receiver.subscriptions]
+            rejected = list(grants)
+            rejected[0] = reason(128)
+            self.deliver(packet('agv/physical-1/conn', b'online', retain=True))
+            self.receiver.on_subscribe(self.receiver, None, 32, rejected, None)
+            self.assertFalse(self.service.ready)
+            delay, retry = timer.call_args.args
+            self.assertEqual(delay, 1)
+            self.assertTrue(self.receiver.connected)
+            self.deliver(packet('agv/physical-1/conn', b'offline', retain=True))
+            retry()
+            subscribe.assert_called_once_with(self.receiver.subscriptions)
+            self.receiver.on_subscribe(self.receiver, None, 32, grants, None)
+            self.assertFalse(self.service.ready)
+            self.receiver.on_subscribe(self.receiver, None, 33, grants, None)
+            self.assertTrue(self.service.ready)
+            self.assertFalse(self.received)
+            self.deliver(packet('agv/physical-1/conn', b'online'))
+            self.assertEqual(self.received, [('conn', 'physical-1', 'online', self.service.generation)])
+
+    def test_incomplete_suback_retry_is_cancelled_on_stop(self):
+        with patch('server.subscription_retry.threading.Timer') as timer, \
+                patch.object(self.receiver, 'subscribe') as subscribe:
+            self.receiver.on_subscribe(self.receiver, None, 32, [], None)
+            self.assertFalse(self.service.ready)
+            delay, retry = timer.call_args.args
+            self.assertEqual(delay, 1)
+            self.service.stop()
+            timer.return_value.cancel.assert_called_once()
+            retry()
+            subscribe.assert_not_called()
 
     def test_invalid_live_allowed_packet_revokes_previous_evidence(self):
         invalid = []
@@ -190,13 +244,14 @@ class LiveMqttTest(unittest.TestCase):
         self.deliver(packet('agv/physical-1/task', task_result()))
         self.assertEqual([row[0] for row in self.received], ['state', 'conn', 'task'])
 
-    def test_suback_downgrade_or_failed_durable_callback_disconnects(self):
+    def test_suback_downgrade_stays_unready_and_failed_durable_callback_disconnects(self):
         requested = [reason(qos) for _topic, qos in self.receiver.subscriptions]
         requested[0] = reason(0) if requested[0].value == 1 else reason(128)
         self.receiver.on_subscribe(self.receiver, None, 32, requested, None)
         self.assertFalse(self.service.ready)
-        self.assertFalse(self.receiver.connected)
-        self.receiver.connected = True
+        self.assertTrue(self.receiver.connected)
+        with self.assertRaises(LivePublishError):
+            self.service.publish_order('physical-1', field_order())
         self.receiver.on_connect(self.receiver, None, None, reason(), None)
         self.receiver.grant()
 
@@ -206,6 +261,7 @@ class LiveMqttTest(unittest.TestCase):
         self.service._on_packet = fail
         self.deliver(packet('vision/shelf/N02', camera_frame()))
         self.assertFalse(self.service.ready)
+        self.assertFalse(self.receiver.connected)
         self.assertFalse(self.receiver.acks)
 
     def test_remote_live_broker_requires_authenticated_tls(self):

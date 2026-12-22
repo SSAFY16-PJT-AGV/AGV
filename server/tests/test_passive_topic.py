@@ -74,6 +74,15 @@ class PassiveTopicTests(unittest.TestCase):
         self.send('agv/physical-1/conn', b'offline')
         self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N05')
 
+    def test_delayed_official_state_cannot_replace_a_fresh_patch(self):
+        self.read(color='red')
+        state = dict(status='IDLE', last_node='N01', map_id='mat_ssafy_v3@v0', robot_session='boot')
+        self.send('agv/physical-1/state', dict(state, ts=1))
+        self.send('agv/physical-1/state', dict(state, ts=100.3))
+        self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N03')
+        self.send('agv/physical-1/state', dict(state, ts=99.9))
+        self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N01')
+
     def test_calibrated_yellow_approach_uses_display_metres_only(self):
         for index, (mm, x) in enumerate(((420, 1.913), (135, 1.628), (80, 1.573))):
             self.wall.return_value = 100 + index

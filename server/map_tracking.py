@@ -20,9 +20,15 @@ BENDS = {('N05', 'N08'): 'J04', ('N08', 'N06'): 'J05',
 
 
 def robot_mapping():
-    ids = [os.getenv('AGV_JETSON_0%d' % i, 'physical-%d' % i) for i in (1, 2)]
-    if len(set(ids)) != 2 or any(not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', rid)
-                                 or rid.lower().startswith('sim-') for rid in ids):
+    first = os.getenv('AGV_JETSON_01', 'physical-1')
+    second = os.getenv('AGV_JETSON_02')
+    ids = [first]
+    # A one-click field session configures only slot 1. If its actual MQTT ID
+    # is physical-2, leave the unconfigured second slot unmapped.
+    if second is not None or first != 'physical-2':
+        ids.append(second if second is not None else 'physical-2')
+    if len(set(ids)) != len(ids) or any(not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', rid)
+                                        or rid.lower().startswith('sim-') for rid in ids):
         raise ValueError('Expected two distinct Jetson ids (AGV_JETSON_01, AGV_JETSON_02)')
     return dict(zip(ids, ('AGV_01', 'AGV_02')))
 
@@ -135,9 +141,15 @@ class JetsonTracking:
         self.reset()
 
     def reset(self):
+        self.reset_official()
+        self.reset_patches()
+
+    def reset_official(self):
         self.samples = {}
         self.sequence = {}
         self.offline = set()
+
+    def reset_patches(self):
         self.patch_ready = False
         self.patches = {}
         self.last_patch = {}
@@ -209,6 +221,8 @@ class JetsonTracking:
         if retained or robot in self.offline:
             return
         session, ts = value.get('robot_session'), value.get('ts')
+        received_at = time.time()
+        captured_at = received_at
         if ts is not None:
             if (not _number(ts, 0, 1e11) or (session is not None and
                     (not isinstance(session, str) or not 1 <= len(session) <= 128))):
@@ -217,11 +231,16 @@ class JetsonTracking:
             previous = self.sequence.get(robot)
             if previous is not None and session == previous[0] and ts <= previous[1]:
                 return  # A duplicate must not refresh an expired position.
+            # State timestamps are Unix seconds (and optional on older
+            # robots). Never give a delayed state a fresh receipt timestamp.
+            if not -0.25 <= received_at - ts < TTL:
+                return
             self.sequence[robot] = (session, ts)
+            captured_at = ts
         position = self.layout.project(value)
         if position:
-            position.update(robot_id=robot, agv_id=self.robots[robot], captured_at=time.time())
-        self.samples[robot] = (time.monotonic(), position)
+            position.update(robot_id=robot, agv_id=self.robots[robot], captured_at=captured_at)
+        self.samples[robot] = (time.monotonic() - max(0, received_at - captured_at), position)
 
     def invalidate(self, robot):
         if robot in self.robots:

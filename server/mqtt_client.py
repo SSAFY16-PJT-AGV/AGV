@@ -19,6 +19,7 @@ from server.mqtt_security import configure_mqtt_client, read_mqtt_security
 from server.ultrasonic_risk import DistanceFilter
 from server import n02_vision
 from server.map_tracking import JetsonTracking, robot_mapping
+from server.subscription_retry import SubscriptionRetry
 
 # Temporary defensive limits; agree on operational limits with the team.
 MAX_PAYLOAD_BYTES = 256 * 1024
@@ -94,7 +95,9 @@ class MqttService:
         self._connected = False
         self._ready = False
         self._stopped = False
+        self._running = False
         self._pending_mid = None
+        self._subscription_retry = SubscriptionRetry(self._lock, self._retry_subscription)
         self._robots = {}
         self._twin_revisions = {}
         self._twin_received_at = {}
@@ -116,17 +119,22 @@ class MqttService:
     def start(self):
         with self._lock:
             self._stopped = False
-        if os.getenv('AGV_FIELD_SESSION') == '1' and self.host == '127.0.0.1':
-            # Keep the local dashboard available even while the Pi is booting.
-            self.client.reconnect_delay_set(1, 5)
-            self.client.connect_async(self.host, self.port, keepalive=15)
-        elif self.client.connect(self.host, self.port, keepalive=60) != mqtt.MQTT_ERR_SUCCESS:
-            raise RuntimeError('MQTT connection could not be initiated')
+            self._running = True
         try:
+            if os.getenv('AGV_FIELD_SESSION') == '1' and self.host == '127.0.0.1':
+                # Keep the local dashboard available even while the Pi is booting.
+                self.client.reconnect_delay_set(1, 5)
+                self.client.connect_async(self.host, self.port, keepalive=15)
+            elif self.client.connect(self.host, self.port, keepalive=60) != mqtt.MQTT_ERR_SUCCESS:
+                raise RuntimeError('MQTT connection could not be initiated')
             result = self.client.loop_start()
             if result != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError('MQTT network loop could not be started')
         except Exception:
+            with self._lock:
+                self._running = False
+                self._stopped = True
+            self._mark_disconnected()
             self.client.disconnect()
             raise
         return self
@@ -134,6 +142,7 @@ class MqttService:
     def stop(self):
         with self._lock:
             self._stopped = True
+            self._running = False
         self._mark_disconnected()
         try:
             self.client.disconnect()
@@ -193,6 +202,7 @@ class MqttService:
             self._connected = False
             self._ready = False
             self._pending_mid = None
+            self._subscription_retry.reset()
             self._risk.clear()
             self._risk_filters.clear()
             for observation in self._robots.values():
@@ -208,39 +218,59 @@ class MqttService:
             if self._stopped:
                 return
             self._connected = True
-            try:
-                topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
-                if self._risk_enabled:
-                    topics.append((f'agv/{self._risk_robot or "+"}/risk_sensor', 0))
-                if self._vision:
-                    topics.append((n02_vision.TOPIC, 1))
-                if self._tracking and self._tracking.passive:
-                    topics.append(('vision/jetson/+/patch', 0))
-                result, mid = client.subscribe(topics)
-            except OSError:
-                self._mark_disconnected()
-                print('[MQTT] subscription request failed', flush=True)
-                return
-            if result == mqtt.MQTT_ERR_SUCCESS:
-                self._pending_mid = mid
-            else:
-                print('[MQTT] subscription request failed', flush=True)
+            self._subscribe(client)
+
+    def _subscribe(self, client):
+        topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
+        if self._risk_enabled:
+            topics.append((f'agv/{self._risk_robot or "+"}/risk_sensor', 0))
+        if self._vision:
+            topics.append((n02_vision.TOPIC, 1))
+        if self._tracking and self._tracking.passive:
+            topics.append(('vision/jetson/+/patch', 0))
+        try:
+            result, mid = client.subscribe(topics)
+        except OSError:
+            result = mqtt.MQTT_ERR_UNKNOWN
+        if result == mqtt.MQTT_ERR_SUCCESS:
+            self._pending_mid = mid
+        else:
+            print('[MQTT] subscription request failed', flush=True)
+            if self._running:
+                self._subscription_retry.schedule()
+
+    def _retry_subscription(self):
+        if self._running and self._connected and self._pending_mid is None:
+            self._subscribe(self.client)
 
     def _on_subscribe(self, client, userdata, mid, reason_codes, properties):
         with self._lock:
-            if not self._connected or mid != self._pending_mid:
+            if not self._connected or self._pending_mid is None or mid != self._pending_mid:
                 return
             self._pending_mid = None
             required = 3 if self._risk_enabled else 2
             passive = self._tracking is not None and self._tracking.passive
             complete = len(reason_codes) == required + int(self._vision is not None) + int(passive)
             self._ready = complete and all(not code.is_failure for code in reason_codes[:required])
+            if not self._ready:
+                self._risk.clear()
+                self._risk_filters.clear()
+                if self._tracking:
+                    self._tracking.reset_official()
             if self._vision:
                 self._vision.ready = complete and not reason_codes[required].is_failure
+                if not self._vision.ready:
+                    self._vision.reset()
             if passive:
                 self._tracking.patch_ready = complete and not reason_codes[-1].is_failure
-            if not self._ready:
+                if not self._tracking.patch_ready:
+                    self._tracking.reset_patches()
+            if complete and all(not code.is_failure for code in reason_codes):
+                self._subscription_retry.reset()
+            else:
                 print('[MQTT] subscription rejected', flush=True)
+                if self._running:
+                    self._subscription_retry.schedule()
 
     def vision_snapshot(self):
         with self._lock:

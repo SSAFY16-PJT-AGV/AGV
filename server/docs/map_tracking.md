@@ -39,7 +39,7 @@ Jetson의 검은 선 주행과 색 패치 인식이 위치 정보의 출처다. 
 {"map_id":"warehouse_01","state":"live","robots":[{"agv_id":"AGV_01","robot_id":"physical-1","current_node":"N01","source":"node","captured_at":1770000000.125,"x":0.466,"y":0.148,"yaw":null}]}
 ```
 
-- `captured_at`은 PC가 상태를 수신한 Unix 초다. 각 차량은 새 실시간 상태를 받아야 표시된다. 1.2초 초과, 연결 해제, 오류, 미지원 맵이면 위치를 숨긴다. 다른 상태는 waiting, stale, disconnected, invalid이며 robots는 비어 있다.
+- `captured_at`은 상태의 `ts`(Unix 초)를 사용하며 이를 보고하지 않는 구형 로봇은 PC 수신 시각을 사용한다. 로봇과 PC의 시계를 동기화해야 한다. 1.2초 이상 지연되거나 PC보다 0.25초 넘게 앞선 보고는 위치를 갱신하지 않는다. 만료, 연결 해제, 오류, 미지원 맵이면 위치를 숨긴다. 다른 상태는 waiting, stale, disconnected, invalid이며 robots는 비어 있다.
 - `node`는 마지막 보고 노드, `patch`는 색으로 대응한 지점, `pose`는 Jetson 진행률로 트윈 경로에서 계산한 추정 위치다. 단위는 m이며 yaw는 +x에서 +y로 도는 방향이 양수인 각도(도)다. 방향 미보고 시 null이다.
 - `mat_ssafy_v3@v0`은 같은 이름의 노드에 대응한다. 트윈의 곡선과 실물 도안이 달라 구간 진행률을 트윈 선분 길이에 따라 옮긴다. `mat_ssafy_v2@v0`은 공통인 6색 패치와 해당 목적지만 지원한다. 미확인 분기점은 표시하지 않는다.
 
@@ -55,5 +55,5 @@ PC가 SSH로 색과 검은 선 유무만 받아 Pi의 `vision/jetson/{robot_id}/
 
 색은 지도에 있는 소문자 8개 또는 null이다. 위치는 카메라가 바라보는 색 패치의 중심이다.
 차체 중심이나 자세의 실측값은 아니다. 검은 선만 보이면 위치를 비우고 연결 상태만 보여 준다.
-주행 상태가 동시에 들어오면 주행 상태를 우선한다. 관제의 tracking.patch_readers에는
+유효하고 최근인 주행 상태가 동시에 들어오면 주행 상태를 우선한다. 관제의 tracking.patch_readers에는
 수신 중인 reader의 robot_id, color, line만 표시한다.

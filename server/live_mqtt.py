@@ -16,6 +16,7 @@ import paho.mqtt.client as mqtt
 from server.field_robot_contract import validate_field_robot_order
 from server.mqtt_security import configure_mqtt_client, read_mqtt_security
 from server.order_publisher import _payload, _validate_json
+from server.subscription_retry import SubscriptionRetry
 from server.team_shelf_order_slots import PRODUCT_MARKERS
 
 
@@ -222,6 +223,7 @@ class LiveMqtt:
         self._ready = threading.Event()
         self._generation = 0
         self._pending_mid = None
+        self._subscription_retry = SubscriptionRetry(self._lock, self._retry_subscription)
         self._early_conn = {}
         self._attempts = set()
 
@@ -281,6 +283,7 @@ class LiveMqtt:
                 return None
             self._connected = False
             self._pending_mid = None
+            self._subscription_retry.reset()
             self._early_conn.clear()
             self._ready.clear()
             self._generation += 1
@@ -313,31 +316,42 @@ class LiveMqtt:
             self._generation += 1
             self._connected = True
             self._ready.clear()
-            try:
-                result, mid = client.subscribe(self._subscriptions)
-            except Exception:
-                result = mqtt.MQTT_ERR_UNKNOWN
-            if result == mqtt.MQTT_ERR_SUCCESS:
-                self._pending_mid = mid
-                return
-        self._break_connection(client)
+            self._subscribe(client)
+
+    def _subscribe(self, client):
+        try:
+            result, mid = client.subscribe(self._subscriptions)
+        except Exception:
+            result = mqtt.MQTT_ERR_UNKNOWN
+        if result == mqtt.MQTT_ERR_SUCCESS:
+            self._pending_mid = mid
+        else:
+            self._subscription_retry.schedule()
+
+    def _retry_subscription(self):
+        if self._receiver is not None and self._connected and self._pending_mid is None:
+            self._subscribe(self._receiver)
 
     def _subscribed_callback(self, client, _userdata, mid, reasons, _properties):
-        reports = None
         with self._lock:
-            if client is not self._receiver or not self._connected or mid != self._pending_mid:
+            if (client is not self._receiver or not self._connected or self._pending_mid is None
+                    or mid != self._pending_mid):
                 return
             self._pending_mid = None
-            if (len(reasons) == len(self._subscriptions)
-                    and all(not reason.is_failure and reason.value == qos
-                            for reason, (_topic, qos) in zip(reasons, self._subscriptions))):
-                reports = tuple(self._early_conn.items())
+            if (len(reasons) != len(self._subscriptions)
+                    or any(reason.is_failure or reason.value != qos
+                           for reason, (_topic, qos) in zip(reasons, self._subscriptions))):
+                # There has been no ready generation on this connection yet.
+                # Drop partial early reports and re-request on the same socket
+                # instead of disconnecting Paho's reconnecting receiver loop.
                 self._early_conn.clear()
-                generation = self._generation
-                self._ready.set()
-        if reports is None:
-            self._break_connection(client)
-            return
+                self._subscription_retry.schedule()
+                return
+            reports = tuple(self._early_conn.items())
+            self._early_conn.clear()
+            generation = self._generation
+            self._ready.set()
+            self._subscription_retry.reset()
         try:
             for robot, value in reports:
                 self._on_packet('conn', robot, value, generation)
@@ -385,7 +399,12 @@ class LiveMqtt:
                     self._ack(client, message)
                     return
             # Other retained data is historical, not a live observation.
-            if client is self._receiver and message.retain is True:
+            # Read-only field mode has no robot work to reconcile. Discard
+            # pre-ready camera frames with ACKs so repeated partial SUBACKs
+            # cannot fill the broker's QoS 1 in-flight window.
+            if (client is self._receiver and (message.retain is True
+                    or not self.robots and topic is not None and topic[0] == 'vision'
+                    and type(message.qos) is int and message.qos == 1)):
                 self._ack(client, message)
             return
         try:

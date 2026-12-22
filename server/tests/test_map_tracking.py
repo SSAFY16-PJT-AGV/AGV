@@ -63,6 +63,21 @@ class MapTrackingTests(unittest.TestCase):
                 os.environ['AGV_JETSON_02'] = invalid
                 MqttService('localhost', 1883, client=FakeClient())
 
+    def test_one_click_slot_01_can_use_physical_2_without_a_duplicate_default(self):
+        os.environ.update(AGV_JETSON_01='physical-2', AGV_PASSIVE_PATCH='0', AGV_RISK_PHYSICAL='1')
+        self.client = FakeClient()
+        self.service = MqttService('localhost', 1883, client=self.client)
+        self.client.on_connect(self.client, None, None, reason(), None)
+        self.client.on_subscribe(self.client, None, 17, [reason()] * 4, None)
+        self.state('physical-1')
+        self.state('physical-2')
+        robot, = self.tracking()['robots']
+        self.assertEqual((robot['robot_id'], robot['agv_id']), ('physical-2', 'AGV_01'))
+        self.assertIn(('agv/physical-2/risk_sensor', 0), self.client.subscriptions[0])
+        os.environ['AGV_JETSON_02'] = 'physical-2'
+        with self.assertRaises(ValueError):
+            MqttService('localhost', 1883, client=FakeClient())
+
     def test_last_node_without_pose_and_server_receipt_time(self):
         before = time.time()
         self.state()
@@ -160,16 +175,31 @@ class MapTrackingTests(unittest.TestCase):
                 self.assertEqual(self.service.vision_snapshot()['counts'], [2, 0, 0, 1])
 
     def test_late_and_duplicate_reports_do_not_refresh_a_session(self):
-        with patch('server.mqtt_client.time.monotonic', return_value=10) as clock:
+        with patch('time.time', return_value=100) as wall, \
+                patch('server.mqtt_client.time.monotonic', return_value=10) as clock:
             self.state(robot_session='boot-1', ts=100)
             clock.return_value = 11.1
+            wall.return_value = 101.1
             self.state(robot_session='boot-1', ts=99, last_node='N02')
             self.state(robot_session='boot-1', ts=100)
             self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N01')
             clock.return_value = 11.3
+            wall.return_value = 101.3
             self.assertEqual(self.tracking()['robots'], [])
-            self.state(robot_session='boot-2', ts=1, last_node='N02')
+            self.state(robot_session='boot-2', ts=101.3, last_node='N02')
             self.assertEqual(self.tracking()['robots'][0]['current_node'], 'N02')
+
+    def test_sender_timestamp_controls_age_and_expiry(self):
+        with patch('time.time', return_value=100), patch('time.monotonic', return_value=10) as clock:
+            self.state(ts=98.7)
+            self.state(ts=100.3)
+            self.assertEqual(self.tracking()['robots'], [])
+            self.state(ts=99.5)
+            self.assertEqual(self.tracking()['robots'][0]['captured_at'], 99.5)
+            clock.return_value = 10.6
+            self.assertEqual(len(self.tracking()['robots']), 1)
+            clock.return_value = 10.8
+            self.assertEqual(self.tracking()['robots'], [])
 
     def test_offline_and_broker_disconnect_hide_poses(self):
         self.state()
