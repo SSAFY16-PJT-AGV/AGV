@@ -1,0 +1,41 @@
+# Unreal Engine
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+
+# Visual Studio
+.vs/
+.vscode/
+.idea/
+*.sln
+*.suo
+*.VC.db
+*.VC.opendb
+
+# Build outputs
+Build/*
+
+# Keep necessary build resources
+!Build/
+!Build/**/*.ico
+!Build/**/*.png
+
+# Python
+__pycache__/
+.venv/
+venv/
+*.pyc
+
+# Test state
+agv_test_progress.json
+
+# OS
+Thumbs.db
+.DS_Store
+
+# AGV Operation Log - SQLite runtime data
+operation_logs.db
+operation_logs.db-journal
+operation_logs.db-wal
+operation_logs.db-shm

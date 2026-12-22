@@ -1,12 +1,19 @@
-# 통신 최종 · 스마트 마트 물류 자동화 시스템
+# 스마트 마트 촬영용 관제 · final/one-click
 
-**[실물 Jetson과 Unreal 연결 순서](server/docs/communication_final.md)** · 이 버전은 카메라로 관측한 위치를 표시합니다. 실물 자동 주행과 초음파 위험도 연동은 별도 검증 대상입니다.
+**[팀원 실행 안내와 문제 해결](server/docs/one_click.md)** · 이 브랜치 하나에 관제 서버, Jetson 관측기, ESP32 펌웨어, Unreal 5.7 프로젝트가 모두 있습니다. 실물 모드는 관측 전용입니다.
 
-[팀원 노트북에서 서버와 Unreal 함께 실행](server/docs/twin_start.md) · [팀 브랜치 27개 검토](server/docs/branch_review_20261222.md)
+```powershell
+git lfs install
+git clone --depth 1 --single-branch -b final/one-click https://github.com/SSAFY16-PJT-AGV/AGV.git AGV-One
+cd AGV-One
+.\AGV.cmd
+```
 
-서버는 `final/communication`, UE 5.7은 `final/communication-unreal`을 사용합니다.
-두 프로젝트를 준비하고 `setup-live-twin.cmd`를 한 번 실행한 뒤
-`start-live-unreal.cmd --mode demo`로 관제 서버와 NewMap을 함께 시작합니다.
+* **집에서** 4번으로 로컬 MQTT 복구를 시험합니다. Unreal이 설치돼 있으면 7번으로 준비한 뒤 5번 물류 시연 또는 8번 모의 위험지도를 실행합니다.
+* **첫 현장 연결** 6번에서 PC와 장비를 등록하고 Jetson의 USB 읽기 권한을 확인합니다. 3번은 Pi 없이 실제 초음파를 확인합니다.
+* **촬영 시작** 등록한 PC에서 `START-LIVE.cmd`를 더블클릭하고 전용 키 암호를 한 번 입력합니다. [관제실](http://127.0.0.1:8790/control/)에서 **현장 장비 연결 → 웹캠 미리보기**를 누릅니다. 터미널 창 하나를 유지하세요.
+
+마지막 현장 센서 원문은 77건 모두 `UNKNOWN`이었습니다. 거리 숫자와 같은 로봇의 위치가 함께 들어와야 실제 위험도 지도가 갱신됩니다. 아래는 기존 팀 기능별 개발 기록입니다. 촬영 준비에는 위의 단일 브랜치 안내를 따르세요.
 
 **12월 22일 · 관제 웹에서 보관 수량과 보충할 고객 칸 지정**
 

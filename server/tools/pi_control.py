@@ -43,6 +43,8 @@ def observation_env():
     if 'AGV_OBSERVATION_API_TOKEN' in os.environ:
         env['AGV_OBSERVATION_API_TOKEN'] = os.environ['AGV_OBSERVATION_API_TOKEN']
     settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
+    if os.getenv('AGV_RISK_PHYSICAL', settings.get('AGV_RISK_PHYSICAL')) == '1':
+        env['AGV_RISK_PHYSICAL'] = '1'
     for name in ('AGV_JETSON_01', 'AGV_JETSON_02'):
         if settings.get(name):
             env[name] = settings[name]

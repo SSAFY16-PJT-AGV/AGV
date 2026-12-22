@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 from server.mqtt_security import configure_mqtt_client, read_mqtt_security
 from server.ultrasonic_risk import DistanceFilter
 from server import n02_vision
-from server.map_tracking import JetsonTracking
+from server.map_tracking import JetsonTracking, robot_mapping
 
 # Temporary defensive limits; agree on operational limits with the team.
 MAX_PAYLOAD_BYTES = 256 * 1024
@@ -98,7 +98,9 @@ class MqttService:
         self._robots = {}
         self._twin_revisions = {}
         self._twin_received_at = {}
-        self._risk_enabled = os.getenv('AGV_RISK_SENSOR') == '1'
+        # Physical mode always narrows the subscription, even if a demo flag is left set.
+        self._risk_robot = next(iter(robot_mapping())) if os.getenv('AGV_RISK_PHYSICAL') == '1' else None
+        self._risk_enabled = self._risk_robot is not None or os.getenv('AGV_RISK_SENSOR') == '1'
         self._vision = n02_vision.Camera() if os.getenv('AGV_N02_CAMERA') == '1' else None
         self._tracking = JetsonTracking() if os.getenv('AGV_MAP_TRACKING') == '1' else None
         self._risk = {}
@@ -114,8 +116,11 @@ class MqttService:
     def start(self):
         with self._lock:
             self._stopped = False
-        result = self.client.connect(self.host, self.port, keepalive=60)
-        if result != mqtt.MQTT_ERR_SUCCESS:
+        if os.getenv('AGV_FIELD_SESSION') == '1' and self.host == '127.0.0.1':
+            # Keep the local dashboard available even while the Pi is booting.
+            self.client.reconnect_delay_set(1, 5)
+            self.client.connect_async(self.host, self.port, keepalive=15)
+        elif self.client.connect(self.host, self.port, keepalive=60) != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError('MQTT connection could not be initiated')
         try:
             result = self.client.loop_start()
@@ -206,7 +211,7 @@ class MqttService:
             try:
                 topics = [('agv/+/state', 0), ('agv/+/conn', 1)]
                 if self._risk_enabled:
-                    topics.append(('agv/+/risk_sensor', 0))
+                    topics.append((f'agv/{self._risk_robot or "+"}/risk_sensor', 0))
                 if self._vision:
                     topics.append((n02_vision.TOPIC, 1))
                 if self._tracking and self._tracking.passive:
@@ -350,9 +355,13 @@ class MqttService:
 
     def _on_risk(self, message):
         parts = message.topic.split('/')
-        if (len(parts) != 3 or parts[0] != 'agv' or
-                re.fullmatch(r'sim-[A-Za-z0-9_-]{1,60}', parts[1], flags=re.ASCII) is None or
-                message.retain or len(message.payload) > 512):
+        if (len(parts) != 3 or parts[0] != 'agv' or parts[2] != 'risk_sensor'
+                or message.retain or len(message.payload) > 512):
+            return
+        if self._risk_robot is not None:
+            if parts[1] != self._risk_robot:
+                return
+        elif re.fullmatch(r'sim-[A-Za-z0-9_-]{1,60}', parts[1], flags=re.ASCII) is None:
             return
         try:
             data = json.loads(message.payload.decode('utf-8'), object_pairs_hook=_unique_pairs,

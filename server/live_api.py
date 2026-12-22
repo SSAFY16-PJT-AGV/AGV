@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from server.live_inventory import PlanConflict
+from server.live_risk import LiveRisk
 from server.live_twin import LiveTwinGap, TrackingProjection
 from server.observation_access import require_local_observation_access
 from server.operation_log_api import create_log_router
@@ -97,6 +98,7 @@ async def stream_live_twin(websocket, runtime):
             and runtime.operation_logs.source == 'live' and runtime.practice_camera):
         tracking = TrackingProjection()
     await websocket.accept()
+    risk = LiveRisk(runtime, getattr(websocket.app.state, 'mqtt_service', None), tracking)
     peers.add(id(websocket))
     revision = None
     try:
@@ -108,10 +110,15 @@ async def stream_live_twin(websocket, runtime):
                 return
             for message in messages:
                 await websocket.send_json(message)
+            camera = None
             if tracking is not None:
                 snapshot = runtime.practice_camera() or {}
-                for message in tracking.update(snapshot.get('tracking'), time.time()):
+                camera = snapshot.get('tracking')
+                for message in tracking.update(camera, time.time()):
                     await websocket.send_json(message)
+            overlay = risk.update(camera)
+            if overlay:
+                await websocket.send_json(overlay)
             try:
                 event = await asyncio.wait_for(websocket.receive(), timeout=0.1)
                 if event['type'] == 'websocket.disconnect':

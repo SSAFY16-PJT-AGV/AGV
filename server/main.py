@@ -13,6 +13,7 @@ from server.sim_api import router as sim_router
 from server.twin_websocket import router as twin_router
 from server.control import router as control_router, vision_router
 from server.live_api import router as live_router
+from server.field_preview import router as preview_router
 
 
 def load_live_runtime():
@@ -114,6 +115,16 @@ app.include_router(twin_router)
 app.include_router(control_router)
 app.include_router(vision_router)
 app.include_router(live_router)
+app.include_router(preview_router)
+
+
+@app.get('/field/status')
+def field_status(request: Request):
+    require_local_observation_access(request)
+    if os.getenv('AGV_FIELD_SESSION') != '1':
+        raise HTTPException(status_code=404)
+    from server.tools.field_status import status
+    return JSONResponse(status(request.app.state), headers={'Cache-Control': 'no-store'})
 
 
 @app.get("/robots/physical-recovery")

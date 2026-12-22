@@ -262,7 +262,11 @@ class LiveMqtt:
             client.on_message = self._message_callback
             client.on_disconnect = self._disconnected_callback
         try:
-            if client.connect(self.host, self.port, keepalive=15) != mqtt.MQTT_ERR_SUCCESS:
+            if os.getenv('AGV_FIELD_SESSION') == '1' and self.host == '127.0.0.1' and not self.robots:
+                # Field observation only. One-shot command clients never retry.
+                client.reconnect_delay_set(1, 5)
+                client.connect_async(self.host, self.port, keepalive=15)
+            elif client.connect(self.host, self.port, keepalive=15) != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError('live MQTT connect failed')
             if client.loop_start() != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError('live MQTT loop start failed')

@@ -16,15 +16,21 @@ from server.tools.jetson_reader import COLORS
 from server.tools.pi_control import ROOT, HOST, TUNNEL
 
 
-def command(target, size):
+def command(target, size, *, session=False):
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*', target or ''):
         raise ValueError('AGV/.env.pi의 JETSON_01_SSH_TARGET 또는 JETSON_02_SSH_TARGET을 확인하세요.')
     bootstrap = ("import sys; data=sys.stdin.buffer.read(%d); "
                  "exec(compile(data, 'jetson_reader.py', 'exec'))" % size)
-    return ['ssh.exe', '-T', '-o', 'StrictHostKeyChecking=ask', '-o',
+    args = ['ssh.exe', '-T', '-o', 'StrictHostKeyChecking=ask', '-o',
             'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=12',
             '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2', target,
-            'cd "$HOME/AGV" && python3 -Bu -c ' + shlex.quote(bootstrap)]
+            'python3 -Bu -c ' + shlex.quote(bootstrap)]
+    if session:
+        from server.tools.session_ssh import batch
+        args[args.index('StrictHostKeyChecking=ask')] = 'StrictHostKeyChecking=yes'
+        return batch(args)
+    args[-1] = 'cd "$HOME/AGV" && ' + args[-1]
+    return args
 
 
 def decode(line, stamp, measure=None):
@@ -117,15 +123,16 @@ def relay(ssh, client, robot, report, on_tilt=None, measure=None):
         time.sleep(max(0., .16 - (time.monotonic() - start)))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--slot', choices=['01', '02'], default='01')
+    parser.add_argument('--session', action='store_true', help='상위 실행기가 인증한 SSH 연결로 바로 관측')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--n06-right', action='store_true',
                         help='Jetson 1, fixed camera facing yellow from the right-hand bend only')
     modes.add_argument('--loop-forward', action='store_true',
                        help='Jetson 1, same mount and floor, outer loop N04 -> N05 -> N08 -> N06')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
     slot = options.slot
     if (options.n06_right or options.loop_forward) and slot != '01':
         parser.error('차체 보정은 Jetson 1번 전용입니다.')
@@ -134,7 +141,10 @@ def main():
     if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', robot or '') or robot.lower().startswith('sim-'):
         raise ValueError('Jetson ID를 확인하세요.')
     source = Path(__file__).with_name('jetson_reader.py').read_bytes()
-    args = command(settings.get('JETSON_' + slot + '_SSH_TARGET'), len(source))
+    if options.session:
+        from server.tools.camera_bundle import camera_files, session_reader
+        source = session_reader(source, survey=options.n06_right or options.loop_forward)
+    args = command(settings.get('JETSON_' + slot + '_SSH_TARGET'), len(source), session=options.session)
     stage = ROOT / '.venv' / ('jetson-' + slot + '.log')
     last = None
     measure = None
@@ -163,16 +173,17 @@ def main():
     report('waiting')
     print('JETANK 패치 관측  | ', args[-2], ' → ', robot, ' → AGV_' + slot)
     print('바퀴와 팔은 움직이지 않습니다. 영상은 저장하거나 전송하지 않습니다.')
-    print('처음 연결 시 기존 JETANK 탭에서 아래 명령으로 ED25519 지문을 확인하세요.')
-    print('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')
-    print('SHA256 값이 일치할 때만 yes를 입력하세요. 비밀번호는 이 창에서만 입력하세요.')
-    print('카메라가 위를 향해도 각도 조회가 가능합니다. Enter로 시작하세요. 종료는 Ctrl+C입니다.', flush=True)
-    if os.name == 'nt':
-        with open('CONIN$', 'r') as console:
-            if not console.readline():
-                raise RuntimeError('실행 창에서 시작하세요.')
-    else:
-        input()
+    if not options.session:
+        print('처음 연결 시 기존 JETANK 탭에서 아래 명령으로 ED25519 지문을 확인하세요.')
+        print('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')
+        print('SHA256 값이 일치할 때만 yes를 입력하세요. 비밀번호는 이 창에서만 입력하세요.')
+        print('카메라가 위를 향해도 각도 조회가 가능합니다. Enter로 시작하세요. 종료는 Ctrl+C입니다.', flush=True)
+        if os.name == 'nt':
+            with open('CONIN$', 'r') as console:
+                if not console.readline():
+                    raise RuntimeError('실행 창에서 시작하세요.')
+        else:
+            input()
     report('connecting')
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, reconnect_on_failure=False)
     client.connect(HOST, TUNNEL, keepalive=20)
@@ -182,6 +193,14 @@ def main():
             try:
                 ssh.stdin.write(source)
                 ssh.stdin.flush()
+                if options.session:
+                    mode = receive(ssh.stdout, b'AGV_CAMERA ')
+                    if mode == b'temporary':
+                        print('Jetson 팀 설치를 찾지 못해 임시 폴더에서 카메라 검출만 실행합니다.', flush=True)
+                        ssh.stdin.write(camera_files(ROOT))
+                        ssh.stdin.flush()
+                    elif mode != b'installed':
+                        raise RuntimeError('Jetson 카메라 준비 응답을 확인하세요.')
                 relay(ssh, client, robot, report, on_tilt, measure)
             finally:
                 if ssh.poll() is None:
