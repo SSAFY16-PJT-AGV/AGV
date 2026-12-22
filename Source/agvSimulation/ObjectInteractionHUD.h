@@ -4,6 +4,8 @@
 #include "GameFramework/HUD.h"
 #include "ObjectInteractionHUD.generated.h"
 
+class AAGVRobot;
+
 UCLASS()
 class AGVSIMULATION_API AObjectInteractionHUD : public AHUD
 {
@@ -25,5 +27,11 @@ private:
     double ObservationExpires = 0.0;
     double CameraExpires = 0.0;
     FString CameraLine;
-    FString JetsonLine;
+    TWeakObjectPtr<AAGVRobot> ObservedRobot;
+    FString LastObservedNode;
+    FString ServerNode;
+    double ServerNodeExpires = 0.0;
+    double NextRobotSearch = 0.0;
+    bool bBrokerReady = false;
+    bool bDriveEnabled = false;
 };

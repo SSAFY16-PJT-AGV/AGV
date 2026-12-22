@@ -44,6 +44,20 @@ public:
         return AGVId;
     }
 
+    // Read only what this actor has actually accepted over the live socket.
+    bool HasLivePose() const
+    {
+        return MovementMode == EAGVMovementMode::External && bServerPositionValid
+            && bExternalDataReceived && !bExternalDataStale;
+    }
+    const FString& GetLiveNode() const { return ServerCurrentNode; }
+    const FString& GetLiveStatus() const { return ServerStatus; }
+    float GetLivePoseAge() const { return ExternalDataElapsed; }
+    bool IsAtLiveTarget() const
+    {
+        return HasLivePose() && FVector::Dist2D(GetActorLocation(), ExternalTargetPosition) <= 2.0;
+    }
+
     virtual void Tick(float DeltaTime) override;
 
     virtual void SetupPlayerInputComponent(

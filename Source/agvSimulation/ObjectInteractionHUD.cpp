@@ -1,6 +1,7 @@
 #include "ObjectInteractionHUD.h"
 
 #include "AGVRobot.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
@@ -142,15 +143,77 @@ void AObjectInteractionHUD::DrawObservation()
     UFont* Font = GEngine->GetMediumFont();
     if (!Font) return;
     const bool bFresh = Now < ObservationExpires;
-    const FString Top = bFresh && Now < CameraExpires ? CameraLine : TEXT("PI   |   No fresh camera data");
-    const FString Bottom = bFresh ? JetsonLine : TEXT("JETSON   |   Waiting for controller");
-    float WidthA, HeightA, WidthB, HeightB;
-    GetTextSize(Top, WidthA, HeightA, Font, 1.0f);
-    GetTextSize(Bottom, WidthB, HeightB, Font, 1.0f);
-    const float Y = FMath::Max(0.0f, Canvas->SizeY - HeightA - HeightB - 40.0f);
-    DrawRect(FLinearColor(0.005f, 0.013f, 0.03f, 0.88f), 12, Y, FMath::Max(WidthA, WidthB) + 28, HeightA + HeightB + 24);
-    DrawText(Top, FLinearColor::White, 26, Y + 8, Font);
-    DrawText(Bottom, FLinearColor(0.4f, 0.87f, 1.0f), 26, Y + HeightA + 14, Font);
+    // Show current WebSocket state, not an old no-motion receipt test.
+    if (!ObservedRobot.IsValid() && Now >= NextRobotSearch)
+    {
+        NextRobotSearch = Now + 1.0;
+        for (TActorIterator<AAGVRobot> It(GetWorld()); It; ++It)
+        {
+            if (It->GetAGVId() == TEXT("AGV_01"))
+            {
+                ObservedRobot = *It;
+                break;
+            }
+        }
+    }
+    AAGVRobot* Unit = ObservedRobot.Get();
+    const bool bLive = Unit && Unit->HasLivePose();
+    const bool bPatch = bLive && Unit->GetLiveStatus() == TEXT("patch");
+    const bool bServerSample = bFresh && Now < ServerNodeExpires;
+    const bool bInSync = bLive && Unit->IsAtLiveTarget()
+        && (!bServerSample || Unit->GetLiveNode() == ServerNode);
+    const FLinearColor Accent = bInSync ? FLinearColor(0.29f, 1.0f, 0.74f) : FLinearColor(1.0f, 0.65f, 0.19f);
+    FString Top;
+    if (bLive)
+    {
+        LastObservedNode = Unit->GetLiveNode();
+        static const TMap<FString, FString> PatchNames = {
+            {TEXT("N01"), TEXT("ORANGE")}, {TEXT("N02"), TEXT("BLUE")},
+            {TEXT("N03"), TEXT("RED")}, {TEXT("N04"), TEXT("PURPLE")},
+            {TEXT("N05"), TEXT("GREEN")}, {TEXT("N06"), TEXT("YELLOW")},
+            {TEXT("N07"), TEXT("PINK")}, {TEXT("N08"), TEXT("SKY BLUE")}
+        };
+        const FString Detail = bPatch ? PatchNames.FindRef(LastObservedNode) : Unit->GetLiveStatus().ToUpper();
+        Top = FString::Printf(TEXT("JETSON 01   |   %s   |   %s  %s   |   %.1f s ago"),
+            bInSync ? TEXT("LIVE") : TEXT("UPDATING"), *LastObservedNode, *Detail, Unit->GetLivePoseAge());
+    }
+    else
+    {
+        const FString Last = LastObservedNode.IsEmpty() ? TEXT("-") : LastObservedNode;
+        Top = FString::Printf(TEXT("JETSON 01   |   %s   |   Last seen: %s"),
+            bServerSample ? TEXT("WAITING FOR TWIN") : TEXT("NO LIVE POSITION"), *Last);
+    }
+    FString Bottom;
+    if (!bFresh) Bottom = TEXT("Control server: waiting for status");
+    else if (!bBrokerReady) Bottom = TEXT("MQTT disconnected   |   Waiting for a new observation");
+    else if (bServerSample && !bInSync) Bottom = FString::Printf(TEXT("Server: %s   |   Waiting for the displayed position"), *ServerNode);
+    else if (bPatch) Bottom = TEXT("MQTT connected   |   Camera patch   |   Monitoring only");
+    else if (bDriveEnabled) Bottom = TEXT("MQTT connected   |   Controller mode");
+    else Bottom = TEXT("MQTT connected   |   Monitoring only");
+    const float Scale = FMath::Clamp(Canvas->SizeX / 1024.0f, 0.70f, 1.15f);
+    const bool bCamera = bFresh && Now < CameraExpires;
+    float WidthA, HeightA, WidthB, HeightB, WidthC = 0, HeightC = 0;
+    GetTextSize(Top, WidthA, HeightA, Font, Scale);
+    GetTextSize(Bottom, WidthB, HeightB, Font, Scale);
+    if (bCamera) GetTextSize(CameraLine, WidthC, HeightC, Font, Scale);
+    const float BoxHeight = HeightA + HeightB + 24.0f + (bCamera ? HeightC + 6.0f : 0.0f);
+    const float Y = FMath::Max(0.0f, Canvas->SizeY - BoxHeight - 16.0f);
+    DrawRect(FLinearColor(0.005f, 0.013f, 0.03f, 0.92f), 12, Y, FMath::Max3(WidthA, WidthB, WidthC) + 28, BoxHeight);
+    DrawText(Top, Accent, 26, Y + 8, Font, Scale);
+    DrawText(Bottom, FLinearColor::White, 26, Y + HeightA + 14, Font, Scale);
+    if (bCamera) DrawText(CameraLine, FLinearColor::White, 26, Y + HeightA + HeightB + 20, Font, Scale);
+    APlayerController* OwnerPC = GetOwningPlayerController();
+    FVector2D Screen;
+    if (Unit && OwnerPC && OwnerPC->ProjectWorldLocationToScreen(Unit->GetActorLocation(), Screen, true))
+    {
+        const FString Tag = bLive ? FString(TEXT("01  ")) + LastObservedNode : FString(TEXT("01  LAST"));
+        float W, H;
+        GetTextSize(Tag, W, H, Font, Scale);
+        const float TagX = FMath::Clamp(static_cast<float>(Screen.X) - W * .5f, 10.f, Canvas->SizeX - W - 10.f);
+        const float TagY = FMath::Max(8.f, static_cast<float>(Screen.Y) - H - 42.f * Scale);
+        DrawRect(FLinearColor(0.006f,0.016f,0.033f,.92f), TagX - 6, TagY - 4, W + 12, H + 8);
+        DrawText(Tag, Accent, TagX, TagY, Font, Scale);
+    }
 #endif
 }
 
@@ -202,33 +265,36 @@ void AObjectInteractionHUD::UpdateObservation(const FString& Body)
         }
     }
 
-    // A check is never a current pose, a successful pick, or a change of stock.
-    JetsonLine = TEXT("JETSON   |   No receipt check");
-    const TSharedPtr<FJsonObject>* Report = nullptr;
-    if (!Root->TryGetObjectField(TEXT("jetson_check"), Report)
-        || !(*Report)->TryGetStringField(TEXT("status"), State)) return;
-    if (State == TEXT("failed"))
+    // Compare the controller's short-lived patch report with the actual UE
+    // actor. The HTTP status read must never move a robot or extend its TTL.
+    ServerNodeExpires = 0.0;
+    ServerNode.Reset();
+    bBrokerReady = false;
+    const TSharedPtr<FJsonObject>* MQTT = nullptr;
+    if ((*Live)->TryGetObjectField(TEXT("mqtt"), MQTT))
+        (*MQTT)->TryGetBoolField(TEXT("ready"), bBrokerReady);
+    bool bAuto = false, bManual = false;
+    (*Live)->TryGetBoolField(TEXT("dispatch_enabled"), bAuto);
+    (*Live)->TryGetBoolField(TEXT("manual_drive_enabled"), bManual);
+    bDriveEnabled = bAuto || bManual;
+    const TSharedPtr<FJsonObject>* Tracking = nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Robots = nullptr;
+    if (Vision && Vision->IsValid() && (*Vision)->TryGetObjectField(TEXT("tracking"), Tracking)
+        && (*Tracking)->TryGetArrayField(TEXT("robots"), Robots))
     {
-        JetsonLine = TEXT("JETSON 01   |   Last receipt check failed");
-        return;
+        for (const auto& Item : *Robots)
+        {
+            if (!Item.IsValid() || Item->Type != EJson::Object) continue;
+            const TSharedPtr<FJsonObject> Pose = Item->AsObject();
+            FString Id;
+            double Stamp = 0.0;
+            if (Pose.IsValid() && Pose->TryGetStringField(TEXT("agv_id"), Id) && Id == TEXT("AGV_01")
+                && Pose->TryGetNumberField(TEXT("captured_at"), Stamp) && Stamp >= Epoch - 1.2 && Stamp <= Epoch + 0.25
+                && Pose->TryGetStringField(TEXT("current_node"), ServerNode))
+            {
+                ServerNodeExpires = Now + 1.2 - FMath::Max(0.0, Epoch - Stamp);
+                break;
+            }
+        }
     }
-    const TArray<TSharedPtr<FJsonValue>>* Receipts = nullptr;
-    double Stamp = 0;
-    if (State != TEXT("received") || !(*Report)->TryGetNumberField(TEXT("timestamp"), Stamp)
-        || Stamp <= 0 || Stamp > Epoch + 5.0
-        || !(*Report)->TryGetArrayField(TEXT("receipts"), Receipts) || Receipts->Num() != 2) return;
-    int32 Slots[2] = {};
-    for (int32 I = 0; I < 2; ++I)
-    {
-        const auto& Receipt = (*Receipts)[I];
-        FString Action;
-        if (!Receipt.IsValid() || Receipt->Type != EJson::Object
-            || !Receipt->AsObject()->TryGetStringField(TEXT("action"), Action)
-            || Action != (I == 0 ? TEXT("load") : TEXT("unload"))
-            || !Receipt->AsObject()->TryGetNumberField(TEXT("slot_id"), Slots[I])) return;
-    }
-    if (Slots[0] < 5 || Slots[0] > 20 || Slots[1] != 21 + (Slots[0] - 5) / 4) return;
-    const FDateTime KST = FDateTime::FromUnixTimestamp(static_cast<int64>(Stamp)) + FTimespan::FromHours(9);
-    JetsonLine = FString::Printf(TEXT("JETSON 01   |   %s check %s KST   |   Received %d -> %d   |   No motion"),
-        Epoch - Stamp > 60.0 ? TEXT("Past") : TEXT("Last"), *KST.ToString(TEXT("%m-%d %H:%M:%S")), Slots[0], Slots[1]);
 }

@@ -1,8 +1,12 @@
-# AGV Digital Twin
+# 통신 최종 · Unreal 5.7
 
-**12월 22일 통합 실행** · [관제 서버와 함께 실행하는 방법](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/live-inventory-control/server/docs/twin_start.md)
+[서버와 Jetson 실행 순서](https://github.com/SSAFY16-PJT-AGV/AGV/blob/final/communication/server/docs/communication_final.md) · `final/communication`과 한 쌍입니다. 위치 관측과 표시를 확인한 버전입니다.
 
-이 브랜치 `feature/live-inventory-twin`을 `AGV-Twin`에, `feature/live-inventory-control`을 옆 폴더 `AGV-Server`에 받는다.
+## AGV Digital Twin
+
+**12월 22일 통합 실행** · [관제 서버와 함께 실행하는 방법](https://github.com/SSAFY16-PJT-AGV/AGV/blob/final/communication/server/docs/twin_start.md)
+
+이 브랜치 `final/communication-unreal`을 `AGV-Twin`에, `final/communication`을 옆 폴더 `AGV-Server`에 받는다.
 `AGV-Server`에서 `setup-live-twin.cmd`로 한 번 빌드하고 `start-live-unreal.cmd --mode demo`를 실행하면
 격리 MQTT 관제와 NewMap이 함께 시작된다. `--mode pi`는 실물 카메라 관측용이다.
 팀의 기존 AGV 2대 시연은 별도 `AGV-Logistics`를 준비해 `--mode logistics`로 실행한다.
@@ -19,7 +23,19 @@ Unreal Engine 5 기반 **AGV(Automated Guided Vehicle) 디지털 트윈 프로�
 
 ## 실물 관제 연동 확인 (2026-12-22)
 
-관제 서버는 [feature/live-inventory-control](https://github.com/SSAFY16-PJT-AGV/AGV/tree/feature/live-inventory-control)의 재고·배차 소켓을 사용한다. 위 실행기는 포트와 토큰을 양쪽에 설정한다. 수동으로 실행할 때는 같은 PC에서 관제의 포트와 Unreal의 `ServerURL`을 일치시킨다. 기본 Blueprint 포트는 8000이며, 실행할 PowerShell에서 다음 환경변수로 8788을 명시할 수도 있다.
+### Jetson 1번 실시간 위치 표시
+
+Windows에서 관제와 Jetson 카메라 관측기가 실행 중이면 실물 연결 실행기에 `--show-observations`를 지정한다. 이미 실행 중인 8790 관제에는 서버 폴더에서 `start-live-unreal.cmd --mode connect --play --show-observations --web-port 8790 --settings .env.twin`으로 연결한다. 각 PC에 맞는 설정 파일과 프로젝트 경로를 사용한다.
+
+3D 로봇은 `/ws/digital-twin`의 위치를 반영한다. 화면 왼쪽 아래에는 1번 로봇의 위치와 마지막 수신 후 경과 시간이 표시된다. HUD는 초당 한 번 `/control/status`에서 MQTT 상태와 최근 관측 지점을 읽고 표시 중인 로봇과 비교한다. 이 조회는 로봇을 이동시키거나 관측 유효 시간을 연장하지 않는다.
+
+* `LIVE`는 3D 로봇이 수신한 위치에 도달했다는 뜻이다. 실제 로봇의 도착 여부는 주행 제어기에서 별도로 확인한다.
+* `UPDATING`은 위치 반영 중이고 `WAITING FOR TWIN`은 관제에만 새 위치가 있는 상태다. 관측이 만료되면 `NO LIVE POSITION`과 마지막 위치를 구분해 표시한다.
+* 위치 좌표가 유효하고 방향이 없는 경우 위험도 지도에 네모로 표시한다. 위치가 무효화되면 지도에서 해당 로봇을 지운다.
+
+### 직접 연결 설정
+
+관제 서버는 [final/communication](https://github.com/SSAFY16-PJT-AGV/AGV/tree/final/communication)의 재고·배차 소켓을 사용한다. 위 실행기는 포트와 토큰을 양쪽에 설정한다. 수동으로 실행할 때는 같은 PC에서 관제의 포트와 Unreal의 `ServerURL`을 일치시킨다. 기본 Blueprint 포트는 8000이며, 실행할 PowerShell에서 다음 환경변수로 8788을 명시할 수도 있다.
 
 ```powershell
 $env:AGV_TWIN_URL = 'ws://127.0.0.1:8788/ws/digital-twin'

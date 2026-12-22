@@ -32,17 +32,32 @@ bool IsValidTwinToken(const FString& Token)
     return true;
 }
 
+ARiskMapManager* FindUniqueRiskMap(UWorld* World)
+{
+    if (!World) return nullptr;
+    ARiskMapManager* Found = nullptr;
+    for (TActorIterator<ARiskMapManager> It(World); It; ++It)
+    {
+        if (!IsValid(*It)) continue;
+        if (Found) return nullptr;
+        Found = *It;
+    }
+    return Found;
+}
+
 void NotifyExternalDisconnect(UWorld* World)
 {
     if (!World)
     {
         return;
     }
+    ARiskMapManager* RiskMap = FindUniqueRiskMap(World);
     for (TActorIterator<AAGVRobot> It(World); It; ++It)
     {
         if (IsValid(*It))
         {
             (*It)->NotifyExternalDisconnected();
+            if (RiskMap) RiskMap->RobotPoses.Remove((*It)->GetAGVId());
         }
     }
 
@@ -521,9 +536,11 @@ void AAGVWebSocketClient::HandleMessage(
 
         // 해당 ID의 AGV 검색
         AAGVRobot* Robot = FindRobotById(AGVId);
+        ARiskMapManager* RiskMap = FindUniqueRiskMap(GetWorld());
 
         if (!IsValid(Robot))
         {
+            if (RiskMap) RiskMap->RobotPoses.Remove(AGVId);
             UE_LOG(LogTemp, Warning,
                 TEXT("[WebSocket] AGV not found: %s"),
                 *AGVId);
@@ -539,10 +556,12 @@ void AAGVWebSocketClient::HandleMessage(
         );
 
         bool bPositionValid = true;
-        if ((*DataObject)->HasField(TEXT("position_valid")) &&
+        const bool bHasValidity = (*DataObject)->HasField(TEXT("position_valid"));
+        if (bHasValidity &&
             (!(*DataObject)->TryGetBoolField(TEXT("position_valid"), bPositionValid) || !bPositionValid))
         {
             // An offline/stale/error report carries no current coordinates.
+            if (RiskMap) RiskMap->RobotPoses.Remove(AGVId);
             Robot->InvalidateExternalObservation();
             return;
         }
@@ -559,45 +578,24 @@ void AAGVWebSocketClient::HandleMessage(
             (*DataObject)->TryGetNumberField(TEXT("y"), Y);
 
         const bool bHasYaw =
-            (*DataObject)->TryGetNumberField(TEXT("yaw"), Yaw);
+            (*DataObject)->TryGetNumberField(TEXT("yaw"), Yaw) && FMath::IsFinite(Yaw);
 
-        if (bHasX && bHasY && bHasYaw &&
-            FMath::IsFinite(X) && FMath::IsFinite(Y) && FMath::IsFinite(Yaw))
+        if (bHasX && bHasY && FMath::IsFinite(X) && FMath::IsFinite(Y))
         {
-            Robot->UpdateExternalPose(
-                static_cast<float>(X),
-                static_cast<float>(Y),
-                static_cast<float>(Yaw)
-            );
-
-            if (GetWorld())
-            {
-                ARiskMapManager* Manager = nullptr;
-                for (TActorIterator<ARiskMapManager> It(GetWorld()); It; ++It)
-                {
-                    if (!IsValid(*It)) continue;
-                    if (Manager) { Manager = nullptr; break; }
-                    Manager = *It;
-                }
-                if (IsValid(Manager))
-                    Manager->UpdateRobotPose(AGVId, static_cast<float>(X),
-                        static_cast<float>(Y), static_cast<float>(Yaw));
-            }
-        }
-        else if (bHasX && bHasY && FMath::IsFinite(X) && FMath::IsFinite(Y))
-        {
-            // The real heading is unknown. Keep the actor's displayed rotation
-            // while still applying fresh coordinates and resetting its timeout.
+            // Retain the actor rotation without reporting it as a measured heading.
             Robot->UpdateExternalPose(static_cast<float>(X), static_cast<float>(Y),
-                static_cast<float>(Robot->GetActorRotation().Yaw));
-        }
-        else if (!CurrentNode.IsEmpty())
-        {
-            Robot->UpdateExternalPosition(CurrentNode);
+                static_cast<float>(bHasYaw ? Yaw : Robot->GetActorRotation().Yaw));
+            if (RiskMap)
+            {
+                RiskMap->UpdateRobotPose(AGVId, static_cast<float>(X), static_cast<float>(Y),
+                    bHasYaw ? static_cast<float>(Yaw) : 0.0f, bHasYaw, bHasValidity);
+            }
         }
         else
         {
-            Robot->InvalidateExternalObservation();
+            if (RiskMap) RiskMap->RobotPoses.Remove(AGVId);
+            if (!CurrentNode.IsEmpty()) Robot->UpdateExternalPosition(CurrentNode);
+            else Robot->InvalidateExternalObservation();
         }
 
         return;

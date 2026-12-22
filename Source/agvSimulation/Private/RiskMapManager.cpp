@@ -6,6 +6,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Engine/World.h"
+#include "HAL/PlatformTime.h"
 
 ARiskMapManager::ARiskMapManager()
 {
@@ -294,10 +295,13 @@ void ARiskMapManager::ResetRiskMap()
     );
 }
 
-void ARiskMapManager::UpdateRobotPose(const FString& Id, float X, float Y, float Yaw)
+void ARiskMapManager::UpdateRobotPose(const FString& Id, float X, float Y, float Yaw, bool bYawKnown, bool bLive)
 {
     if (Id.IsEmpty() || !FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Yaw)) return;
     FRiskMapRobotPose& Pose = RobotPoses.FindOrAdd(Id);
     Pose.Position = FVector2D(X, Y);
     Pose.Yaw = FMath::UnwindDegrees(Yaw);
+    Pose.bYawKnown = bYawKnown;
+    // The server invalidates live poses explicitly. Also cover a stalled socket.
+    Pose.ExpiresAt = bLive ? FPlatformTime::Seconds() + 3.0 : 0.0;
 }

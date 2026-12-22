@@ -31,6 +31,8 @@ struct FRiskMapRobotPose
     GENERATED_BODY()
     FVector2D Position = FVector2D::ZeroVector;
     float Yaw = 0.0f;
+    bool bYawKnown = false;
+    double ExpiresAt = 0.0;
 };
 
 UCLASS()
@@ -60,7 +62,7 @@ public:
     TArray<FRiskMapCell> Cells;
 
     TMap<FString, FRiskMapRobotPose> RobotPoses;
-    void UpdateRobotPose(const FString& Id, float X, float Y, float Yaw);
+    void UpdateRobotPose(const FString& Id, float X, float Y, float Yaw, bool bYawKnown, bool bLive);
 
     UFUNCTION(BlueprintCallable, Category = "Risk Map")
     bool InitializeRiskMap();

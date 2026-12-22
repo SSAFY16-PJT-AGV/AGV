@@ -6,6 +6,7 @@
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
 #include "Fonts/SlateFontInfo.h"
+#include "HAL/PlatformTime.h"
 
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -404,27 +405,37 @@ int32 URiskMapWidget::NativePaint(
     }
     // Robot markers are independent of risk measurements.
     const int32 RobotLayer = PathLayer + 8;
+    const double PoseTime = FPlatformTime::Seconds();
     for (const auto& Pair : RiskMapManager->RobotPoses)
     {
         const FRiskMapRobotPose& Pose = Pair.Value;
+        if (Pose.ExpiresAt > 0.0 && PoseTime >= Pose.ExpiresAt) continue;
         if (RiskMapManager->GetCellIndex(Pose.Position.X, Pose.Position.Y) == INDEX_NONE) continue;
         const FVector2D Center = ToScreen(Pose.Position);
-        const double Angle = FMath::DegreesToRadians(static_cast<double>(Pose.Yaw));
-        const FVector2D Forward(FMath::Cos(Angle), FMath::Sin(Angle));
-        const FVector2D Side(-Forward.Y, Forward.X);
         const FLinearColor Color = Pair.Key == TEXT("AGV_01")
             ? FLinearColor::FromSRGBColor(FColor(35, 100, 210))
             : FLinearColor::FromSRGBColor(FColor(120, 65, 200));
-        const float MarkerWidth = 13.5f;
-        DrawSegment(RobotLayer, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth + 4.5f, FLinearColor::White);
-        DrawSegment(RobotLayer + 1, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth, Color);
-        TArray<FVector2D> Arrow;
-        Arrow.Add(Center + Forward * 1.5 + Side * 4.5);
-        Arrow.Add(Center + Forward * 7.5);
-        Arrow.Add(Center + Forward * 1.5 - Side * 4.5);
-        FSlateDrawElement::MakeLines(OutDrawElements, RobotLayer + 2,
-            AllottedGeometry.ToPaintGeometry(), Arrow, ESlateDrawEffect::None,
-            FLinearColor::White, true, 2.25f);
+        if (Pose.bYawKnown)
+        {
+            const double Angle = FMath::DegreesToRadians(static_cast<double>(Pose.Yaw));
+            const FVector2D Forward(FMath::Cos(Angle), FMath::Sin(Angle));
+            const FVector2D Side(-Forward.Y, Forward.X);
+            const float MarkerWidth = 13.5f;
+            DrawSegment(RobotLayer, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth + 4.5f, FLinearColor::White);
+            DrawSegment(RobotLayer + 1, Center - Forward * 9.0, Center + Forward * 9.0, MarkerWidth, Color);
+            TArray<FVector2D> Arrow;
+            Arrow.Add(Center + Forward * 1.5 + Side * 4.5);
+            Arrow.Add(Center + Forward * 7.5);
+            Arrow.Add(Center + Forward * 1.5 - Side * 4.5);
+            FSlateDrawElement::MakeLines(OutDrawElements, RobotLayer + 2,
+                AllottedGeometry.ToPaintGeometry(), Arrow, ESlateDrawEffect::None,
+                FLinearColor::White, true, 2.25f);
+        }
+        else
+        {
+            DrawBox(RobotLayer, Center - FVector2D(9.0, 9.0), FVector2D(18.0, 18.0), FLinearColor::White);
+            DrawBox(RobotLayer + 1, Center - FVector2D(7.0, 7.0), FVector2D(14.0, 14.0), Color);
+        }
         const FVector2D LabelPos = Center + FVector2D(-36.0, -37.5);
         DrawBox(RobotLayer + 2, LabelPos, FVector2D(72.0, 21.0), Color);
         FSlateDrawElement::MakeText(OutDrawElements, RobotLayer + 3,
