@@ -5,6 +5,11 @@
 
 namespace AGVLocal
 {
+#if PLATFORM_WINDOWS
+// Synchronous, read-only request. Call only from a worker thread.
+FString ReadControlStatus();
+#endif
+
 struct FEndpoint
 {
     const TCHAR* Host = nullptr;

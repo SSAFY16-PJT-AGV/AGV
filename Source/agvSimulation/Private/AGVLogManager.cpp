@@ -19,7 +19,7 @@ namespace
 {
 // Restrict credentials to the original, validated loopback endpoint. UE HTTP
 // backends can follow redirects before the response delegate runs.
-FString GetAuthenticatedLogs(AGVLocal::FEndpoint Endpoint, const FString& Query, const FString& Token)
+FString ReadLocalObservation(AGVLocal::FEndpoint Endpoint, const FString& Path, const FString& Token)
 {
     HINTERNET Session = WinHttpOpen(L"AGVTwin", WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -31,7 +31,6 @@ FString GetAuthenticatedLogs(AGVLocal::FEndpoint Endpoint, const FString& Query,
     if (!Connection) return {};
     ON_SCOPE_EXIT { WinHttpCloseHandle(Connection); };
 
-    const FString Path = FString(TEXT("/logs")) + Query;
     HINTERNET Request = WinHttpOpenRequest(Connection, L"GET", *Path, nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
     if (!Request) return {};
@@ -39,8 +38,8 @@ FString GetAuthenticatedLogs(AGVLocal::FEndpoint Endpoint, const FString& Query,
 
     DWORD Policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (!WinHttpSetOption(Request, WINHTTP_OPTION_REDIRECT_POLICY, &Policy, sizeof(Policy))) return {};
-    const FString Header = FString(TEXT("Authorization: Bearer ")) + Token;
-    if (!WinHttpSendRequest(Request, *Header, Header.Len(), nullptr, 0, 0, 0) ||
+    const FString Header = Token.IsEmpty() ? FString() : FString(TEXT("Authorization: Bearer ")) + Token;
+    if (!WinHttpSendRequest(Request, Header.IsEmpty() ? nullptr : *Header, Header.Len(), nullptr, 0, 0, 0) ||
         !WinHttpReceiveResponse(Request, nullptr)) return {};
 
     DWORD Status = 0, Size = sizeof(Status);
@@ -62,6 +61,15 @@ FString GetAuthenticatedLogs(AGVLocal::FEndpoint Endpoint, const FString& Query,
     }
     return {};
 }
+}
+
+FString AGVLocal::ReadControlStatus()
+{
+    FEndpoint Endpoint;
+    if (!ParseTwinURL(FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_TWIN_URL")), &Endpoint)) return {};
+    const FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("AGV_OBSERVATION_API_TOKEN"));
+    if (!Token.IsEmpty() && !IsValidObservationToken(Token)) return {};
+    return ReadLocalObservation(Endpoint, TEXT("/control/status"), Token);
 }
 #endif
 
@@ -149,7 +157,7 @@ void AAGVLogManager::RequestLogs()
                 const uint32 Generation = PollGeneration;
                 Async(EAsyncExecution::ThreadPool, [WeakThis, Generation, Endpoint, Query, Token]()
                 {
-                    FString Body = GetAuthenticatedLogs(Endpoint, Query, Token);
+                    FString Body = ReadLocalObservation(Endpoint, FString(TEXT("/logs")) + Query, Token);
                     AsyncTask(ENamedThreads::GameThread, [WeakThis, Generation, Body = MoveTemp(Body)]()
                     {
                         if (WeakThis.IsValid() && WeakThis->PollGeneration == Generation)

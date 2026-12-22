@@ -11,4 +11,19 @@ class AGVSIMULATION_API AObjectInteractionHUD : public AHUD
 
 public:
     virtual void DrawHUD() override;
+
+protected:
+    virtual void BeginPlay() override;
+
+private:
+    void DrawObservation();
+    void UpdateObservation(const FString& Body);
+
+    bool bShowObservation = false;
+    bool bObservationPending = false;
+    double NextObservation = 0.0;
+    double ObservationExpires = 0.0;
+    double CameraExpires = 0.0;
+    FString CameraLine;
+    FString JetsonLine;
 };
