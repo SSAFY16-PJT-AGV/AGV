@@ -7,7 +7,7 @@ import time
 
 
 def hold_current_position(sdk, axis, expected_goal, *, threshold=None,
-                          direction=None, clock=time.monotonic):
+                          direction=None, clock=time.monotonic, authorize=None):
     """Read current position and hold it independently of a motion threshold.
 
     A transient read failure is retried once. A write is never repeated after
@@ -40,6 +40,8 @@ def hold_current_position(sdk, axis, expected_goal, *, threshold=None,
     if initial.get('torque')!=1 or initial.get('fault')!=0:
         return out('axis_unavailable',position=initial['position'],goal=initial['goal'])
     target=initial['position'];write_error=None
+    if authorize is not None and not authorize(initial):
+        return out('hold_cancelled',position=target,goal=expected_goal)
     try:
         start=clock();sdk.write_word(axis,42,target,clock,start+.5)
         if clock()>start+.5:raise RuntimeError('hold write exceeded deadline')

@@ -6,7 +6,12 @@ def _number(v):
     return type(v) in (float, int) and math.isfinite(v)
 
 
-def validate_target(cmd, observation, calibration):
+def validate_target(cmd, observation, calibration, stage=None):
+    """Compare the same shelf target across frames, including after cargo changes.
+
+    The reference point stays fixed. State and carrying must be observed anew.
+    The command cycle also requires independent lift/release confirmation.
+    """
     if not all(isinstance(x, dict) for x in (cmd, observation, calibration)):
         return False
     o, c = observation, calibration
@@ -32,7 +37,11 @@ def validate_target(cmd, observation, calibration):
                 abs((o['yaw_deg'] - cmd['yaw_deg'] + 180) % 360 - 180) > deg):
             return False
         if cmd['op'] == 'pick':
+            if stage == 'verify_lift':
+                return o['state'] == 'empty' and o['carrying'] == cmd['item']
             return o['state'] == cmd['item']
+        if cmd['op'] == 'place' and stage in ('retreat', 'verify_release'):
+            return o['state'] == cmd['item'] and o['carrying'] is None
         return cmd['op'] == 'place' and o['state'] == 'empty' and o['carrying'] == cmd['item']
     except (KeyError, TypeError, ValueError, OverflowError):
         return False

@@ -9,11 +9,44 @@ grasp, or a physical stop. SDK calls can block past their deadline.
 """
 import math
 import time
-from .servo_hold import hold_current_position
+if __package__:
+    from .servo_hold import hold_current_position
+else:
+    from servo_hold import hold_current_position
 
 
-def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
+def execute_tilt_step(sdk, *, target, expected_axis_position, expected_axis_goal,
+                      onboard_frame, stop_event, record, clock=time.monotonic, sleep=time.sleep):
+    """One upward step in the previously observed physical-1 camera arc.
+
+    Hold at the sensed position. A separate visual check is required before
+    using the view or taking the next step. No gripper or arm-axis commands.
+    """
+    return _execute(sdk,axis=5,tilt=True,target=target,bounds=(523,795),max_step=10,
+                    camera_ok=None,stop_event=stop_event,record=record,tolerance=4,
+                    expected_axis_position=expected_axis_position,expected_axis_goal=expected_axis_goal,
+                    clock=clock,sleep=sleep,inactive_tolerances={i:2 for i in range(1,5)},
+                    observation_mode='onboard',onboard_frame=onboard_frame,max_frame_age=.4)
+
+
+def execute_joint_step(sdk, **kwargs):
+    return _execute(sdk,tilt=False,**kwargs)
+
+
+def execute_drive_tilt_step(sdk, *, target, expected_axis_position, expected_axis_goal,
+                            onboard_frame, stop_event, record, clock=time.monotonic, sleep=time.sleep):
+    """One downward increment on the previously measured path to raw 523."""
+    # physical-1 LineCalibration downA-D used -13, e.g. 749 -> 736, read 741.
+    return _execute(sdk,axis=5,tilt=True,returning=True,target=target,bounds=(523,795),max_step=13,
+                    camera_ok=None,stop_event=stop_event,record=record,tolerance=5,
+                    expected_axis_position=expected_axis_position,expected_axis_goal=expected_axis_goal,
+                    clock=clock,sleep=sleep,inactive_tolerances={i:2 for i in range(1,5)},
+                    observation_mode='onboard',onboard_frame=onboard_frame,max_frame_age=.4)
+
+
+def _execute(sdk, *, tilt, axis, target, bounds, max_step, camera_ok,
                        stop_event, record, timeout=5.0, stall_seconds=1.0,
+                       returning=False,
                        max_drive=300, min_voltage=55, tolerance=1,
                        expected_axis_position=None, expected_axis_goal=None,
                        clock=time.monotonic, sleep=time.sleep, inactive_tolerances=None,
@@ -37,7 +70,7 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
                     last_position=last_position, hold_goal=hold_goal, motion_command_attempted=attempted,
                     physical_path_verified=False, physical_stop_verified=False)
 
-    if (type(axis) is not int or axis not in (1, 2, 3) or type(target) is not int or
+    if (type(axis) is not int or axis not in ((5,) if tilt else (1,2,3)) or type(target) is not int or
         not isinstance(bounds, (tuple, list)) or len(bounds) != 2 or
         any(type(v) is not int for v in bounds) or not 0 <= bounds[0] <= target <= bounds[1] <= 1023 or
         type(max_step) is not int or not 1 <= max_step <= 100 or
@@ -59,6 +92,11 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
             for v in (timeout, stall_seconds))):
         return result('invalid_request')
     inactive_tolerances=dict(inactive_tolerances or {})
+    direction=-1 if returning else 1
+    if tilt and (expected_axis_position is None or expected_axis_goal is None or
+                 abs(expected_axis_goal-expected_axis_position)>2 or
+                 not 7<=direction*(target-expected_axis_position)<=max_step):
+        return result('invalid_request','unverified camera step')
     last_frame_sequence = None
 
     def observation_ok():
@@ -100,6 +138,46 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
         except (KeyError, TypeError):
             return False
 
+    def before_write():
+        measured=rows()
+        if not (tilt and returning):
+            return measured
+        # A one-tick rebound at the travel limit can make a planned 13-tick
+        # step 14 ticks long. Never enlarge the step or move its target.
+        # Wait read-only for two fresh, unloaded samples at the planned pose.
+        original=measured
+        until=clock()+1.0
+        consecutive=0
+        for n in range(7):
+            r=measured[5]
+            pos=r['position']
+            if (stop_event.is_set() or sdk.recovery_required or clock()>until or
+                    any(not good(row) or row['moving'] for row in measured.values()) or
+                    any(measured[i]['goal']!=original[i]['goal'] or
+                        abs(measured[i]['position']-original[i]['position'])>2 for i in range(1,5))
+                    or r['goal']!=expected_axis_goal or r.get('speed')!=75 or
+                    (r['drive'] & 1023)>50 or abs(pos-expected_axis_position)>1 or
+                    not bounds[0]<=pos<=bounds[1]):
+                return None
+            allowed=6<=pos-target<=max_step and abs(pos-r['goal'])<=2
+            if n==0 and allowed:
+                return measured if (r['drive'] & 1023)<=30 else None
+            if not allowed and (pos!=expected_axis_position+1 or pos-target!=max_step+1):
+                return None
+            if allowed and pos==expected_axis_position and r['drive']==0:
+                consecutive+=1
+                if consecutive==2:
+                    return measured
+            else:
+                consecutive=0
+            if n==6:
+                break
+            sleep(.04)
+            if stop_event.is_set() or clock()>until or not observation_ok():
+                return None
+            measured=rows()
+        return None
+
     def write(value):
         started = clock()
         sdk.write_word(axis, 42, value, clock, started + .5)
@@ -128,10 +206,14 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
             return result('precondition_failed', 'SDK codec or recovery state')
         if stop_event.is_set(): return result('stopped')
         if not observation_ok(): return result('observation_unavailable')
-        initial = rows()
+        initial = before_write()
+        if initial is None:
+            return result('precondition_failed','unconfirmed camera pose before step')
         if not all(good(r) and not r['moving'] for r in initial.values()):
             return result('precondition_failed', 'axis state or motion')
         start = initial[axis]['position']
+        if tilt and (initial[5].get('speed')!=75 or not 6<=direction*(target-start)<=max_step):
+            return result('precondition_failed','tilt speed or travel changed')
         last_position = start
         if ((expected_axis_position is not None and abs(start - expected_axis_position) > 1) or
                 (expected_axis_goal is not None and initial[axis]['goal'] != expected_axis_goal)):
@@ -140,7 +222,11 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
             return result('invalid_request', 'step exceeds limits')
         if stop_event.is_set(): return result('stopped')
         if not observation_ok(): return result('observation_unavailable')
-        final = rows()
+        final = before_write()
+        if final is None:
+            return result('precondition_failed','unconfirmed camera pose before intent')
+        if tilt and (final[5].get('speed')!=75 or not 6<=direction*(target-final[5]['position'])<=max_step):
+            return result('precondition_failed','tilt changed before motion')
         for i in final:
             if (not good(final[i]) or final[i]['moving'] or final[i]['goal'] != initial[i]['goal'] or
                     abs(final[i]['position'] - initial[i]['position']) > (1 if i == axis else inactive_tolerances.get(i,3))):
@@ -148,7 +234,9 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
         record(dict(kind='command_intent', axis=axis, address=42, value=target, time=clock()))
         if stop_event.is_set(): return result('stopped')
         if not observation_ok(): return result('observation_unavailable')
-        final = rows()
+        final = before_write()
+        if final is None:
+            return result('precondition_failed','unconfirmed camera pose before write')
         for i in final:
             if (not good(final[i]) or final[i]['moving'] or final[i]['goal'] != initial[i]['goal'] or
                     abs(final[i]['position'] - initial[i]['position']) > (1 if i == axis else inactive_tolerances.get(i,3))):
@@ -160,6 +248,7 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
         write(target)
         record(dict(kind='command_returned', axis=axis, address=42, value=target, time=clock()))
         best = abs(target - start)
+        stable_increment = None
         while True:
             if stop_event.is_set(): return hold('stopped', 'operator stop')
             if clock() - started >= timeout:return hold('timeout', 'motion deadline')
@@ -171,6 +260,9 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
             if clock() - started >= timeout:return hold('timeout', 'motion deadline')
             row = observed[axis]
             last_position = row['position']
+            if tilt and (row.get('speed')!=75 or
+                         not -1<=direction*(last_position-start)<=abs(target-start)+1):
+                return hold('feedback_mismatch','unexpected camera motion')
             if (not all(good(r) for r in observed.values()) or row['goal'] != target or
                     not bounds[0] <= row['position'] <= bounds[1] or
                     any(observed[i]['moving'] or observed[i]['goal'] != initial[i]['goal'] or
@@ -180,6 +272,16 @@ def execute_joint_step(sdk, *, axis, target, bounds, max_step, camera_ok,
             error = abs(target - row['position'])
             if error <= tolerance and not row['moving']:
                 return hold('target_observed', 'encoder target observed')
+            # At N01 the camera can settle at 661 on a 657 -> 666 step.
+            # End the step at the measured position, never push past it.
+            # The caller must verify the held encoder and real image motion.
+            if (tilt and error == 5 and 4 <= direction*(last_position-start) <= 5 and
+                    not row['moving'] and (row['drive'] & 1023) <= 90):
+                if stable_increment == last_position:
+                    return hold('increment_observed', 'partial tilt, image check required')
+                stable_increment = last_position
+            else:
+                stable_increment = None
             now = clock()
             if error < best:
                 best, last_progress = error, now

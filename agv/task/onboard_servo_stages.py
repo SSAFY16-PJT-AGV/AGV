@@ -15,13 +15,16 @@ from .onboard_gripper_bands import RAISED_MARKER_ROI, yellow_marker
 from .onboard_gripper_step import close_step
 from .practice_release_newcube import run_release
 from .target_binding import validate_target
+from .onboard_command_cycle import OnboardCommandCycle
 
 
 class OnboardServoStages(object):
     def __init__(self, sdk, stop, stepper=execute_joint_step,
                  detector=locate_work_surface_cube, marker=yellow_marker,
-                 clock=time.monotonic, sleep=time.sleep, record=None, calibration=None, observe_target=None):
+                 clock=time.monotonic, sleep=time.sleep, record=None, calibration=None,
+                 observe_target=None, shelf_stage=None):
         self.calibration, self.observe_target = calibration, observe_target
+        self.shelf_stage = shelf_stage
         if (not isinstance(stop, threading.Event) or
                 not all(callable(x) for x in (stepper, detector, marker, clock, sleep)) or
                 (record is not None and not callable(record))):
@@ -408,27 +411,40 @@ class OnboardServoStages(object):
             raise RuntimeError('unvalidated pose change')
 
     def run_stage(self, name, cmd, sample):
+        """A shelf order must never use the bench routine's saved pickup pose."""
         try:
+            if self.stop.is_set() or sample.get('cancelled', lambda: False)():
+                return {'status': 'unknown', 'reason': 'stopped'}
             if not self.calibration or not callable(self.observe_target):
                 return {'status': 'unknown', 'reason': 'calibration_required'}
+            allowed = (OnboardCommandCycle.PLACE if cmd.get('op') == 'place'
+                       else ('search_target',) + OnboardCommandCycle.PICK)
+            if name not in allowed or not callable(self.shelf_stage):
+                return {'status': 'unknown', 'reason': 'shelf_stage_unavailable'}
             observation = self.observe_target(sample)
             calibration = dict(self.calibration, sequence=sample['sequence'])
-            if (not validate_target(cmd, observation, calibration) or
+            if (not validate_target(cmd, observation, calibration, stage=name) or
                     not 0 <= self.clock() - sample['received_at'] <= .5):
                 return {'status': 'unknown', 'reason': 'unconfirmed_target'}
             latest = sample.get('latest_frame')
+            self._sequence = sample['sequence']
             def checked_frame():
+                if self.stop.is_set() or sample.get('cancelled', lambda: False)():
+                    return None
                 newer = latest()
                 if newer is None:
                     return None
                 if newer['sequence'] <= self._sequence:
                     return None
                 expected = dict(self.calibration, sequence=newer['sequence'])
-                if (not validate_target(cmd, self.observe_target(newer), expected) or
+                if (not validate_target(cmd, self.observe_target(newer), expected, stage=name) or
                         not 0 <= self.clock() - newer['received_at'] <= .5):
                     raise ValueError('target changed within stage')
+                self._sequence = newer['sequence']
                 return newer
-            return self._run_lab_stage(name, cmd, dict(sample, latest_frame=checked_frame))
+            if self.stop.is_set() or sample.get('cancelled', lambda: False)():
+                return {'status': 'unknown', 'reason': 'stopped'}
+            return self.shelf_stage(name, dict(cmd), dict(sample, latest_frame=checked_frame))
         except Exception:
             return {'status': 'unknown', 'reason': 'observation_failed'}
 

@@ -77,6 +77,46 @@ def run_server_with_owner(server_main, argv, owner):
         return server_main(argv, task_controller=controller)
 
 
+def run_arc_server(argv, robot, calibration, observe_target, permitted, *, enabled=False):
+    """Explicit deployment hook. The local site supplies evidence and a live permit."""
+    if enabled is not True:
+        raise RuntimeError('arc shelf motion is disabled')
+    from .. import arm, explore, robotcfg
+    from ..tools.teach_shelf import load_sdk
+    from .arc_shelf import ArcShelfController
+    from .field_owner import port_holders
+    from .servo_init_controller import SDKAdapter
+
+    robotcfg.check_id(robot)
+    if (not callable(permitted) or not callable(observe_target) or
+            not isinstance(calibration, dict) or calibration.get('robot') != robot or
+            calibration.get('measured') is not True or permitted() is not True):
+        raise ValueError('local measurements, live permission and observer required')
+    args = list(argv)
+    if any(a.split('=')[0] in ('--config', '--robot', '--mode', '--no-arm') for a in args):
+        raise ValueError('robot and mode are selected by the arc server')
+    args.extend(['--mode', 'serve', '--robot', robot, '--tasks'])
+    scs = load_sdk()
+
+    def open_bus():
+        if port_holders(arm.DEVICE):
+            raise RuntimeError('servo bus busy')
+        return open_physical_port(scs, arm.DEVICE)
+
+    def build(port, stop):
+        expected = '/proc/%d/fd/%d' % (os.getpid(), port.port.ser.fileno())
+
+        def live():
+            return permitted() is True and port_holders(arm.DEVICE) == [expected]
+
+        sdk = SerializedSDK(SDKAdapter(scs.PacketHandler(1), port.port))
+        if not live() or sdk.verify_codec().get('ok') is not True:
+            raise RuntimeError('servo ownership or codec unverified')
+        return ArcShelfController(sdk, stop, robot, calibration, observe_target, permitted=live)
+
+    return run_server_with_owner(explore.main, args, OnboardServerOwner(open_bus, build))
+
+
 def main(argv=None):
     raise RuntimeError('Physical controller disabled pending measured calibration and supervised checks')
 

@@ -172,10 +172,13 @@ class TaskExecutor(object):
         elif self.phase == "act":
             what, s = self._plan
             ids = self.slot_ids(t.shelf) if self.layout is not None else []
-            cmd = {"op": what, "slot": t.slot, "center_mm": list(s.center_mm), "yaw_deg": s.yaw_deg,
+            # 빈 칸에는 물체 마커가 없다. 놓을 방향은 이 작업에서 본 목적지 선반 기준이다.
+            shelf_yaw = (self._before.pose or {}).get("yaw_deg")
+            cmd = {"op": what, "slot": t.slot, "center_mm": list(s.center_mm),
+                   "yaw_deg": shelf_yaw if what == "place" else s.yaw_deg,
                    "shelf": t.shelf, "slot_id": ids[t.slot - 1] if 0 < t.slot <= len(ids) else None,
                    "item": t.item or (s.state if what == "pick" else self.carrying),
-                   "shelf_yaw_deg": self._before.pose["yaw_deg"] if self._before.pose else None}
+                   "shelf_yaw_deg": shelf_yaw}
             r = self._arm(cmd, now)
             if r is not None:
                 if r["ok"]:

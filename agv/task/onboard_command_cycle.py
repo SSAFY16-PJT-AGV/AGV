@@ -53,8 +53,7 @@ class OnboardCommandCycle(object):
                         newer = latest()
                         if (isinstance(newer, dict) and type(newer.get('sequence')) is int and
                                 newer['sequence'] > current['sequence']):
-                            newer['latest_frame'] = latest
-                            current = newer
+                            current = dict(newer, latest_frame=latest, cancelled=cancelled)
                             break
                         if self._clock() >= deadline:
                             self.state = 'unknown'

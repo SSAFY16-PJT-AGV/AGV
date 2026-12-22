@@ -20,9 +20,11 @@ class TargetTests(unittest.TestCase):
         self.assertFalse(validate_target(self.cmd, other, self.cal))
         sdk = Mock()
         stages = OnboardServoStages(sdk, threading.Event(), calibration=self.cal,
-                                    observe_target=lambda sample: other)
+                                    observe_target=lambda sample: other, shelf_stage=Mock(), clock=lambda: 1)
         for name in ('search_target', 'align', 'close'):
-            self.assertEqual('unknown', stages.run_stage(name, self.cmd, {'sequence': 7})['status'])
+            sample = dict(sequence=7, received_at=1)
+            self.assertEqual('unconfirmed_target', stages.run_stage(name, self.cmd, sample)['reason'])
+        stages.shelf_stage.assert_not_called()
         self.assertFalse(sdk.mock_calls)
 
     def test_stale_or_uncalibrated_target_holds(self):
@@ -51,8 +53,22 @@ class TargetTests(unittest.TestCase):
         def use_next(name, cmd, sample):
             sample['latest_frame']()
             return {'status': 'observed'}
-        stage._run_lab_stage = use_next
+        stage.shelf_stage = use_next
         sample = dict(sequence=7, received_at=time.monotonic(),
                       latest_frame=lambda: dict(sequence=8, received_at=time.monotonic()))
         self.assertEqual('unknown', stage.run_stage('align', self.cmd, sample)['status'])
         self.assertEqual([7, 8], seen)
+
+    def test_handoff_requires_the_observed_change_at_the_same_slot(self):
+        place = dict(self.cmd, op='place')
+        held = dict(self.obs, state='empty', carrying='milk')
+        released = dict(self.obs, state='milk', carrying=None)
+        self.assertFalse(validate_target(self.cmd, self.obs, self.cal, 'verify_lift'))
+        self.assertTrue(validate_target(self.cmd, held, self.cal, 'verify_lift'))
+        self.assertTrue(validate_target(place, held, self.cal, 'release'))
+        self.assertFalse(validate_target(place, released, self.cal, 'release'))
+        for stage in ('retreat', 'verify_release'):
+            self.assertTrue(validate_target(place, released, self.cal, stage))
+            for bad in (held, dict(released, slot_id=1), dict(released, state='empty'),
+                        dict(released, carrying='milk'), dict(released, depth_confirmed=False)):
+                self.assertFalse(validate_target(place, bad, self.cal, stage))

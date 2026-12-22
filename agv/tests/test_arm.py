@@ -257,7 +257,8 @@ class TestJetbotMotorSafety(unittest.TestCase):
         camera = SimpleNamespace(read=lambda: next(frames), close=lambda: None)
         link = FakeLink("physical-test-camera-loss")
 
-        def start_link(args, cfg, nav, nmap, runner, logger):
+        def start_link(args, cfg, nav, nmap, runner, logger, controller=None):
+            self.assertIsNone(controller)
             ctl = LinkController(link, nav, nmap.raw, start_node=args.start)
             ctl.attach(runner)
             return ctl, link
@@ -316,10 +317,18 @@ class TestJetbotMotorSafety(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as out, patch.object(explore, "open_camera", return_value=camera), \
                         patch.object(explore, "make_motors", return_value=motors), \
                         patch.object(link_module, "MqttLink", factory), \
-                        patch.object(explore, "_make_tasks", side_effect=RuntimeError("task setup failed")):
-                    explore.main(["--mode", "serve", "--map", os.path.join(root, "maps", "mat_ssafy_v3.json"),
-                                  "--start", "N07", "--robot", "physical-test-startup", "--enable-motors", "--tasks",
-                                  "--no-arm", "--debug-every", "0", "--out", out])
+                        patch.object(explore, "_make_tasks", side_effect=RuntimeError("task setup failed")) as tasks, \
+                        patch("agv.arm.apply_saved") as startup:
+                    args = ["--mode", "serve", "--map", os.path.join(root, "maps", "mat_ssafy_v3.json"),
+                            "--start", "N07", "--robot", "physical-test-startup", "--enable-motors",
+                            "--debug-every", "0", "--out", out]
+                    if failure == "tasks":
+                        explore.main(args + ["--tasks"], task_controller=Mock())
+                        tasks.assert_called_once()
+                    else:
+                        explore.main(args + ["--no-arm"])
+                        tasks.assert_not_called()
+                    startup.assert_not_called()
                     with io.open(os.path.join(out, "events.jsonl"), encoding="utf-8") as f:
                         self.assertEqual(json.loads(f.readlines()[-1])["reason"], "link_unavailable")
                 self.assertEqual(robot.commands, [])

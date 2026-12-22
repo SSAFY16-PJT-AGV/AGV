@@ -10,7 +10,7 @@ import time
 
 
 class OnboardGrip(object):
-    def __init__(self, backend=None, max_age_s=0.5):
+    def __init__(self, backend=None, max_age_s=0.5, cancel_event=None):
         if backend is not None and not callable(backend):
             raise ValueError('backend must be callable')
         if isinstance(max_age_s, bool) or not 0 < max_age_s <= 1:
@@ -20,7 +20,7 @@ class OnboardGrip(object):
         self._lock = threading.Lock()
         self._sample = None
         self._sequence = 0
-        self._cancelled = threading.Event()
+        self._cancelled = cancel_event if cancel_event is not None else threading.Event()
 
     def cancel_pending(self):
         self._cancelled.set()

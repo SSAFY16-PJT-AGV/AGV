@@ -3,6 +3,8 @@
 No physical controller is installed by this module. Sharing an object does
 not itself enforce cross-process ownership or make its methods safe.
 """
+import threading
+
 from .arm_driver import ThreadedArm
 from .grip import OnboardGrip
 from .onboard_command_cycle import OnboardCommandCycle
@@ -12,6 +14,9 @@ def make_onboard_arm(controller, initial_angles):
     if not all(callable(getattr(controller, name, None))
                for name in ('move_pose', 'read_pose', 'run_stage')):
         raise ValueError('controller must own pose, feedback, and grip stages')
-    return ThreadedArm(controller.move_pose,
-                       grip_fn=OnboardGrip(OnboardCommandCycle(controller.run_stage)),
+    # Executor timeouts must also reach a pose move outside the grip cycle.
+    stop = getattr(controller, 'stop', None)
+    grip = OnboardGrip(OnboardCommandCycle(controller.run_stage),
+                       cancel_event=stop if isinstance(stop, threading.Event) else None)
+    return ThreadedArm(controller.move_pose, grip_fn=grip,
                        read_fn=controller.read_pose, servo_angles=initial_angles)
