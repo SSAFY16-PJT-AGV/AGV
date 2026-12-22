@@ -34,7 +34,7 @@ def choose_python(install=False, receive_wheels=None):
         if usable(python):
             return python
     if not install:
-        sys.exit('N02: use setup-pi-camera.cmd to prepare an isolated Python environment.')
+        sys.exit('N02: Pi camera requires Python 3 with OpenCV (cv2) and NumPy on the Pi.')
     if env.exists() and not (env / 'pyvenv.cfg').is_file():
         sys.exit('N02: destination already exists and is not a virtual environment')
     if receive_wheels is None:

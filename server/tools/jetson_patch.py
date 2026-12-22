@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -96,9 +97,21 @@ def relay(ssh, client, robot, report, on_tilt=None, measure=None):
         sample = decode(observation, stamp, measure)
         if time.monotonic() - start > 0.75:
             continue
-        info = client.publish(topic, json.dumps(sample).encode('ascii'), qos=0, retain=False)
-        if info.rc != mqtt.MQTT_ERR_SUCCESS:
-            raise RuntimeError('Pi 관제 창과 MQTT 터널 연결을 확인하세요.')
+        # The MQTT broker can restart while the SSH camera is still healthy.
+        # Discard observations during that gap and publish only new frames after
+        # reconnection. The MQTT network loop handles the reconnect itself.
+        sent = False
+        if client.is_connected():
+            info = client.publish(topic, json.dumps(sample).encode('ascii'), qos=0, retain=False)
+            sent = info.rc == mqtt.MQTT_ERR_SUCCESS
+        if not sent:
+            report('waiting-mqtt')
+            if previous != 'waiting-mqtt':
+                print('Pi MQTT 재연결 대기 · 카메라 관측은 유지합니다.', flush=True)
+                previous = 'waiting-mqtt'
+            last_range = None
+            time.sleep(max(0., .16 - (time.monotonic() - start)))
+            continue
         color, line = sample['color'], sample['line']
         report('patch' if color else 'line' if line else 'camera-only')
         if layout and color:
@@ -133,6 +146,10 @@ def main(argv=None):
     modes.add_argument('--loop-forward', action='store_true',
                        help='Jetson 1, same mount and floor, outer loop N04 -> N05 -> N08 -> N06')
     options = parser.parse_args(argv)
+    if options.session and os.name == 'nt' and __name__ == '__main__':
+        # The Windows operator sends CTRL_BREAK_EVENT to this console group.
+        # Unwind the existing SSH/MQTT cleanup before returning to the menu.
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
     slot = options.slot
     if (options.n06_right or options.loop_forward) and slot != '01':
         parser.error('차체 보정은 Jetson 1번 전용입니다.')
@@ -194,8 +211,9 @@ def main(argv=None):
         else:
             input()
     report('connecting')
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, reconnect_on_failure=False)
-    client.connect(HOST, TUNNEL, keepalive=20)
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, reconnect_on_failure=True)
+    client.reconnect_delay_set(1, 5)
+    client.connect_async(HOST, TUNNEL, keepalive=20)
     client.loop_start()
     try:
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as ssh:
@@ -213,7 +231,12 @@ def main(argv=None):
                 relay(ssh, client, robot, report, on_tilt, measure)
             finally:
                 if ssh.poll() is None:
-                    ssh.stdin.close()
+                    try:
+                        ssh.stdin.close()
+                    except OSError:
+                        # The SSH child may have closed its pipe on CTRL_BREAK.
+                        # Preserve an active KeyboardInterrupt and still reap it.
+                        pass
                     try:
                         ssh.wait(timeout=2)
                     except subprocess.TimeoutExpired:

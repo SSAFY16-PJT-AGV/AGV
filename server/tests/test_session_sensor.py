@@ -78,6 +78,31 @@ class SensorSessionTests(unittest.TestCase):
         client.disconnect.assert_called_once()
         client.loop_stop.assert_called_once()
 
+    def test_sensor_only_keeps_unknown_but_reports_distinct_causes(self):
+        self.input_lines(dict(ports=[PORT]), dict(value='12.34'), dict(value='UNKNOWN'),
+                         dict(value='199'), dict(status='silent'), dict(value='2.00'))
+        self.clock.monotonic.side_effect = [0, 1, 1.81, 1.81, 1.9,
+                                            2, 2.1, 2.1, 2.2, 3, 3.1, 3.1, 3.2,
+                                            4, 4.99, 4.99, 5, 5.1, 5.2, 5.2, 5.3, 6]
+        with self.assertRaisesRegex(RuntimeError, 'USB/SSH'):
+            sensor.main(['--session', '--sensor-only'])
+        self.assertEqual(self.output.getvalue(), 'UNKNOWN\n' * 4 + '2.00\n')
+        diagnostic = sys.stderr.getvalue()
+        for reason in ('응답 지연', '장치 원문 UNKNOWN', '범위 밖', '완전한 새 직렬 입력 없음'):
+            self.assertIn(reason, diagnostic)
+        self.client.assert_not_called()
+
+    def test_invalid_numeric_distance_is_unknown_on_mqtt(self):
+        self.input_lines(dict(ports=[PORT]), dict(value='1.99'), dict(value='199'),
+                         dict(value='2'), dict(value='198.99'))
+        client = self.client.return_value
+        client.is_connected.return_value = True
+        client.publish.return_value.rc = 0
+        with self.assertRaisesRegex(RuntimeError, 'USB/SSH'):
+            sensor.main([])
+        values = [json.loads(call.args[1])['distance_cm'] for call in client.publish.call_args_list]
+        self.assertEqual(values, ['UNKNOWN', 'UNKNOWN', '2', '198.99'])
+
     def test_silent_reader_exits_but_unknown_is_an_input(self):
         self.input_lines(dict(ports=[PORT]), dict(value='UNKNOWN'), dict(status='silent'))
         self.clock.monotonic.side_effect = [0, 3, 3.1, 3.1, 3.2, 6.2, 7.2, 7.2]

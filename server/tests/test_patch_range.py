@@ -60,6 +60,7 @@ class CalibrationRegistrationTests(unittest.TestCase):
             key.with_suffix('.pub').write_text('ssh-ed25519 ' + 'A' * 68 + ' test\n')
             with patch.object(session_ssh, 'SETTINGS', settings), \
                     patch.object(session_ssh, 'KEY', key), \
+                    patch.object(session_ssh, 'validate_targets'), \
                     patch.object(session_ssh, 'git_bin', return_value=root), \
                     patch.object(session_ssh.subprocess, 'run', return_value=Mock(returncode=1)), \
                     patch('builtins.input', side_effect=['', '', '등록']), patch('builtins.print'):

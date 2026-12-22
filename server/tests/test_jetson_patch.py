@@ -73,6 +73,25 @@ class PassiveTests(unittest.TestCase):
                                                 map_id='mat_ssafy_v3@v0', captured_at=10))
         self.assertEqual(options, dict(qos=0, retain=False))
 
+    def test_relay_keeps_the_ssh_camera_open_during_mqtt_reconnect(self):
+        colors = ('blue', 'red', 'yellow', 'green')
+        data = b'AGV_READY\n' + b''.join(b'AGV_PATCH ' + json.dumps(dict(color=color, line=True)).encode('ascii') + b'\n'
+                                         for color in colors)
+        ssh = SimpleNamespace(stdout=io.BytesIO(data), stdin=io.BytesIO())
+        client = Mock()
+        client.is_connected.side_effect = [True, False, True, True]
+        client.publish.side_effect = [SimpleNamespace(rc=0), SimpleNamespace(rc=4), SimpleNamespace(rc=0)]
+        report = Mock()
+        with patch.object(bridge.time, 'sleep'), patch.object(bridge.time, 'time', side_effect=[10, 11, 12, 13, 14]), \
+                self.assertRaisesRegex(RuntimeError, 'SSH'):
+            bridge.relay(ssh, client, 'physical-1', report)
+        self.assertEqual(ssh.stdin.getvalue(), b'NEXT\n' * 5)
+        samples = [json.loads(call.args[1]) for call in client.publish.call_args_list]
+        self.assertEqual([(s['color'], s['captured_at']) for s in samples],
+                         [('blue', 10), ('yellow', 12), ('green', 13)])
+        self.assertEqual([call.args[0] for call in report.call_args_list],
+                         ['camera-ready', 'patch', 'waiting-mqtt', 'waiting-mqtt', 'patch'])
+
     def test_twin_selects_only_local_tracking_endpoint(self):
         http = Mock()
         http.open.side_effect = [io.BytesIO(b'{"source":"synthetic"}'),

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -175,6 +176,10 @@ def main(argv=None):
     auth.add_argument('--session', action='store_true', help='상위 실행기가 인증한 비대화형 SSH 사용')
     auth.add_argument('--usb-group-once', action='store_true', help='대화형 로그인에서만 USB 그룹 권한 요청')
     options = parser.parse_args(argv)
+    if options.session and os.name == 'nt' and __name__ == '__main__':
+        # The Windows operator sends CTRL_BREAK_EVENT to this console group.
+        # Unwind the existing SSH/MQTT cleanup before returning to the menu.
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
     stream = options.usb_group_once
     settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
     robot = settings.get('AGV_JETSON_01', 'physical-1')
@@ -219,6 +224,7 @@ def main(argv=None):
                 client.loop_start()
             try:
                 last = 0
+                last_reason = None
                 offset = None
                 last_input = time.monotonic()
                 while True:
@@ -237,7 +243,17 @@ def main(argv=None):
                     elif time.monotonic() - last_input >= 4:
                         update(status='serial timeout', device=info)
                         raise RuntimeError('ESP32 입력이 4초 이상 없습니다. USB 연결과 115200 baud 설정을 확인하세요.')
-                    value = reading.get('value', 'UNKNOWN') if age < 0.8 else 'UNKNOWN'
+                    value = reading.get('value', 'UNKNOWN')
+                    state = reading.get('status', 'fresh')
+                    if state != 'fresh':
+                        value = 'UNKNOWN'
+                    elif age >= 0.8:
+                        value, state = 'UNKNOWN', 'delay'
+                    elif value != 'UNKNOWN':
+                        if type(value) is not str or not re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,8})?', value):
+                            value, state = 'UNKNOWN', 'unexpected format'
+                        elif not 2 <= float(value) < 199:
+                            value, state = 'UNKNOWN', 'out of range'
                     sent = False
                     if client is None:
                         print(value, flush=True)
@@ -245,17 +261,28 @@ def main(argv=None):
                         out = client.publish('agv/{}/risk_sensor'.format(robot),
                                              json.dumps({'distance_cm': value}), qos=0, retain=False)
                         sent = out.rc == mqtt.MQTT_ERR_SUCCESS
-                    if client is not None and start - last >= 1:
-                        state = reading.get('status', 'fresh' if age < .8 else 'delay')
-                        update(status=state, device=info, value=value, published=sent, raw=reading)
-                        if state == 'fresh' and reading.get('value') == 'UNKNOWN':
+                    reason = (state, value == 'UNKNOWN')
+                    if ((client is not None and start - last >= 1)
+                            or (client is None and value == 'UNKNOWN' and reason != last_reason)):
+                        if state == 'fresh' and value == 'UNKNOWN':
                             text = '장치 원문 UNKNOWN · 거리 미확인'
                         elif state == 'fresh':
                             text = value + ' cm'
+                        elif state == 'delay':
+                            text = '응답 지연 %.2f초 · 거리 미확인' % age
+                        elif state == 'out of range':
+                            text = '장치 수치 범위 밖(2~199cm 미만) · 거리 미확인'
+                        elif state == 'silent':
+                            text = '완전한 새 직렬 입력 없음 · 거리 미확인'
                         else:
                             text = state + ' · 거리 미확인'
-                        print('ESP32', text, 'MQTT' if sent else 'waiting for MQTT', flush=True)
+                        if client is None:
+                            print('ESP32', text, file=sys.stderr, flush=True)
+                        else:
+                            update(status=state, device=info, value=value, published=sent, raw=reading)
+                            print('ESP32', text, 'MQTT' if sent else 'waiting for MQTT', flush=True)
                         last = start
+                    last_reason = reason
                     if not stream:
                         time.sleep(max(0., .20 - (time.monotonic() - start)))
             finally:
@@ -265,7 +292,12 @@ def main(argv=None):
         finally:
             if ssh.poll() is None:
                 if ssh.stdin is not None:
-                    ssh.stdin.close()
+                    try:
+                        ssh.stdin.close()
+                    except OSError:
+                        # Preserve an active KeyboardInterrupt if SSH has
+                        # already closed its side of the redirected pipe.
+                        pass
                 try:
                     ssh.wait(timeout=3)
                 except subprocess.TimeoutExpired:
