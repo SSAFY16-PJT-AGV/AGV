@@ -238,6 +238,17 @@ class NavMap(object):
                 return e["from"]
         return None
 
+    def spur_exit(self, origin, nodes, release=None):
+        """차량과 서버가 같은 경로에서 출발 후 진입할 본선 방향을 확인한다."""
+        parent = self.spur_parent(origin)
+        if (not parent or len(nodes) < 3 or list(nodes[:2]) != [origin, parent]
+                or (release or nodes[-1]) not in nodes[2:]):
+            raise ValueError("release must include the exit from the spur")
+        exits = [e for e in self.edges_out_of(parent) if self.edges[e]["to"] == nodes[2]]
+        if len(exits) != 1:
+            raise ValueError("missing or ambiguous spur exit")
+        return exits[0]
+
     def spur_length(self, node_id):
         for e in self.edges.values():
             if e["spur"] and e["to"] == node_id:

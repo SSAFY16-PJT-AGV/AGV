@@ -52,7 +52,7 @@ def start_edge(navmap, geom, node, pose):
         candidates = [(entry, geom.heading_at_start(entry + '~r'))]
     else:
         if pose.get('src') != 'node':
-            raise ValueError('use --at-node for a confirmed mainline position')
+            raise ValueError('mainline start requires a confirmed node pose and heading')
         candidates = [(e, geom.heading_at_end(e)) for e in navmap.edges_into(node)]
     matches = [e for e, th in candidates if th is not None and
                (round(th, 1) - pose['th']) % 360 == 0]
@@ -82,6 +82,7 @@ def plan_trip(session, current, entry, stops):
     separate = len(set(nodes)) != len(nodes)
     orders = {}
     book = OrderBook(MAP)
+    graph = NavMap(RAW)
     for leg in legs:
         turns = [i for i in range(1, len(leg)-1) if leg[i-1] == leg[i+1]]
         begin = 0
@@ -93,6 +94,8 @@ def plan_trip(session, current, entry, stops):
             oid = session + '-transit' + ('-%d' % index if separate else '')
             order = dict(order_id=oid, seq=1 if separate else index, map_id=MAP,
                          nodes=path, released_until=leg[end], action_at_end={'type': 'none'})
+            if index == 1 and graph.spur_parent(current):
+                graph.spur_exit(current, path, order['released_until'])
             validate_field_robot_order(order)
             book.commit(book.check(order))
             if separate:

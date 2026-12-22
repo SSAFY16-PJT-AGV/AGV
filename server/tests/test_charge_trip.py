@@ -9,6 +9,34 @@ from server.charge_trip import ChargeService
 from server.empty_trip import COMMAND, MAP
 
 
+class SpurOrderTests(unittest.TestCase):
+    def test_each_mapped_spur_order_includes_a_released_mainline_exit(self):
+        from server.charge_trip import ChargeMission, plan_trip
+        mission = ChargeMission('abcdef1234567890')
+        graph = mission.map
+        starts = [n for n in graph.nodes if graph.kind(n) == 'spur_end']
+        patches = [n for n in graph.nodes if graph.kind(n) == 'patch']
+        self.assertTrue(starts and patches)
+        for start in starts:
+            entry, parent = graph.entry_at(start)['id'], graph.spur_parent(start)
+            for target in starts + patches:
+                if target == start:
+                    continue
+                with self.subTest(start=start, target=target):
+                    if target == parent:
+                        with self.assertRaisesRegex(ValueError, 'exit'):
+                            plan_trip(mission.session, start, entry, [parent])
+                        with self.assertRaisesRegex(ValueError, 'exit'):
+                            plan_trip(mission.session, start, entry, [parent, next(p for p in patches if p != parent)])
+                        continue
+                    orders = plan_trip(mission.session, start, entry, [target])
+                    first = orders[1]
+                    self.assertEqual(first['nodes'][:2], [start, parent])
+                    self.assertIn(first['released_until'], first['nodes'][2:])
+                    self.assertEqual(orders[len(orders)]['released_until'], target)
+                    self.assertTrue(all(o['action_at_end'] == {'type': 'none'} for o in orders.values()))
+
+
 class ChargeTests(unittest.TestCase):
     def setUp(self):
         self.new_session()
@@ -364,21 +392,26 @@ class PlacedOrderTests(unittest.TestCase):
                     th = mission.geom.heading_at_end(incoming)
                     report = dict(report, pose=dict(x=round(x, 1), y=round(y, 1),
                                                     th=round(th, 1), src='node'))
-                mission.telemetry('state', report, 1.)
-                self.assertEqual(mission.origin, (node, incoming))
-                order = mission.start(COMMAND, 1.1)
-                self.assertEqual(order['nodes'][0], node)
-                self.assertEqual(mission.releases[len(mission.orders)], 'N02')
-                ctl._handle(order)
-                if spur and order['released_until'] == graph.spur_parent(node):
-                    # A parent-only release cannot select a mainline exit.
+                command = COMMAND
+                if spur and mission.targets[0] == graph.spur_parent(node):
+                    # Reject this release at both ends, even for a legacy publisher.
+                    with self.assertRaisesRegex(ValueError, 'exit from the spur'):
+                        mission.telemetry('state', report, 1.)
+                    self.assertFalse(mission.sent)
+                    ctl._handle(dict(order_id='legacy', seq=1, map_id=MAP,
+                                     nodes=[node, graph.spur_parent(node)],
+                                     released_until=graph.spur_parent(node), action_at_end={'type': 'none'}))
                     self.assertEqual(ctl.n_orders, 0)
                     self.assertIn('exit from the spur', ctl.rejected['reason'])
                     mission = ChargeMission('12345678abcdef01', ['N02'])
                     mission.online = True
-                    mission.telemetry('state', report, 1.)
-                    order = mission.start('이동', 1.1)
-                    ctl._handle(order)
+                    command = '이동'
+                mission.telemetry('state', report, 1.)
+                self.assertEqual(mission.origin, (node, incoming))
+                order = mission.start(command, 1.1)
+                self.assertEqual(order['nodes'][0], node)
+                self.assertEqual(mission.releases[len(mission.orders)], 'N02')
+                ctl._handle(order)
                 self.assertEqual(ctl.n_orders, 1, ctl.rejected)
                 self.assertFalse(link.events)
                 visited.add(node)

@@ -40,6 +40,16 @@ class StationTests(unittest.TestCase):
             s.submit('이동')
         self.assertFalse(self.packets)
 
+    def test_missing_spur_exit_cannot_consume_first_order(self):
+        station = self.station
+        with self.assertRaisesRegex(ValueError, 'exit'):
+            station.submit('이동 ' + station.m.map.spur_parent(self.idle['last_node']))
+        self.assertFalse(self.packets)
+        self.assertFalse((self.path / 'submitted.json').exists())
+        self.assertEqual(station.m.phase, 'READY')
+        self.assertFalse(station.m.sent)
+        self.assertEqual(station.submit('이동 N01')['released_until'], 'N01')
+
     def test_hold_and_close_are_separate(self):
         s = self.station
         order = s.submit('이동 N03')

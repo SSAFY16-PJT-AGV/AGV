@@ -124,9 +124,11 @@ python3 -m agv.tools.runlog data/runs/<시각>      # "이동(goto)" 칸에 갈�
 
 ## 서버 주문으로 움직이기 (serve)
 
-**선반 작업(`--tasks`)**: 주문의 끝 동작(`action_at_end`)이 `load`(집기)·`unload`(놓기)·`observe`(보기만)이고 경로가 그 선반의 스퍼 끝에서 끝나면, 도착한 뒤 카메라로 칸을 보고 작업한 다음 결과(`agv/{id}/task`)와 선반 상태(`agv/{id}/shelf`, 작업 전·후)를 보낸다. 작업 중 상태는 `WORKING`, 들고 있는 물건은 상태의 `carrying`. 형식은 [docs/protocol/shelf-task.md](../docs/protocol/shelf-task.md)(로봇 쪽 제안, 서버와 맞추면 `link/task_msgs.py`만 고침). 실물에서는 칸 보기와 1·5번 자세까지 되고, 집기·놓기 팔 동작은 팔 담당이 `agv/task/grip.py`에 `grip(cmd) -> (ok, reason)`을 넣으면 쓰인다(`cmd`는 `task/arm_driver.py` 설명, 그 전에는 `arm_unavailable`로 실패). `--tasks`가 없으면 끝 동작은 지금처럼 무시한다. 시뮬레이션은 `python3 sim/mat/task_demo.py`(아래 테스트).
+현재 `final/one-click`의 [통합 관제](../server/docs/integrated.md)는 차량과 관제탑을 같은 서버에서 연결한다. 빈 차 수신기에는 `--no-arm`을 사용하고 `--tasks`와 동시에 지정할 수 없다. 작업 실행기가 없으면 선반 동작 주문은 출발 전에 거절된다.
 
-서버(브랜치 `feature/server-communication`)가 MQTT로 보내는 주문을 받아 `goto`와 같은 코드로 움직이고, 상태·정지 이벤트를 보낸다. 토픽과 주문 형식은 설계 문서 3장, 정지 이벤트는 서버 브랜치의 제안(`server/docs/segment_recovery_proposal.md`)을 따른다.
+**선반 작업(`--tasks`)**은 작업 실행기를 연결하는 별도 모드다. 도착 후 관측과 집기·놓기를 수행하려면 주문의 `action_at_end`와 차량의 `task_capabilities`가 맞아야 한다. 작업 결과는 `agv/{id}/task`, 선반 상태는 `agv/{id}/shelf`로 보낸다. 작업 중 상태는 `WORKING`이고 운반물은 `carrying`에 기록한다. [선반 통신 규격](../docs/protocol/shelf-task.md)과 [선반 위치 기록](TEACH_SHELF.md)을 참고한다.
+
+[관제 서버](../server/)가 MQTT로 보내는 주문을 받아 `goto`와 같은 코드로 움직이고, 상태·정지 이벤트를 보낸다. 토픽과 주문 형식은 설계 문서 3장, 정지 이벤트는 `server/docs/segment_recovery_proposal.md`를 따른다. 아래는 독립 브로커 예시다. 통합 관제에서는 전용 TLS 중계기를 사용한다.
 
 ```bash
 pip3 install --user "paho-mqtt<2"     # 젯슨(Python 3.6)은 2.x가 안 깔림. 노트북은 아무 버전

@@ -17,14 +17,7 @@ class SpurNavigator(Navigator):
     def set_route(self, nodes, release=None):
         d = self.departure
         if d:
-            if (len(nodes) < 3 or list(nodes[:2]) != [d.origin, d.parent]
-                    or (release or nodes[-1]) not in nodes[2:]):
-                raise ValueError("release must include the exit from the spur")
-            exits = [e for e in self.m.edges_out_of(d.parent)
-                     if self.m.edges[e]["to"] == nodes[2]]
-            if len(exits) != 1:
-                raise ValueError("missing or ambiguous spur exit")
-            edge = exits[0]
+            edge = self.m.spur_exit(d.origin, nodes, release)
             if d.phase != "ready" and d.edge != edge:
                 raise ValueError("cannot change exit during departure")
             side = self.m.spur_side_at(d.parent, self.m.dir(edge))
