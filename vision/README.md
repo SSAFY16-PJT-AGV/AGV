@@ -110,6 +110,35 @@ PI_INVENTORY_CONFIG=/home/pi/agv-calibration/n02.json
 
 서버의 `AGV_LIVE_CONFIG` 파일에는 같은 카메라 ID를 해당 선반에 대응시킨다(예제 `"cameras":{"N02":"shelf-n02-camera"}`). 다른 카메라 프로세스로 같은 카메라 장치를 동시에 열지 않는다. N02 이외의 설정을 사용하면 해당 선반의 재고 관측을 발행한다.
 
+### 한 카메라로 보관 선반 4개 관측하기
+
+N02~N05의 16칸이 한 화면에 들어오는 경우 빈 선반 전체를 촬영한 사진으로
+선반마다 보정 JSON을 하나씩 만든다. 보정 도구에서 카메라 ID를 `tower-storage`로
+지정한 뒤 선반을 바꿔 가며 각 선반의 4칸을 따로 저장한다. 같은 카메라의
+`camera_id`와 `frame_size`는 모두 같아야 하고, 각 `shelf_id`는 달라야 한다.
+칸 영역은 다른 선반의 영역과도 겹치면 안 된다. 모든 칸 마커가 선명한지,
+비어 있는 각 칸의 배경이 구별되는지 보정 도구와 `--check-config`로 확인한다.
+
+Pi에서 같은 프로세스에 `--inventory-config`를 반복한다. 아래 명령은 네 JSON을
+현재 작업 폴더에서 읽는다. 최신 코드로 다시 만든 `camera.pyz`에도 같은 옵션을
+줄 수 있다. Windows SSH 실행기의 `PI_INVENTORY_CONFIG`는 경로 하나만 전달한다.
+
+```bash
+python3 -m vision.n02_camera --start --inventory-config n02.json --inventory-config n03.json --inventory-config n04.json --inventory-config n05.json
+```
+
+서버 설정의 `cameras`에 실제 관측하는 선반을 등록한다. 다른 관제탑에 연결된
+선반도 있다면 해당 항목은 유지한다.
+
+```json
+{"cameras":{"N02":"tower-storage","N03":"tower-storage","N04":"tower-storage","N05":"tower-storage","N06":"tower-display"}}
+```
+
+한 프레임에서 마커를 한 번 검출하고, 각 선반의 `vision/shelf/<shelf_id>`에
+같은 촬영 시각과 서로 다른 `capture_id`로 4칸씩 전송한다. 여러 선반을 함께
+촬영할 때 `vision/markers/N02`에는 N02 칸 마커와 N02 영역 안의 상품 마커만
+포함한다. 한 선반의 발행이 실패하면 해당 선반의 연속 판정을 다시 시작한다.
+
 ## 판정 및 MQTT 메시지
 
 - 카메라의 전체 마커 꼭짓점을 이용하여 한 개의 상품 마커가 하나의 칸 ROI 내부에 완전히 들어오는지 확인한다. 칸 마커가 보이지 않거나 중복, 이동, 작은 마커, 겹치는 상품, 알 수 없는 마커는 해당 칸을 `unknown`으로 표시한다.

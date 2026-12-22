@@ -35,6 +35,10 @@ def _overlaps(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def _inside(bounds, roi):
+    return roi[0] < bounds[0] and roi[1] < bounds[1] and bounds[2] < roi[2] and bounds[3] < roi[3]
+
+
 def _marker_bounds(marker):
     import numpy as np
     corners = np.asarray(marker.corners, dtype=float).reshape(4, 2)
@@ -208,6 +212,16 @@ class ShelfInventory:
                 and all(float((p > self.pixel_delta).mean()) <= self.changed_fraction
                         for p in _quadrants(delta)))
 
+    def telemetry_markers(self, markers):
+        """Exclude other shelves' products from legacy telemetry on a shared frame."""
+        for marker in markers:
+            if marker.id in self.rois:
+                yield marker
+            elif marker.id in PRODUCTS:
+                bounds = _marker_bounds(marker)
+                if any(_inside(bounds, roi) for roi in self.rois.values()):
+                    yield marker
+
     def classify(self, image, markers):
         """Classify each calibrated ROI using the detector's full marker corners."""
         result = {slot_id: UNKNOWN for slot_id in self.rois}
@@ -222,9 +236,7 @@ class ShelfInventory:
             hits = [(m, bounds) for m, bounds in bounded_markers if _overlaps(roi, bounds)]
             if len(hits) == 1:
                 marker, bounds = hits[0]
-                if (marker.id in PRODUCTS and _shortest_side(marker) >= self.min_marker_px
-                        and roi[0] < bounds[0] and roi[1] < bounds[1]
-                        and bounds[2] < roi[2] and bounds[3] < roi[3]):
+                if marker.id in PRODUCTS and _shortest_side(marker) >= self.min_marker_px and _inside(bounds, roi):
                     result[slot_id] = ('occupied', marker.id)
             elif not hits and self._empty_visible(slot_id, image):
                 result[slot_id] = EMPTY
@@ -261,6 +273,22 @@ class ShelfInventory:
             self._previous[slot_id] = value
             stable[slot_id] = value if count >= self.stable_frames else UNKNOWN
         return self._payload(captured_at, stable)
+
+
+def load_camera_shelves(paths):
+    """Check that all four-slot calibrations can share one physical image."""
+    shelves = {}
+    for path in paths:
+        shelf = ShelfInventory.load(path)
+        if shelf.shelf_id in shelves:
+            raise ValueError('Duplicate shelf_id on one camera')
+        for other in shelves.values():
+            if shelf.camera_id != other.camera_id or (shelf.width, shelf.height) != (other.width, other.height):
+                raise ValueError('Shared camera configurations require matching camera_id and frame_size')
+            if any(_overlaps(a, b) for a in shelf.rois.values() for b in other.rois.values()):
+                raise ValueError('Slot ROIs on different shelves must not overlap')
+        shelves[shelf.shelf_id] = shelf
+    return shelves
 
 
 def inspect_reference(path):

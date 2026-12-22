@@ -200,6 +200,126 @@ class ShelfInventoryTests(unittest.TestCase):
         self.assertTrue(all(s['state'] == 'unknown' for s in stock['slots']))
 
 
+@unittest.skipIf(np is None, 'requires NumPy and OpenCV')
+class SharedCameraTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.configs = []
+        reference = np.full((720, 1280, 3), 230, np.uint8)
+        for row, shelf in enumerate(('N02', 'N03', 'N04', 'N05')):
+            y = 14 + row * 176
+            slots = []
+            for col, slot_id in enumerate(SHELVES[shelf]):
+                x = 32 + col * 300
+                slots.append(dict(slot_id=slot_id, roi=[x, y, x + 200, y + 90]))
+                reference[y:y+90, x:x+200] = np.arange(40, 240, dtype=np.uint8)[None, :, None]
+                marker(reference, slot_id, x + 60, y + 106, 48)
+            self.configs.append(dict(camera_id='tower-2', shelf_id=shelf, frame_size=[1280, 720],
+                                     empty_reference='empty.png', slots=slots))
+        self.assertTrue(save_calibration_image(self.folder / 'empty.png', reference))
+        self.image = reference.copy()
+        for row in range(4):
+            marker(self.image, 30 + row, 92, 34 + row * 176, 48)
+
+    def paths(self, configs):
+        paths = []
+        for index, config in enumerate(configs):
+            path = self.folder / ('shelf%d.json' % index)
+            path.write_text(json.dumps(config), encoding='utf-8')
+            paths.append(path)
+        return paths
+
+    def camera_run(self, configs, fail_topic=None):
+        from agv.perception.aruco import detect
+        from vision import n02_camera
+        args = ['--start', '--camera-index', '1', '--mqtt-port', '18890']
+        for path in self.paths(configs):
+            args.extend(['--inventory-config', str(path)])
+        reports = {}
+
+        def sender(_port, *, topic=n02_publisher.TOPIC, **kwargs):
+            self.assertNotIn(topic, reports)
+            reports[topic] = []
+
+            def publish(payload):
+                reports[topic].append(json.loads(payload))
+                if topic == fail_topic and len(reports[topic]) == 2:
+                    raise OSError('synthetic publication failure')
+            return publish
+
+        cap = Mock()
+        cap.retrieve.return_value = (True, self.image)
+        clock = Mock()
+        clock.monotonic.return_value = 99
+
+        def grab():
+            clock.monotonic.return_value += 1
+            clock.time.return_value = clock.monotonic.return_value
+            return clock.time.return_value <= 102
+
+        cap.grab.side_effect = grab
+        with patch.object(n02_camera, 'time', clock), patch.object(n02_camera, 'make_sender', sender), \
+                patch.object(n02_camera, 'camera_lock', return_value=unittest.mock.MagicMock()), \
+                patch('agv.perception.aruco.detect', wraps=detect) as detector, \
+                patch.object(cv2, 'VideoCapture') as camera:
+            def start(*_args):
+                detector.reset_mock()  # Do not count startup checks of empty calibration images.
+                return cap
+            camera.side_effect = start
+            with self.assertRaisesRegex(RuntimeError, 'frame unavailable'):
+                n02_camera.main(args)
+            camera.assert_called_once()
+            cap.release.assert_called_once()
+            self.assertEqual(cap.retrieve.call_count, 3)
+            self.assertEqual(detector.call_count, 3)
+        return reports
+
+    def test_four_shelves_one_reader_one_detection_and_distinct_captures(self):
+        from server.live_inventory import LiveInventory
+        from server.live_mqtt import _camera
+        reports = self.camera_run(self.configs)
+        telemetry = reports.pop(n02_publisher.TOPIC)
+        self.assertCountEqual([m['id'] for m in telemetry[2]['markers']], [5, 6, 7, 8, 30])
+        self.assertFalse(telemetry[-1]['online'])
+        bindings = {'tower-2': [config['shelf_id'] for config in self.configs]}
+        store = LiveInventory(self.folder / 'stock.sqlite3', bindings, clock=lambda: 102)
+        ids = set()
+        for config, product in zip(self.configs, ('milk', 'tissue', 'egg', 'juice')):
+            shelf = config['shelf_id']
+            topic = 'vision/shelf/' + shelf
+            frames = reports[topic]
+            self.assertEqual([row['captured_at'] for row in frames], [100, 101, 102, 103])
+            for row in frames:
+                self.assertNotIn(row['capture_id'], ids)
+                ids.add(row['capture_id'])
+                _camera(row, shelf, 'tower-2')
+            for row in frames[:3]:
+                self.assertEqual(store.ingest(topic, row)['status'], 'accepted')
+            for row in (frames[0], frames[1], frames[3]):
+                self.assertTrue(all(s['state'] == 'unknown' for s in row['slots']))
+            self.assertEqual(frames[2]['slots'][0]['product_type'], product)
+            self.assertTrue(all(s['state'] == 'empty' for s in frames[2]['slots'][1:]))
+        self.assertEqual(len(ids), 16)
+        self.assertEqual(sum(s['fresh'] for s in store.snapshot()['slots']), 16)
+
+    def test_publisher_failure_only_resets_that_shelf_and_no_legacy_without_n02(self):
+        reports = self.camera_run(self.configs[1:3], fail_topic='vision/shelf/N03')
+        self.assertEqual(set(reports), {'vision/shelf/N03', 'vision/shelf/N04'})
+        self.assertEqual(reports['vision/shelf/N03'][2]['slots'][0]['state'], 'unknown')
+        self.assertEqual(reports['vision/shelf/N04'][2]['slots'][0]['state'], 'occupied')
+
+    def test_duplicate_mismatched_camera_and_overlapping_regions_rejected(self):
+        from vision.shelf_inventory import load_camera_shelves
+        first, second = self.configs[:2]
+        overlapping = [dict(second['slots'][0], roi=first['slots'][0]['roi']), *second['slots'][1:]]
+        with self.assertRaisesRegex(ValueError, 'Duplicate shelf'):
+            load_camera_shelves(self.paths([first, first]))
+        with self.assertRaisesRegex(ValueError, 'camera_id'):
+            load_camera_shelves(self.paths([first, dict(second, camera_id='another')]))
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            load_camera_shelves(self.paths([first, dict(second, slots=overlapping)]))
+
+
 class ShelfMqttTests(unittest.TestCase):
     def test_authenticated_sender_uses_qos_one_nonretained_and_no_password_in_argv(self):
         import paho.mqtt.client as mqtt

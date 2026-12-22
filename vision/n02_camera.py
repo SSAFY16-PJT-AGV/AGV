@@ -90,8 +90,13 @@ def camera_lock(path, *, windows):
         yield
 
 
-def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None):
+def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None, feeds=()):
     from agv.perception.aruco import detect
+    # Keep the original one-shelf API for callers passing an inventory/sender pair.
+    if inventory is not None:
+        feeds = ((inventory, send_inventory), *feeds)
+    n02 = next((shelf for shelf, _ in feeds if shelf.shelf_id == 'N02'), None)
+    label = ','.join(shelf.shelf_id for shelf, _ in feeds) or 'N02'
     # Continuously drain the camera. Only decode the newest frame each second.
     start = due = time.monotonic()
     frames = 0
@@ -110,34 +115,34 @@ def capture(cap, send, clock=time.time, *, inventory=None, send_inventory=None):
         fps = round(frames / elapsed, 1) if elapsed >= 0.5 else None
         start, due, frames = now, now + 1, 0
         markers = detect(image)
-        frame = observation(dict(online=True, age_s=0, fps=fps, markers=marker_telemetry(markers)), captured)
+        legacy = n02.telemetry_markers(markers) if n02 is not None and len(feeds) > 1 else markers
+        frame = observation(dict(online=True, age_s=0, fps=fps, markers=marker_telemetry(legacy)), captured)
         published = True
-        if inventory is not None:
-            stock = inventory.observe(image, markers, captured)
+        for shelf, publish in feeds:
+            stock = shelf.observe(image, markers, captured)
             if time.monotonic() - now > 3:
-                stock = inventory.unknown(clock())
+                stock = shelf.unknown(clock())
             try:
-                send_inventory(json.dumps(stock, allow_nan=False).encode('utf-8'))
+                publish(json.dumps(stock, allow_nan=False).encode('utf-8'))
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
                 published = False
-                inventory.reset()
-                print('Shelf inventory: MQTT publication failed; waiting for fresh frames', flush=True)
+                shelf.reset()
+                print('%s inventory: MQTT publication failed; waiting for fresh frames' % shelf.shelf_id, flush=True)
         if time.monotonic() - now > 3:
             frame = observation(None, clock())
         if send is not None:
             try:
                 send(json.dumps(frame, allow_nan=False).encode('utf-8'))
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                if inventory is None:
+                if not feeds:
                     raise
                 published = False
                 print('Marker telemetry: MQTT publication failed', flush=True)
         # A closed SSH output pipe also stops the foreground process.
         status = 'retrying' if not published else 'published' if frame['online'] else 'stale'
         print('%s %dx%d | %s | %d markers' % (
-            inventory.shelf_id if inventory is not None else 'N02',
-            image.shape[1], image.shape[0], status,
-            len(markers) if inventory is not None else len(frame['markers'])), flush=True)
+            label, image.shape[1], image.shape[0], status,
+            len(markers) if feeds else len(frame['markers'])), flush=True)
 
 
 def save_reference(cap, path):
@@ -159,7 +164,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--start', action='store_true')
     mode.add_argument('--reference-out', type=Path, help='save one operator-confirmed empty reference image locally')
-    parser.add_argument('--inventory-config', type=Path, help='calibrated fixed-camera shelf JSON')
+    parser.add_argument('--inventory-config', type=Path, action='append', default=[],
+                        help='calibrated JSON for one shelf; repeat for shelves in the same camera image')
     camera = parser.add_mutually_exclusive_group()
     camera.add_argument('--device', help='explicit V4L2 device path (otherwise detect the C270 on Linux)')
     camera.add_argument('--camera-index', type=int, help='explicit USB camera index on Windows or Linux')
@@ -181,11 +187,13 @@ def main(argv=None):
     backend = cv2.CAP_V4L2
     if windows:
         backend = cv2.CAP_DSHOW if args.windows_backend == 'dshow' else cv2.CAP_MSMF
-    inventory = None
-    if args.inventory_config is not None:
-        from vision.shelf_inventory import ShelfInventory
-        inventory = ShelfInventory.load(args.inventory_config)
-    send = send_inventory = None
+    shelves = {}
+    if args.inventory_config:
+        from vision.shelf_inventory import load_camera_shelves
+        shelves = load_camera_shelves(args.inventory_config)
+    first = next(iter(shelves.values()), None)
+    legacy = not shelves or 'N02' in shelves
+    send, feeds = None, []
     if args.start:
         settings = dict(os.environ)
         if args.mqtt_settings is not None:
@@ -203,41 +211,40 @@ def main(argv=None):
             parser.error('Invalid broker port')
         connection = dict(host=host, username=settings.get('MQTT_USERNAME'),
                           password=settings.get('MQTT_PASSWORD'), tls_ca=settings.get('MQTT_TLS_CA'))
-        if inventory is None or inventory.shelf_id == 'N02':
+        if legacy:
             send = make_sender(port, **connection)
-        if inventory is not None:
-            send_inventory = make_sender(port, topic='vision/shelf/' + inventory.shelf_id,
-                                         **connection)
+        for name, shelf in shelves.items():
+            feeds.append((shelf, make_sender(port, topic='vision/shelf/' + name, **connection)))
     clock = time.time if args.clock_base is None else lambda: args.clock_base + time.monotonic()
     # Protect the capture device. The original N02 lock also prevents a race
     # with a marker-only sender from an older installation.
     lock_dir = Path(tempfile.gettempdir()) if windows else Path(os.environ.get('XDG_RUNTIME_DIR') or Path.home())
     locks = [lock_dir / ('.agv-shelf-' + lock_name + '.lock')]
-    if inventory is None or inventory.shelf_id == 'N02':
+    if legacy:
         locks.append(lock_dir / '.n02-camera.lock')
     with ExitStack() as stack:
         for lock in locks:
             stack.enter_context(camera_lock(lock, windows=windows))
-        print('%s C270: %s' % (inventory.shelf_id if inventory else 'N02', device), flush=True)
+        print('%s C270: %s' % (','.join(shelves) or 'N02', device), flush=True)
         cap = cv2.VideoCapture(device, backend)
         try:
             if not cap.isOpened():
                 raise RuntimeError('C270 unavailable: check camera permissions and other users')
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, inventory.width if inventory else 1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, inventory.height if inventory else 720)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, first.width if first else 1280)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, first.height if first else 720)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             if args.reference_out:
                 save_reference(cap, args.reference_out)
             else:
-                capture(cap, send, clock, inventory=inventory, send_inventory=send_inventory)
+                capture(cap, send, clock, feeds=feeds)
         finally:
             cap.release()
-            try:
-                if send_inventory is not None:
-                    send_inventory(json.dumps(inventory.unknown(clock()), allow_nan=False).encode('utf-8'))
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                pass
+            for shelf, publish in feeds:
+                try:
+                    publish(json.dumps(shelf.unknown(clock()), allow_nan=False).encode('utf-8'))
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    pass
             try:
                 if send is not None:
                     send(json.dumps(observation(None, clock())).encode('utf-8'))
