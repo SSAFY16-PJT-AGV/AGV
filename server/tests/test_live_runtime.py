@@ -1,7 +1,9 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -194,6 +196,56 @@ class LiveRuntimeTests(unittest.TestCase):
         self.assertEqual(len(self.runtime.inventory.snapshot()['claims']), 2)
         self.runtime.tick()
         self.assertEqual(len(self.runtime.mqtt.orders), 1)
+        self.runtime.on_disconnect(3)
+        [log] = self.runtime.operation_logs.query()['logs']
+        self.assertEqual((log['event_type'], log['current_node']), ('PICK_UNCONFIRMED', None))
+
+    def test_live_logs_require_local_authenticated_live_server(self):
+        app = FastAPI()
+        app.include_router(live_router)
+        with patch.dict(os.environ, AGV_OBSERVATION_API_TOKEN='Z' * 32), \
+                TestClient(app, client=('127.0.0.1', 50000), base_url='http://127.0.0.1') as client:
+            self.assertEqual(client.get('/logs').status_code, 401)
+            client.headers['Authorization'] = 'Bearer ' + 'Z' * 32
+            self.assertEqual(client.get('/logs').status_code, 503)
+            app.state.live_runtime = self.runtime
+            self.assertEqual(client.get('/logs', headers={'Origin': 'http://localhost'}).status_code, 403)
+            for query in ('after_id=-1', 'limit=0', 'limit=1001'):
+                self.assertEqual(client.get('/logs?' + query).status_code, 422)
+            self.assertEqual(client.get('/logs?after_id=9').json(),
+                             {'logs': [], 'has_more': False, 'next_after_id': 9})
+
+    def test_failed_task_result_keeps_claims_and_never_logs_success_or_arrival(self):
+        self.feed_initial()
+        self.runtime.tick()
+        _, pickup = self.runtime.mqtt.orders[0]
+        self.assertFalse(self.runtime.operation_logs.query()['logs'])
+        result = dict(type='task_result', event_id='failed', robot_session='session-1', ts=self.clock(),
+                      map_id=pickup['map_id'], order_id=pickup['order_id'], action='load', shelf='N01',
+                      slot=1, slot_id=1, item='milk', result='failed', reason='verify_failed', carrying=None)
+        self.runtime.on_message('task', ROBOT, result, 1)
+        self.state(pickup['released_until'], order=pickup)
+        self.runtime.tick()
+        self.assertEqual(len(self.runtime.inventory.snapshot()['claims']), 2)
+        [log] = self.runtime.operation_logs.query()['logs']
+        self.assertEqual((log['event_type'], log['shelf_id']), ('PICK_FAILED', 'SHELF_INPUT'))
+
+    def test_log_projection_failure_isolated_from_verified_route(self):
+        self.feed_initial()
+        self.runtime.tick()
+        _, pickup = self.runtime.mqtt.orders[0]
+        store = self.runtime.operation_logs
+        original = store.record
+
+        def interrupted(*args, **kwargs):
+            original(*args, **kwargs)
+            raise ValueError('simulated projection failure')
+
+        with patch.object(store, 'record', interrupted), self.assertLogs('server.live_route_store', 'ERROR'):
+            self.finish_leg(pickup, [slot(n) for n in range(1, 5)], 'milk')
+        self.assertFalse(store.query()['logs'])
+        self.assertEqual(self.runtime.routes.leg(pickup['order_id'])['state'], 'finished')
+        self.assertEqual(self.runtime.mqtt.orders[-1][1]['action_at_end']['type'], 'place')
 
     def test_arm_missing_means_no_pick_order(self):
         self.feed_initial()

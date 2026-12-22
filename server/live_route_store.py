@@ -6,6 +6,7 @@ its correlated task, rear-clear event and stopped state are confirmed.
 from contextlib import closing
 import hashlib
 import json
+import logging
 
 from server.allocation_store import AllocationStore, AllocationConflict
 from server.field_map_planner import validate_field_route
@@ -19,13 +20,27 @@ def _json(value):
 
 
 class LiveRouteStore(AllocationStore):
-    def __init__(self, path, map_data):
+    def __init__(self, path, map_data, *, operation_logs=None):
         super().__init__(path)
+        self.operation_logs = operation_logs
         self.map = map_data
         self.map_ref = '{}@v{}'.format(map_data['map_id'], map_data['version'])
         self.fingerprint = hashlib.sha256(_json(map_data).encode('ascii')).hexdigest()
         # This journal deliberately uses the original whole-leg field map.
         self.initialize()
+
+    def _log_outcome(self, db, order_id, *, failed=False):
+        if self.operation_logs is None:
+            return
+        # A projection error must neither undo a verified route transition nor
+        # leave a partial set of movement and action messages in the journal.
+        db.execute('SAVEPOINT live_log')
+        try:
+            self.operation_logs.record(db, order_id, failed=failed)
+        except Exception:
+            db.execute('ROLLBACK TO live_log')
+            logging.getLogger(__name__).exception('Could not project operation log for %s', order_id)
+        db.execute('RELEASE live_log')
 
     def initialize(self):
         super().initialize()
@@ -56,7 +71,10 @@ class LiveRouteStore(AllocationStore):
                        'ON j.task_id=NEW.task_id WHERE i.node=NEW.resource_id AND i.robot!=j.robot_id) '
                        "BEGIN SELECT RAISE(ABORT,'live parked robot owns this node'); END")
             # A restarted process never revives previously prepared/attempted movement.
+            interrupted = db.execute("SELECT order_id FROM live_legs WHERE state NOT IN ('finished','blocked')").fetchall()
             db.execute("UPDATE live_legs SET state='blocked' WHERE state NOT IN ('finished','blocked')")
+            for (order_id,) in interrupted:
+                self._log_outcome(db, order_id)
             if db.execute('SELECT 1 FROM allocation_jobs j LEFT JOIN live_legs l ON l.order_id=j.task_id '
                           'WHERE l.order_id IS NULL LIMIT 1').fetchone():
                 raise AllocationConflict('unpaired allocation requires physical reconciliation')
@@ -189,9 +207,11 @@ class LiveRouteStore(AllocationStore):
             raise AllocationConflict('live route journal and allocation order disagree')
         return expected
 
-    def block(self, order_id):
+    def block(self, order_id, *, failed=False):
         with self._write() as db:
-            db.execute("UPDATE live_legs SET state='blocked' WHERE order_id=? AND state!='finished'", (order_id,))
+            if db.execute("UPDATE live_legs SET state='blocked' WHERE order_id=? AND state NOT IN ('finished','blocked')",
+                          (order_id,)).rowcount:
+                self._log_outcome(db, order_id, failed=failed)
 
     def cancel_pending(self, order_id):
         """Release an allocation only when no publication attempt was recorded."""
@@ -299,3 +319,4 @@ class LiveRouteStore(AllocationStore):
             if db.execute("UPDATE live_legs SET state='finished' WHERE order_id=? AND state='published'",
                           (order_id,)).rowcount != 1:
                 raise AllocationConflict('live leg changed during completion')
+            self._log_outcome(db, order_id)

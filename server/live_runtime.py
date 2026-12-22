@@ -15,6 +15,7 @@ from server.live_inventory import LiveInventory, PlanConflict, PRODUCT_SHELVES, 
 from server.live_mqtt import LiveMqtt
 from server.live_route_store import LiveRouteStore
 from server.live_twin import LiveTwin
+from server.operation_log_store import OperationLogStore
 
 
 LOG = logging.getLogger(__name__)
@@ -150,10 +151,13 @@ class LiveRuntime:
         self.last_error = None
         self.lease = _JournalLease(route_db)
         try:
-            self.routes = LiveRouteStore(route_db, map_data)
+            robot_map = {r: v['twin_id'] for r, v in self.robots.items()}
+            self.operation_logs = OperationLogStore(route_db, robot_map, monotonic=monotonic,
+                source='simulation' if os.getenv('AGV_LIVE_DEMO') == '1' else 'live')
+            self.routes = LiveRouteStore(route_db, map_data, operation_logs=self.operation_logs)
             self.inventory = LiveInventory(inventory_db, camera_shelves, clock=clock,
                                            max_age_seconds=inventory_max_age, map_id=self.map_ref)
-            self.twin = LiveTwin({r: v['twin_id'] for r, v in self.robots.items()})
+            self.twin = LiveTwin(robot_map)
             factory = transport_factory or LiveMqtt.from_env
             self.mqtt = factory(robots, cameras, on_message=self.on_message,
                                 on_disconnect=self.on_disconnect, on_invalid=self.on_invalid, enabled=True)
@@ -181,8 +185,8 @@ class LiveRuntime:
                 self.thread.join()
             self.lease.close()
 
-    def _block(self, leg, reason):
-        self.routes.block(leg['order_id'])
+    def _block(self, leg, reason, *, failed=False):
+        self.routes.block(leg['order_id'], failed=failed)
         if leg['phase'] != 'observe' and self.inventory.get_job(leg['job_id'])['state'] in ('picking', 'carried', 'placing', 'unknown'):
             self.inventory.mark_unknown(leg['job_id'], reason)
 
@@ -384,7 +388,7 @@ class LiveRuntime:
             if results and results[0]['result'] != 'done':
                 if leg['phase'] != 'observe':
                     self.inventory.record_task_result(leg['robot'], results[0])
-                self._block(leg, 'physical shelf action failed')
+                self._block(leg, 'physical shelf action failed', failed=True)
                 continue
             expected = leg['order']['action_at_end']['product_type'] if leg['phase'] == 'pick' else None
             if not events or not self._at_idle(state, leg['order']['released_until'], leg['order_id'], expected):
@@ -710,6 +714,7 @@ class LiveRuntime:
     def snapshot(self):
         with self.lock:
             return dict(dispatch_enabled=self.dispatch_enabled, stock_target=self.target, mqtt=self.mqtt.snapshot(),
+                        source=self.operation_logs.source,
                         last_error=self.last_error, map_id=self.map_ref,
                         robots={r: self._current(r) for r in self.robots},
                         routes=self.routes.active(), inventory=self.inventory.snapshot())

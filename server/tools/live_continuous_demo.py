@@ -228,7 +228,7 @@ def _monitor(out, socket, camera, url, services, timeout):
 
 
 def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, web_port=None, unreal_auth=False,
-        mosquitto=None, openssl=None, broker_host='127.0.0.1'):
+        mosquitto=None, openssl=None, broker_host='127.0.0.1', launch_twin=None, wait_for_twin=False):
     if not 30 <= timeout <= 600 or not math.isfinite(speed) or not 0 < speed <= 10 or not 0 <= start_delay <= 120:
         raise ValueError('invalid continuous demo timing')
     if web_port is not None and not 1 <= web_port <= 65535:
@@ -255,14 +255,17 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, web_por
                     'robots': {ROBOT_ID: {'start_node': START_NODE, 'incoming_edge': INCOMING_EDGE,
                                           'twin_id': 'AGV_01', 'parking_node': 'D07'}},
                     'cameras': {'N02': 'demo-n02'}, 'dispatch_enabled': True, 'auto_observe': True,
-                    'state_max_age': 3, 'inventory_max_age': 5, 'leg_timeout': 180})
+                    # Rendering full camera frames on the virtual robot can
+                    # stall its telemetry while Unreal is sharing the CPU.
+                    'state_max_age': 10 if (launch_twin or wait_for_twin) else 3,
+                    'inventory_max_age': 5, 'leg_timeout': 180})
     _write(inventory, {'N01': {'1': 'milk'}, 'N02': {}, 'N06': {}})
     env = isolated_environment({key: value for key, value in os.environ.items()
                                 if not key.lower().startswith('agv_')})
     site = sysconfig.get_paths()['purelib']
     env.update({'PYTHONPATH': os.pathsep.join((str(ROOT), site)), 'PYTHONUTF8': '1',
                 'PYTHONUNBUFFERED': '1', 'MQTT_HOST': broker_host, 'MQTT_PORT': str(broker_port),
-                'AGV_LIVE_CONFIG': str(config), 'PYTHON_DOTENV_DISABLED': '1',
+                'AGV_LIVE_CONFIG': str(config), 'AGV_LIVE_DEMO': '1', 'PYTHON_DOTENV_DISABLED': '1',
                 'AGV_N02_CAMERA': '1', 'AGV_MAP_TRACKING': '1', 'AGV_JETSON_01': ROBOT_ID})
     broker_env = dict(env, PYTHONPATH=os.pathsep.join((str(broker_deps), site))) if not mosquitto else None
     server_env = dict(env, AGV_TWIN_UNREAL_TOKEN=token) if unreal_auth else env
@@ -298,6 +301,15 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, web_por
             wait_for_ready_log(server, out / 'server.log', f'INFO:     Uvicorn running on {url} (Press CTRL+C to quit)', 'server', 30)
             services = {'broker': broker, 'server': server}
             _wait(lambda: _get(url + '/live/status')['mqtt']['ready'], services, 30, 'live MQTT')
+            # The internal test socket is opened later. A slow editor or shader
+            # build cannot consume the first grab before a viewer has joined.
+            if launch_twin or wait_for_twin:
+                print('트윈 접속 대기 ·', url + '/control/', flush=True)
+                if launch_twin:
+                    services['Unreal'] = launch_twin()
+                _wait(lambda: _get(url + '/control/status')['peers'] > 0, services, 900, 'external twin')
+                summary['external_twin_connected'] = True
+                print('외부 트윈 연결 확인 · 가상 장비를 시작합니다.', flush=True)
             robot = _start(stack, ['-m', 'sim.live_replenishment_robot', '--port', str(broker_port),
                                    '--robot-id', ROBOT_ID, '--start', START_NODE, '--incoming-edge', INCOMING_EDGE,
                                    '--inventory', str(inventory), '--out', str(out / 'robot'),
@@ -323,8 +335,21 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, web_por
             robot_result = json.loads((out / 'robot/result.json').read_text(encoding='utf-8'))
             if robot_result['finish_reason'] != 'peer_finished':
                 raise RuntimeError('virtual robot did not finish on the test stop condition')
+            logs = _get(url + '/logs?limit=1000')
+            _write(out / 'operation-logs.json', logs)
+            actions = [(r['agv_id'], r['event_type'], r['shelf_id']) for r in logs['logs']
+                       if r['event_type'] in ('PICK_SUCCESS', 'PLACE_SUCCESS')]
+            expected = [('AGV_01', 'PICK_SUCCESS' if verb == 'grab' else 'PLACE_SUCCESS', shelf)
+                        for verb, shelf, _ in EXPECTED_ACTIONS]
+            if actions != expected or any(r['source'] != 'simulation' for r in logs['logs']):
+                raise RuntimeError('operation log and confirmed twin actions differ')
+            summary['log_actions'] = actions
             summary.update(passed=True, virtual_robot_result=robot_result)
             print('입고→우유 매대→고객 매대 연속 검증 성공', flush=True)
+            if launch_twin:
+                print('작업 기록 조회 중 · Unreal 창을 닫으면 시연 서버가 종료됩니다.', flush=True)
+                _write(out / 'run.json', summary)
+                services['Unreal'].wait()
     except (Exception, KeyboardInterrupt) as error:
         summary['error'] = str(error) or type(error).__name__
         raise
@@ -347,12 +372,14 @@ def main():
     parser.add_argument('--start-delay', type=int, default=0)
     parser.add_argument('--web-port', type=int)
     parser.add_argument('--unreal-auth', action='store_true')
+    parser.add_argument('--wait-for-twin', action='store_true', help='start only after an external viewer connects')
     args = parser.parse_args()
     out = args.out or ROOT / 'data' / ('live-continuous-' + time.strftime('%Y%m%d-%H%M%S'))
     print('검증 로그:', out.resolve(), flush=True)
     run(out, broker_deps=args.broker_deps, timeout=args.timeout, speed=args.speed,
         start_delay=args.start_delay, web_port=args.web_port, unreal_auth=args.unreal_auth,
-        mosquitto=args.mosquitto_exe, openssl=args.openssl_exe, broker_host=args.broker_host)
+        mosquitto=args.mosquitto_exe, openssl=args.openssl_exe, broker_host=args.broker_host,
+        wait_for_twin=args.wait_for_twin)
 
 
 if __name__ == '__main__':

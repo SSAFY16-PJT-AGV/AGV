@@ -154,7 +154,7 @@ def run(out, *, broker_deps=None, timeout=240, speed=3.0, start_delay=0, hold_se
     site = sysconfig.get_paths()['purelib']
     env.update({'PYTHONPATH': os.pathsep.join((str(ROOT), site)), 'PYTHONUTF8': '1',
                 'PYTHONUNBUFFERED': '1', 'MQTT_HOST': broker_host, 'MQTT_PORT': str(broker_port),
-                'AGV_LIVE_CONFIG': str(config), 'AGV_N02_CAMERA': '1', 'AGV_MAP_TRACKING': '1',
+                'AGV_LIVE_CONFIG': str(config), 'AGV_LIVE_DEMO': '1', 'AGV_N02_CAMERA': '1', 'AGV_MAP_TRACKING': '1',
                 'AGV_JETSON_01': ROBOT_ID, 'PYTHON_DOTENV_DISABLED': '1'})
     broker_env = dict(env)
     twin_env = dict(env)

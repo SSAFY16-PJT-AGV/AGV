@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from server.live_inventory import PlanConflict
 from server.live_twin import LiveTwinGap
 from server.observation_access import require_local_observation_access
+from server.operation_log_api import create_log_router
 
 
 router = APIRouter()
@@ -31,6 +32,9 @@ def _runtime(request):
     if runtime is None:
         raise HTTPException(503, 'Live inventory runtime unavailable')
     return runtime
+
+
+router.include_router(create_log_router(_runtime))
 
 
 @router.get('/live/status')

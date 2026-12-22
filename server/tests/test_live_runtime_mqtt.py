@@ -144,6 +144,7 @@ class _DevicePeer:
                       action='load' if pick else 'unload', result='done', reason=None,
                       carrying='milk' if pick else None, shelf_state=after)
         self.send('task', result)
+        self.send('task', result)  # A replay must not duplicate the stock change or the operation log.
         self.state(order['released_until'], order=order, carrying=result['carrying'])
 
 
@@ -335,6 +336,30 @@ class LiveRuntimeMqttTest(unittest.TestCase):
             self.assertEqual(balance['initial']['milk'], [5, 0, 0, 0])
             self.assertEqual(balance['on_hand']['milk'], [4, 0, 0, 0])
             self.assertEqual(balance['revision'], 2)
+            logs = http.get('/logs').json()['logs']
+            self.assertEqual([row['event_type'] for row in logs],
+                             ['DEPARTURE', 'ARRIVAL', 'PICK_SUCCESS', 'DEPARTURE', 'ARRIVAL', 'PLACE_SUCCESS'])
+            self.assertEqual([row['current_node'] for row in logs], ['D07', 'D02', 'D02', 'D02', 'D06', 'D06'])
+            self.assertEqual([logs[i]['shelf_id'] for i in (2, 5)], ['SHELF_MILK', 'SHELF_CUSTOMER'])
+            run = logs[0]['run_id']
+            self.assertTrue(all((row['agv_id'], row['product_type'], row['source'], row['run_id']) ==
+                                ('AGV_01', 'Milk', 'live', run) and row['timestamp'].endswith('+00:00')
+                                for row in logs))
+            page = http.get('/logs?limit=2').json()
+            self.assertEqual(page, dict(logs=logs[:2], next_after_id=logs[1]['id'], has_more=True))
+            params = dict(after_id=page['next_after_id'], agv_id='AGV_01', event_type='PICK_SUCCESS', run_id=run)
+            self.assertEqual(http.get('/logs', params=params).json()['logs'], [logs[2]])
+            for key in ('run_id', 'agv_id', 'event_type'):
+                self.assertFalse(http.get('/logs', params={key: 'absent'}).json()['logs'])
+            with closing(sqlite3.connect((path / 'routes.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                self.assertEqual([dict(r) for r in db.execute('SELECT * FROM operation_logs ORDER BY id')], logs)
+                for leg in (first, second):
+                    key = leg['order_id']
+                    self.assertEqual(db.execute('SELECT state FROM live_legs WHERE order_id=?', (key,)).fetchone()[0],
+                                     'finished')
+                    self.assertEqual({r['event_id'] for r in logs if r['event_id'].startswith(key + ':')},
+                                     {key + suffix for suffix in (':departure', ':arrival', ':result')})
             with http.websocket_connect('ws://127.0.0.1/ws/vision/n02') as diagnostic:
                 self.assertEqual(diagnostic.receive_json()['type'], 'vision.observation')
                 control = http.get('/control/status').json()
