@@ -22,7 +22,7 @@ Set-Location AGV-Server
 .\start-live-unreal.cmd --mode demo
 ```
 
-엔진이 기본 위치 `C:\Program Files\Epic Games\UE_5.7`에 없다면 먼저 같은 PowerShell에서 `$env:AGV_UE_ROOT = 'D:\Epic Games\UE_5.7'`처럼 실제 경로를 지정합니다. 해당 창에서 설치·실행 명령을 사용합니다. 설치기는 맵과 외부 액터를 검사하고 Python 환경을 준비한 뒤 `agvSimulationEditor Win64 Development`를 빌드합니다.
+설치기와 실행기는 기존 런처의 `C:\Program Files\Epic Games\UE_5.7`과 에픽 프리뷰의 `%USERPROFILE%\Epic Games\UE_5.7`을 자동으로 확인합니다. 다른 위치에 설치했다면 같은 PowerShell에서 `$env:AGV_UE_ROOT = 'D:\Epic Games\UE_5.7'`처럼 실제 경로를 먼저 지정합니다. 에픽에서 다운로드와 검증이 모두 끝나면 해당 창에서 설치·실행 명령을 사용합니다. 설치기는 맵과 외부 액터를 검사하고 Python 환경을 준비한 뒤 `agvSimulationEditor Win64 Development`를 빌드합니다.
 
 ## 2. 실행할 모드 한 가지 선택
 
@@ -53,8 +53,10 @@ PI_MQTT_PORT=1883
 이미 관제 서버가 있다면 해당 PC 또는 그 서버로 SSH 포워딩한 노트북에서 아래처럼 트윈만 연결합니다. `.env.twin`에는 서버와 같은 `AGV_TWIN_UNREAL_TOKEN` 및 서버가 요구하는 경우 `AGV_OBSERVATION_API_TOKEN`을 둡니다. 포트는 로컬에서 관제에 접속하는 포트로 바꿉니다. 다른 PC의 127.0.0.1 주소는 이 노트북에서 직접 접속할 수 없습니다.
 
 ```powershell
-.\start-live-unreal.cmd --mode connect --play --web-port 8788 --settings .env.twin
+.\start-live-unreal.cmd --mode connect --play --show-observations --web-port 8788 --settings .env.twin
 ```
+
+Windows에서 `--mode pi`와 위의 `--show-observations` 연결은 팀 관제의 `/control/status`를 1초마다 읽습니다. Unreal 왼쪽 아래의 `Practice tags only`는 우유·휴지·계란·주스의 마커 검출 수입니다. 3초 이상 지난 값을 숨깁니다. `Last check`는 Jetson의 마지막 진단 수신 시각과 주문 칸 번호입니다. 60초가 지나면 `Past check`로 표시합니다. 이 두 줄은 선반 재고와 로봇 위치, 운반 성공 로그에 영향을 주지 않습니다. 데모 모드에서는 이 표시를 끕니다.
 
 ## 4. Jetson 주문 수신 점검 · 비구동
 
@@ -72,5 +74,7 @@ PI_MQTT_PORT=1883
 [실물 재고와 FIFO 절차](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/live-inventory-control/server/docs/live_replenishment.md) · [검토한 팀 브랜치 27개](https://github.com/SSAFY16-PJT-AGV/AGV/blob/feature/live-inventory-control/server/docs/branch_review_20261222.md)
 
 ## 검증 범위
+
+개발자가 웹 테스트까지 다시 돌릴 때만 `AGV-Server`에서 `.\.venv\Scripts\python.exe -m pip install httpx==0.29.0`으로 테스트 클라이언트 의존성을 추가합니다. 관제와 시연은 설치기의 기본 환경에서 실행합니다.
 
 실제 Pi 카메라의 연습 관측 → MQTT → 관제 → SQLite 저장을 확인했습니다. 실제 Jetson에서는 진단 MQTT 주문 2건의 수신과 해석을 확인했습니다. 격리 MQTT 시연은 가상 장비와 외부 인증 WebSocket 클라이언트로 운반 2건, 집기·적재 4회, 증분 로그 18건을 검증했습니다. 팀 원본 2대 시연도 외부 클라이언트로 집기 8회, 적재 8회와 복귀를 확인했습니다. 통합 변경 후 UE 5.7 전체 빌드와 3D 동작은 엔진이 설치된 노트북에서 확인해야 합니다.

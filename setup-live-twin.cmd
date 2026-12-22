@@ -2,8 +2,14 @@
 setlocal
 cd /d "%~dp0"
 set "PYTHONUTF8=1"
-if not defined AGV_UE_ROOT set "AGV_UE_ROOT=C:\Program Files\Epic Games\UE_5.7"
-set "BUILD=%AGV_UE_ROOT%\Engine\Build\BatchFiles\Build.bat"
+set "BUILD_REL=Engine\Build\BatchFiles\Build.bat"
+if defined AGV_UE_ROOT goto :engine
+set "AGV_UE_ROOT=C:\Program Files\Epic Games\UE_5.7"
+if exist "%AGV_UE_ROOT%\%BUILD_REL%" if not exist "%AGV_UE_ROOT%\%BUILD_REL%\" goto :engine
+if defined USERPROFILE set "AGV_UE_ROOT=%USERPROFILE%\Epic Games\UE_5.7"
+:engine
+set "BUILD=%AGV_UE_ROOT%\%BUILD_REL%"
+if exist "%BUILD%\" set "BUILD="
 set "TWIN=%~dp0..\AGV-Twin"
 if not exist "%BUILD%" (
     echo Unreal Engine 5.7 was not found. Set AGV_UE_ROOT to the installed UE_5.7 folder.

@@ -13,6 +13,20 @@ from dotenv import dotenv_values
 from server.tools.twin_multi_test import ROOT, isolated_environment, validate_paths, wait_for_ready_log
 
 
+DEFAULT_UE_ROOT = Path(r'C:\Program Files\Epic Games\UE_5.7')
+
+
+def _default_editor():
+    binary = 'Engine/Binaries/Win64/UnrealEditor.exe'
+    if os.getenv('AGV_UE_ROOT'):
+        return Path(os.environ['AGV_UE_ROOT']) / binary
+    editor = DEFAULT_UE_ROOT / binary
+    profile = os.getenv('USERPROFILE')
+    if profile and not editor.is_file():
+        editor = Path(profile) / 'Epic Games/UE_5.7' / binary
+    return editor
+
+
 def editor_environment(source, settings, web_port):
     if type(web_port) is not int or not 1 <= web_port <= 65535:
         raise ValueError('invalid local control port')
@@ -65,6 +79,8 @@ def run_logistics(folder, port, launch_twin):
 
 def run_session(args, editor, project, settings):
     env = editor_environment(os.environ, settings, args.web_port)
+    if args.mode == 'pi' or (args.mode == 'connect' and args.show_observations):
+        env['AGV_TWIN_SHOW_OBSERVATIONS'] = '1'
     if args.mode == 'connect':
         launch(editor, project, env, play=args.play)
         return
@@ -102,16 +118,17 @@ def run_session(args, editor, project, settings):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    engine = Path(os.getenv('AGV_UE_ROOT', r'C:\Program Files\Epic Games\UE_5.7'))
-    parser.add_argument('--editor', type=Path, default=engine / 'Engine/Binaries/Win64/UnrealEditor.exe')
+    parser.add_argument('--editor', type=Path)
     parser.add_argument('--project', type=Path, default=ROOT.parent / 'AGV-Twin/agvSimulation.uproject')
     parser.add_argument('--mode', choices=('connect', 'demo', 'logistics', 'pi'), default='connect')
     parser.add_argument('--play', action='store_true', help='open NewMap directly in game mode when connecting')
+    parser.add_argument('--show-observations', action='store_true',
+                        help='show the local control status overlay in connect mode')
     parser.add_argument('--settings', type=Path, help='controller settings containing any local observation tokens')
     parser.add_argument('--web-port', type=int, default=8788)
     args = parser.parse_args(argv)
     try:
-        editor, project, _ = validate_paths(args.editor, args.project, None)
+        editor, project, _ = validate_paths(args.editor or _default_editor(), args.project, None)
         settings = dotenv_values(args.settings.resolve(strict=True), interpolate=False) if args.settings else {}
         run_session(args, editor, project, settings)
     except KeyboardInterrupt:

@@ -13,7 +13,7 @@ class LiveUnrealLaunchTest(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
+        root = Path(folder.name).resolve()
         self.editor = root / 'UnrealEditor.exe'
         self.project = root / 'agvSimulation.uproject'
         self.editor.touch()
@@ -37,13 +37,53 @@ class LiveUnrealLaunchTest(unittest.TestCase):
         self.assertNotIn('MQTT_PASSWORD', kw['env'])
         return kw['env']
 
+    def test_editor_search_order_and_incomplete_installs(self):
+        folder = self.project.parent
+        legacy = folder / 'Program Files/Epic Games/UE_5.7'
+        profile = folder / 'User Name'
+        binary = 'Engine/Binaries/Win64/UnrealEditor.exe'
+        local = profile / 'Epic Games/UE_5.7' / binary
+        self.enterContext(patch.object(live_unreal, 'DEFAULT_UE_ROOT', legacy))
+        os.environ.pop('AGV_UE_ROOT', None)
+        os.environ['USERPROFILE'] = str(profile)
+        (legacy / binary).mkdir(parents=True)
+        local.parent.mkdir(parents=True)
+        args = ['--project', str(self.project)]
+        with self.assertRaises(SystemExit):
+            live_unreal.main(args)
+        self.launch.assert_not_called()
+        local.touch()
+        live_unreal.main(args)
+        self.assertEqual(self.launch.call_args.args[0][0], str(local))
+        (legacy / binary).rmdir()
+        (legacy / binary).touch()
+        live_unreal.main(args)
+        self.assertEqual(self.launch.call_args.args[0][0], str(legacy / binary))
+
+    def test_explicit_editor_then_engine_root_override_discovery(self):
+        root = self.project.parent / 'custom engine'
+        editor = root / 'Engine/Binaries/Win64/UnrealEditor.exe'
+        editor.parent.mkdir(parents=True)
+        editor.touch()
+        os.environ['AGV_UE_ROOT'] = str(root)
+        args = ['--project', str(self.project)]
+        live_unreal.main(args)
+        self.assertEqual(self.launch.call_args.args[0][0], str(editor))
+        self.execute('connect')
+        self.assertEqual(self.launch.call_args.args[0][0], str(self.editor))
+        with self.assertRaises(SystemExit):
+            live_unreal.main([*args, '--editor', str(root)])
+        self.assertEqual(self.launch.call_count, 2)
+
     def test_demo_waits_for_broker_and_generates_one_shared_token(self):
+        os.environ['AGV_TWIN_SHOW_OBSERVATIONS'] = '1'
         with patch('server.tools.live_continuous_demo.run') as demo:
             self.assertEqual(self.execute('demo', 18880), 0)
             self.launch.assert_not_called()
             self.assertTrue(demo.call_args.kwargs['unreal_auth'])
             demo.call_args.kwargs['launch_twin']()
         env = self.check_started(18880)
+        self.assertNotIn('AGV_TWIN_SHOW_OBSERVATIONS', env)
         self.assertNotIn('AGV_OBSERVATION_API_TOKEN', env)
         self.assertNotEqual(env['AGV_TWIN_UNREAL_TOKEN'], 'T'*32)
         self.assertEqual(env['AGV_TWIN_UNREAL_TOKEN'], os.environ['AGV_TWIN_UNREAL_TOKEN'])
@@ -57,12 +97,22 @@ class LiveUnrealLaunchTest(unittest.TestCase):
             self.assertEqual(os.environ['AGV_LIVE_CONFIG'], 'server/examples/live_two_towers.json')
             pi.call_args.kwargs['on_ready']()
         self.assertEqual(self.check_started(8788)['AGV_OBSERVATION_API_TOKEN'], 'O'*32)
+        self.assertEqual(self.check_started(8788)['AGV_TWIN_SHOW_OBSERVATIONS'], '1')
+
+    def test_control_status_overlay_is_opt_in_when_connecting(self):
+        args = ['--editor', str(self.editor), '--project', str(self.project),
+                '--mode', 'connect', '--play', '--web-port', '8790']
+        live_unreal.main(args)
+        self.assertNotIn('AGV_TWIN_SHOW_OBSERVATIONS', self.check_started(8790))
+        live_unreal.main([*args, '--show-observations'])
+        self.assertEqual(self.check_started(8790)['AGV_TWIN_SHOW_OBSERVATIONS'], '1')
 
     def test_independent_logistics_demo_has_no_live_credentials(self):
         with patch.object(live_unreal, 'run_logistics') as logistics:
             self.assertEqual(self.execute('logistics'), 0)
             logistics.call_args.args[2]()
         env = self.check_started(8788)
+        self.assertNotIn('AGV_TWIN_SHOW_OBSERVATIONS', env)
         self.assertNotIn('AGV_TWIN_UNREAL_TOKEN', env)
         self.assertNotIn('AGV_OBSERVATION_API_TOKEN', env)
 
