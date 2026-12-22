@@ -352,7 +352,13 @@ def main(argv=None):
         then = [n.strip() for n in a.then.split(",") if n.strip()] if a.then else []
         try:
             # 경로를 주면 그 첫 노드 조금 앞에 놓았다고 본다
-            nav = Navigator(nmap, start=a.start or (route[0] if route else None), stop_offset_mm=off,
+            nav_class = Navigator
+            if a.mode == "serve" and nmap.spur_parent(a.start):
+                if route or then or a.to:
+                    raise ValueError("spur start requires a server order")
+                from .spur_start import SpurNavigator
+                nav_class = SpurNavigator
+            nav = nav_class(nmap, start=a.start or (route[0] if route else None), stop_offset_mm=off,
                             hold_at_end=bool(then) or a.mode == "serve", start_dir="r" if a.reverse else "f")
             for n in then:
                 nav.check_node(n)

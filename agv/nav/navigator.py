@@ -12,7 +12,8 @@ ExploreRunner가 탐색 정책(topo/explorer.py)과 똑같이 부른다(on_patch
         중간 노드(via)는 비용 없이 건너뛴다. 패치는 건너뛰지 않는다(색으로 확실히 보임).
       - 합류·교차·스퍼(tee) 이벤트가 맵에 없는 것이면 비용을 내고 무시한다.
         패치에 붙은 스퍼·패치 위 교차는 맵에서 패치 속성이라 패치 가까이에서는 공짜다.
-      - 이동거리가 엣지 길이와 많이 다르면 비용을 더한다.
+      - 같은 패치를 다시 보면 기존 위치와 방향을 유지한다. 선을 놓치면 거리 기준만 무효화한다.
+      - 노드 순서와 갈림길 관측으로 가설을 평가한다. 바퀴 명령의 추정 거리 오차로 관측을 감점하지 않는다.
     가장 싼 가설들(비용 차 SLACK 안)만 남긴다. 아무 가설과도 안 맞는 패치가 보이면 그 패치에서
     다시 시작한다(패치 색은 맵에 하나씩이라 바로 위치를 안다).
 
@@ -502,10 +503,16 @@ class Navigator(object):
 
     # ---------- 스퍼 끝 ----------
     def _arm_spur(self, parent, pos):
-        best = self._best()
-        d = self.m.dir(best[0].edge) if best else FWD
+        d = self._heading(self._best())
+        if d is None:
+            # 같은 곁가지도 접근 방향에 따라 좌우가 바뀐다. 후보 순서로 진입하지 않는다.
+            self._note("nav_spur_ambiguous", parent=parent)
+            self._request_stop(None, parent, reason="nav_off_route")
+            self._stop["hold"] = True
+            self.at_node = None
+            return
         side = self.m.spur_side_at(parent, d)
-        self.spur = {"state": "armed", "parent": parent, "side": side, "pos": pos, "hyps": None,
+        self.spur = {"state": "armed", "parent": parent, "side": side, "dir": d, "pos": pos, "hyps": None,
                      "node": self.target}
         self._note("nav_spur_armed", parent=parent, side=side, node=self.target)
         if self.m.kind(parent) == "tee":
@@ -519,7 +526,6 @@ class Navigator(object):
         sp["state"] = "entering"
         if sp["hyps"] is None:
             sp["hyps"] = list(self.hyps)
-        sp["dir"] = self.m.dir(sp["hyps"][0].edge) if sp["hyps"] else FWD
         self._stop = {"type": "enter_spur", "via": via, "pos": pos, "side": sp["side"], "node": sp["node"]}
         self._note("nav_spur_enter", via=via, side=sp["side"], node=sp["node"])
 
@@ -603,6 +609,10 @@ class Navigator(object):
         m = min(h.cost for h in self.hyps)
         return [h for h in self.hyps if h.cost <= m + 1e-9]
 
+    def _heading(self, best):
+        dirs = set(self.m.dir(h.edge) for h in best)
+        return dirs.pop() if len(dirs) == 1 else None
+
     def _confident(self):
         return all(h.s0 is not None for h in self.hyps) and len(set(h.edge for h in self._best())) <= 2
 
@@ -661,8 +671,18 @@ class Navigator(object):
             return True
         return False
 
+    def _same_patch(self, color):
+        """마지막으로 확인한 노드가 같으면 한 방문이다. 유턴 후에도 새 방향을 지킨다."""
+        node = self.m.by_color.get(color)
+        best = self._best()
+        return node is not None and bool(best) and all(h.last == node for h in best)
+
     def _observe(self, kind, odo, color=None, side=None):
         self.n_obs += 1
+        if kind == "patch" and self._same_patch(color):
+            # 잠깐 색을 놓쳐도 재방문·재정위·정지 요청을 만들지 않는다.
+            self._note("nav_patch_continued", node=self.m.by_color[color])
+            return
         if self._spur_busy():
             sp = self.spur
             par = self.m.nodes[sp["parent"]]
@@ -686,8 +706,7 @@ class Navigator(object):
                 if absorbed or not self._strict_repeat:
                     c = 0.0 if absorbed else SPURIOUS_COST[kind]
                     cands.append(h._replace(cost=h.cost + c))
-            d = None if h.s0 is None else odo - h.s0
-            for e, node, L, sc in self._walk(h):
+            for e, node, _, sc in self._walk(h):
                 n = self.m.nodes[node]
                 if self.m.kind_seen(node, self.m.dir(e)) != want or (kind == "patch" and n["color"] != color):
                     continue
@@ -723,12 +742,13 @@ class Navigator(object):
                             succ = [f for f in succ if f == outgoing[0]]
                     else:
                         succ = []
-                pen = self._dist_pen(d, L)
+                # 검출된 노드는 지도 연결과 관측 순서로만 대조한다. 이동거리 오차로
+                # 실제 합류가 미검출 가설보다 불리해지거나 진행 방향이 바뀌지 않게 한다.
                 for f in succ:
-                    cands.append(Hyp(f, odo, h.cost + sc + pen, node, e))
+                    cands.append(Hyp(f, odo, h.cost + sc, node, e))
                 if not succ and node == self.target:
                     # 목표가 막다른 노드(나가는 길 없음)여도 도착은 인정
-                    cands.append(Hyp(e, odo, h.cost + sc + pen, node, e))
+                    cands.append(Hyp(e, odo, h.cost + sc, node, e))
         if self._strict_repeat and self._sequence_resume_split and kind == "split":
             self._sequence_resume_split = False
         if not cands:
@@ -764,7 +784,7 @@ class Navigator(object):
     def on_patch_early(self, color, pos):
         """runner가 교차 판정 때문에 패치 기록을 보류할 때 부른다. 목표 패치면 정지 위치만 먼저 정한다.
         패치 색은 맵에 하나씩이라 색만으로 목표인지 안다. 스퍼 끝 목표면 그 부모 패치에서 무장한다."""
-        if self._strict_repeat:
+        if self._strict_repeat or self._same_patch(color):
             return  # a delayed early observation alone is not a visit proof
         par = self._approach(self.target)
         if par is not None and par != self.target and self.spur is None \
@@ -897,13 +917,14 @@ class Navigator(object):
         self._note("nav_dead_end", side=side)
 
     def on_gap(self):
+        # 선 유실 시 정지는 runner가 담당한다. 거리 추정은 끊되 마지막으로
+        # 관측한 노드와 진입·진출 엣지는 다음 랜드마크를 대조할 때도 유효하다.
+        self.hyps = [h._replace(s0=None) for h in self.hyps]
         if self._strict_repeat:
             self._note("nav_sequence_ambiguous", event="gap")
             self._request_stop(None, self.target, reason="nav_off_route")
             self._stop["hold"] = True
             self.at_node = None
-            return
-        self.hyps = self._unknown()
 
     def known_dead(self):
         d, self._dead_now = self._dead_now, None
@@ -1082,10 +1103,17 @@ class Navigator(object):
         if not best:
             return None
         h = best[0]
+        edges = set(b.edge for b in best)
+        if len(edges) > 1:
+            # 후보 나열 순서는 방향의 근거가 아니다. 일치하는 정보만 관제에 보낸다.
+            last = h.last if all(b.last == h.last for b in best) else None
+            direction = {REV: "rev", FWD: "fwd"}.get(self._heading(best))
+            return {"last_node": last, "edge": None, "next_node": None,
+                    "dir": direction, "candidates": len(edges), "known": False}
         e = self.m.edges[h.edge]
         out = {"last_node": h.last, "edge": h.edge, "next_node": e["to"],
                "dir": "rev" if e["dir"] == REV else "fwd",
-               "candidates": len(set(b.edge for b in best)), "known": h.s0 is not None}
+               "candidates": 1, "known": h.last is not None}
         if odo is not None and h.s0 is not None:
             out["along_mm"] = round(odo - h.s0, 1)
             out["edge_mm"] = round(e["len"], 1)
