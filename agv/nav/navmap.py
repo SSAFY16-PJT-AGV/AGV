@@ -70,6 +70,7 @@ class NavMap(object):
                 uturn = (kind == "patch" and not n.get("crossing")) or kind == "spur_end"
             self.nodes[n["id"]] = {
                 "id": n["id"], "kind": kind, "color": n.get("color"),
+                "purpose": n.get("purpose"),
                 "branches": dict(n.get("branches") or {}),
                 "inputs": dict(n.get("inputs") or {}),
                 "crossing": bool(n.get("crossing")),
@@ -92,6 +93,7 @@ class NavMap(object):
                   "len": self._edge_len(e), "spur": spur, "dir": FWD, "base": eid, "rev": None}
             self.edges[eid] = ed
             if spur:
+                ed["inward"] = allow_reverse and e.get("bidirectional") is True and e.get("directed") is not True
                 continue
             self.out[e["from"]].append(eid)
             self.inn[e["to"]].append(eid)
@@ -200,6 +202,32 @@ class NavMap(object):
 
     def main_edges(self):
         return [k for k, e in self.edges.items() if not e["spur"]]
+
+    def entry_at(self, node, direction=FWD, incoming_edge=None):
+        """정지한 노드의 진입 방향. 가지 끝에서는 본선 쪽을 향한 배치만 허용한다."""
+        if node not in self.nodes:
+            raise ValueError("unknown starting node: %s" % node)
+        if self.kind(node) == "spur_end":
+            entries = [e for e in self.edges.values() if e["to"] == node]
+            if len(entries) != 1:
+                raise ValueError("ambiguous spur: %s" % node)
+            entry = entries[0]
+            parent = entry["from"]
+            if (direction != FWD or incoming_edge not in (None, entry["id"])
+                    or not entry.get("inward") or self.kind(parent) not in ("patch", "tee")
+                    or self.nodes[parent]["crossing"] or not self.out[parent]
+                    or self.spur_side_at(parent) not in ("left", "right")
+                    or not 0 < entry["len"] < float("inf")):
+                raise ValueError("invalid inward departure: %s" % node)
+            return entry
+        if incoming_edge is not None:
+            if incoming_edge not in self.edges_into(node):
+                raise ValueError("incoming edge must end at %s" % node)
+            return self.edges[incoming_edge]
+        choices = self.edges_into(node, direction)
+        if len(choices) != 1:
+            raise ValueError("specify an unambiguous --incoming-edge for %s" % node)
+        return self.edges[choices[0]]
 
     def spur_parent(self, node_id):
         """스퍼 끝 노드의 부모(스퍼가 갈라지는 패치·스퍼 갈림 노드). 스퍼 끝이 아니면 None."""
