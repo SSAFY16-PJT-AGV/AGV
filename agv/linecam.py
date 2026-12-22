@@ -537,8 +537,9 @@ _Pair = namedtuple("_Pair", "gap spread centers frame stem")
 class JunctionTracker(object):
     """여러 스캔 줄에서 두 선을 잇고, 연속 프레임에서 갈라짐과 합류를 구별한다."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, mapping=False):
         self.c = cfg["junction"]
+        self.mapping = mapping
         self.lw = None              # 조향 줄에서 라인 폭(px) 추정
         self.reset()
 
@@ -665,7 +666,9 @@ class JunctionTracker(object):
                            "slanted": slanted,
                            "slopes": [None if v is None else round(v, 1) for v in slopes]}
         self._entry_gap = gap
-        self._peak_gap = max(h.gap for h in self._history)
+        # For map discovery, observations before pair confirmation establish
+        # the pair. They cannot also prove that a wide gap subsequently closed.
+        self._peak_gap = self._history[-1].gap if self.mapping else max(h.gap for h in self._history)
         self._two_frames = 0
         self._pair_slopes = []
         self.side = {"left": 0, "right": 0}
@@ -685,7 +688,9 @@ class JunctionTracker(object):
         # 짧은 렌즈 모양에서는 벌어진 두 선이 다시 모여야만 합류도 기록한다.
         if self._closing and gap is not None:
             close = gap < self.c["join_k"] * lw
-            converged = self._peak_gap - gap > 0.3 * lw and gap < self.c["merge_conv_k"] * lw
+            observed = not self.mapping or self._two_frames + 1 >= self.c["confirm_frames"]
+            converged = (observed and self._peak_gap - gap > 0.3 * lw
+                         and gap < self.c["merge_conv_k"] * lw)
             # 급한 가지가 합류처럼 보이는 경우에는 붙은 뒤에도 가지 쪽으로 선이 휜다.
             vee = None
             if (not close and not self.in_split and side and self._two_frames <= self.c["vee_max_frames"]
@@ -858,8 +863,9 @@ class TeeTracker(object):
 class Follower(object):
     """라인 위 목표점을 고르고 좌우 모터 명령을 만든다."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, mapping=False):
         self.c = cfg["follow"]
+        self.mapping = mapping
         self.last_x = None
         self.prev_err = 0.0
         self.rejected = 0       # 이번 프레임에 버린 조각 수(디버그용)
@@ -972,7 +978,15 @@ class Follower(object):
         # aligned with our track wins over it, but never over a planned fork,
         # a real near track, or the near-only search during a turn.
         unplanned = choice is None and not near_only
-        if unplanned and an.stem is not None and len(ctrl_segs) < 2:
+        # During discovery a broad transverse band still carries the tracked
+        # near edge. Switching to a distant recovery row here changes the path
+        # into the next junction. A missing band still needs the recovery row.
+        keep_edge = False
+        if (self.mapping and an.stem is not None and old is not None and not self.missed
+                and not self.reacquiring and not ctrl_segs and an.raw and len(an.raw[an.ctrl_idx]) == 1):
+            a, b = an.raw[an.ctrl_idx][0]
+            keep_edge = (a == 0) != (b == an.w - 1) and a <= old <= b
+        if unplanned and an.stem is not None and len(ctrl_segs) < 2 and not keep_edge:
             _, run = an.stem
             cx = (run[0] + run[1]) / 2.
             if (run[1] - run[0] + 1 >= wmin and self._ok(run, cx, an.w)

@@ -1,7 +1,10 @@
 """Recorded scan line regressions. No camera, motors or motion model."""
 import unittest
+from unittest.mock import Mock
 
 from agv.linecam import Analysis, DEFAULT_CONFIG, JunctionTracker
+from agv.runner import ExploreRunner
+from agv.topo import Explorer
 
 
 def scan(rows, mirror=False, width=32):
@@ -26,6 +29,38 @@ def pair(gap, change, mirror=False):
 
 def plain():
     return scan([[144]]*8)
+
+
+class TestMappingEvidence(unittest.TestCase):
+    def tracker(self, policy):
+        return ExploreRunner(DEFAULT_CONFIG, Mock(), mode="drive", explorer=policy)
+
+    def test_mapping_requires_post_confirmation_evidence_for_a_wide_merge(self):
+        # A lateral fragment approaches the line but disappears while still
+        # far away. Its first three samples only established a pair.
+        for mirror in (False, True):
+            for gaps, expected in [((151, 130, 95, 94), []),
+                                   ((151, 142, 134, 122, 110, 102, 95), ['merge'])]:
+                j = self.tracker(Explorer()).junc
+                frames = [plain()] + [pair(g, -6, mirror) for g in gaps] + [plain()] * 3
+                self.assertEqual([e['type'] for a in frames for e in j.update(a)], expected)
+
+    def test_mapping_preserves_the_tracked_edge_of_a_transverse_band(self):
+        for mirror in (False, True):
+            flip = lambda x: 319 - x if mirror else x
+            a = scan([[]] * 8)
+            a.raw = [[] for _ in a.rows]
+            a.raw[a.ctrl_idx] = [tuple(sorted((flip(0), flip(194))))]
+            a.stem = (a.ctrl_idx - 2, tuple(sorted((flip(157), flip(193)))))
+            for policy, expected in [(Explorer(), 172), (object(), 175)]:
+                f = self.tracker(policy).follow
+                f.last_x, f.missed = flip(172), 0
+                self.assertEqual(f.target(a, lw=44), flip(expected))
+            # An actual gap still needs the longitudinal recovery.
+            a.raw[a.ctrl_idx] = []
+            f = self.tracker(Explorer()).follow
+            f.last_x, f.missed = flip(172), 0
+            self.assertEqual(f.target(a, lw=44), flip(175))
 
 
 class TestJunctionGeometry(unittest.TestCase):

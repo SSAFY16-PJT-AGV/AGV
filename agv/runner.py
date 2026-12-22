@@ -231,11 +231,14 @@ class ExploreRunner(object):
         self.pivot_yaw_mm = 0.0               # 그중 제자리 회전 몫
         self._trace = None
         self.patch = PatchTracker(cfg)
-        self.junc = JunctionTracker(cfg)
+        # 탐색 중에는 관측 하나가 영구적인 지도 노드가 된다. 기존 지도 위
+        # Navigator 주행과 수동 관측에는 탐색용 판정을 적용하지 않는다.
+        mapping = mode == "drive" and isinstance(self.ex, Explorer)
+        self.junc = JunctionTracker(cfg, mapping=mapping)
         self.tee = TeeTracker(cfg)
         self.v_plan = None          # 급한 가지로 들어갈 계획 {stop, side}
         self.vee_mute_until = -1e9  # 급한 가지를 판정한 뒤 J를 지날 때까지 갈림길 판정 쉼
-        self.follow = Follower(cfg)
+        self.follow = Follower(cfg, mapping=mapping)
         g = cfg.get("geom", {})
         self.ctrl_ahead = float(g.get("ctrl_ahead_mm", 0.0))
         self.patch_ahead = float(g.get("patch_ahead_mm", 0.0))
