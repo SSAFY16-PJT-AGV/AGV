@@ -1,0 +1,58 @@
+{
+  "map_id": "mat_ssafy_v3",
+  "robot": "physical-2",
+  "tilt_ticks": 758,
+  "survey_extra_s": 1.0,
+  "survey_extra_by_route_s": {
+    "N04>N05": 0.76,
+    "N05>N08": 1.0,
+    "N08>N06": 1.0,
+    "N06>J06>J07>N03": 1.0,
+    "N03>N02": 1.0
+  },
+  "survey_provisional_routes": ["N02>N07", "N07>N01", "N01>J02>J03>N04"],
+  "E14": {"min_track": 0.13, "outer_limit": 0.49, "no_progress_s": 1.5, "pivot_from_px": 244, "aligned_px": 168,
+          "curve_base": 0.22, "curve_min": 0.11, "curve_max": 0.40, "heading_gain": 0.004},
+  "survey_note": "2호기 758틱 시계 방향. 경로별 추가 시간은 색이 사라진 뒤 본선을 확인하며 진행하는 상한이다. 초록은 0.767초에 보호 정지 후 현장 중앙 확인, 노랑·파랑은 입구에서 재개했다. 분홍·주황·보라는 1차 방문만 저장하고 중앙 보정은 임시 상태다.",
+  "purple_approach": {
+    "route": ["N05", "N04"],
+    "ctrl_mm": 125,
+    "correction_mm": 65,
+    "early_detection_mm": 100,
+    "verified_approach_from_mm": 735,
+    "center_trim_mm": 70,
+    "extra_travel_mm": 90,
+    "odo_per_actual_mm_estimate": 1.6,
+    "max_odo_mm": 969,
+    "hue": [119, 146],
+    "patch_s_min": 36,
+    "patch_v_min": 50,
+    "tape_s_max": 29,
+    "tape_v_max": 185,
+    "_note": "2호기 758틱, N05에서 N04로 진입할 때만 쓰는 시험값. 1호기는 카메라 자세와 조명, 정차 오차를 별도 실측할 것."
+  },
+  "first_start": "D08",
+  "green_trial": {"ctrl_mm":125, "stop_mm":0, "note":"125mm는 출차 미검증 추정값. 정차 실측 전에는 초록색 검출 즉시 정지."},
+  "frame": "지도 왼쪽 위가 원점. 오른쪽 +x, 아래 +y. pos 및 shape 단위는 mm.",
+  "patches": {
+    "N01": ["주황", "orange", 466, 148],
+    "N02": ["파랑", "blue", 343, 868],
+    "N03": ["빨강", "red", 693, 868],
+    "N04": ["보라", "purple", 1256, 148],
+    "N05": ["초록", "green", 1606, 148],
+    "N06": ["노랑", "yellow", 1493, 868],
+    "N07": ["분홍", "pink", 148, 508],
+    "N08": ["하늘색", "skyblue", 1834, 508]
+  },
+  "mainline": ["N08","N06","J06","J07","N03","N02","N07","N01","J02","J03","N04","N05"],
+  "first_routes": {
+    "N01": ["D08","N08","N05","N04","J03","J02","N01"],
+    "N02": ["D08","N08","N06","J06","J07","N03","N02"],
+    "N03": ["D08","N08","N06","J06","J07","N03"],
+    "N04": ["D08","N08","N05","N04"],
+    "N05": ["D08","N08","N05"],
+    "N06": ["D08","N08","N06"],
+    "N07": ["D08","N08","N05","N04","J03","J02","N01","N07"],
+    "N08": ["D08","N08"]
+  }
+}

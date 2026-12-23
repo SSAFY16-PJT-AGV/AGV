@@ -1,0 +1,62 @@
+{
+  "_note": "Physical-2 only. Stationary carry reference. Camera geometry below is from the previous 24.8 deg calibration. Re-measure at the new pose before relying on node centering.",
+  "robot": {
+    "id": "physical-2",
+    "speed_mm_s": 150,
+    "_speed_note": "follow.base_speed로 직진할 때 실제 속도(mm/s)의 처음 짐작값. patch.length_mm를 넣으면 패치를 지날 때마다 자동으로 다시 재므로 대충 둬도 된다. 패치 길이를 안 넣을 때만 camtool speed로 잰다.",
+    "invert_left": false,
+    "invert_right": false,
+    "trim": 0.0
+  },
+  "camera": {
+    "sensor_id": 0,
+    "width": 320,
+    "height": 240,
+    "capture_width": 1280,
+    "capture_height": 720,
+    "flip": 0,
+    "fps": 30,
+    "lock_exposure": true
+  },
+  "arm": {
+    "servo_angles": null,
+    "pre_drive_deg": {
+      "1": 0.4,
+      "2": 12.3,
+      "3": -3.4,
+      "5": 0.4
+    },
+    "source": "final/one-click e8954d6 physical-1/carry.json",
+    "drive_verified": false
+  },
+  "patch": {
+    "_length_note": "색 패치의 진행 방향 길이(mm, 자로 한 번 잼). 넣으면 패치를 지날 때마다 실제 속도를 다시 재서 이동거리를 보정한다(배터리·바닥 차이). null이면 끔.",
+    "length_mm": 150,
+    "_length_by_color_note": "길이가 다른 패치만 색별로(mm). 새 매트(ssafy_v3)의 충전 패치 N07 분홍·N08 하늘은 14.9cm 정사각형.",
+    "length_mm_by_color": {
+      "pink": 150,
+      "skyblue": 150
+    }
+  },
+  "follow": {
+    "base_speed": 0.3,
+    "kp": 0.35,
+    "kd": 0.04,
+    "lost_timeout_s": 0,
+    "search_timeout_s": 0
+  },
+  "geom": {
+    "ctrl_ahead_mm": 278,
+    "patch_ahead_mm": 260
+  },
+  "recover": {
+    "_note": "막다른 길(스퍼)로 잘못 들어갔을 때 되돌아 나오기. 후진은 모터 명령 x speed_mm_s로 거리를 재므로, 후진 속도가 전진과 많이 다르면 back_extra_mm로 보정한다.",
+    "window_mm": 600,
+    "reverse_speed": 0.18,
+    "pivot_speed": 0.22,
+    "back_extra_mm": 10
+  },
+  "stall": {
+    "max_boost": 1.0
+  }
+}
