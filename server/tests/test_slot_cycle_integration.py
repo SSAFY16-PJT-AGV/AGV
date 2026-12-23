@@ -106,6 +106,20 @@ class SlotRoundTrip(PoseCase):
         self.assertEqual('PARKED', service.m.phase, service.m.reason)
         return order
 
+    def test_patch_checked_station_order_is_accepted_by_vehicle(self):
+        self.connect_arc_shelves({
+            'N02': {'3': {'1': 518, '2': 409, '3': 501, '5': 530}}})
+        self.start_session(self.path.parent)
+        order = self.service.submit('이동 N04')
+        state = self.ctl.step()
+        self.assertEqual(order['nodes'], ['D07', 'N07', 'N01', 'J02', 'J03', 'N04'])
+        self.assertEqual(self.nav.route, order['nodes'])
+        self.assertEqual(self.nav.target, order['released_until'])
+        self.assertEqual(state['status'], 'MOVING')
+        self.assertIsNone(state['rejected'])
+        self.assertEqual(self.runner.resume_count, 1)
+        self.assertFalse(self.bus.writes)
+
     def test_pose_drift_between_orders_blocks_even_an_empty_departure(self):
         self.connect_arc_shelves({
             'N02': {'3': {'1': 518, '2': 409, '3': 501, '5': 530}}})

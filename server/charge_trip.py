@@ -16,6 +16,7 @@ from agv.nav.navmap import FWD
 from server.empty_trip import MAP, RAW, Mission, Service
 from server.field_map_planner import plan_field_route
 from server.field_robot_contract import validate_field_robot_order
+from server.patch_route_orders import load_patch_routes, mapped_leg
 from server.route_evidence import RouteEvidence, recovery_path
 
 END = ('FAILED', 'STOP', 'DONE')
@@ -64,6 +65,8 @@ def start_edge(navmap, geom, node, pose):
 
 def plan_trip(session, current, entry, stops):
     """Carry the final directed edge of each leg into the next planner call."""
+    patch_routes = load_patch_routes(RAW)
+    graph = NavMap(RAW)
     nodes, legs = [current], []
     for target in stops:
         if target == nodes[-1]:
@@ -71,8 +74,9 @@ def plan_trip(session, current, entry, stops):
         leg = plan_field_route(RAW, map_ref=MAP, incoming_edge=entry, goal=target)
         if not leg.edge_ids or leg.nodes[0] != nodes[-1] or target in leg.nodes[1:-1]:
             raise ValueError('ambiguous stop or mismatched start')
-        nodes.extend(leg.nodes[1:])
-        legs.append(list(leg.nodes))
+        path = mapped_leg(leg, graph, patch_routes)
+        nodes.extend(path[1:])
+        legs.append(path)
         entry = leg.edge_ids[-1]
     if not legs:
         raise ValueError('already at destination')
@@ -83,7 +87,6 @@ def plan_trip(session, current, entry, stops):
     separate = len(set(nodes)) != len(nodes)
     orders = {}
     book = OrderBook(MAP)
-    graph = NavMap(RAW)
     for leg in legs:
         turns = [i for i in range(1, len(leg)-1) if leg[i-1] == leg[i+1]]
         begin = 0

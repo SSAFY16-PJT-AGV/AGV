@@ -74,7 +74,10 @@ class SlotOrders(unittest.TestCase):
         self.assertEqual(json.loads((self.path/'submitted.json').read_bytes()), order)
 
     def test_map_layout_controls_slot_count(self):
-        with patch.dict(self.station.m.map.raw, shelf_ids={'N02': [101, 102, 103, 104, 105]}):
+        # Exercise the synthetic layout separately from the exact-map guard.
+        from mapping.patch_routes import PatchRoutes
+        with patch.dict(self.station.m.map.raw, shelf_ids={'N02': [101, 102, 103, 104, 105]}), \
+                patch('server.charge_trip.load_patch_routes', return_value=PatchRoutes()):
             for bad in ['준비 N02 0', '준비 N02 6', '준비 N01 2', '준비 N02 02',
                         '준비 N02 +3', '준비 N02 1.0', '준비 N02 1 extra', '준비 N07 1']:
                 with self.subTest(bad=bad), self.assertRaises(ValueError):

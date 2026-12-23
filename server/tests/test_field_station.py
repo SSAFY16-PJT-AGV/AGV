@@ -2,8 +2,10 @@
 import tempfile
 import time
 import unittest
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from server.field_station import FieldStation
 from server.empty_trip import MAP
@@ -39,6 +41,32 @@ class StationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.submit('이동')
         self.assertFalse(self.packets)
+
+    def test_physical_order_automatically_uses_checked_patch_route(self):
+        from server.patch_route_orders import mapped_leg
+        with patch('server.charge_trip.mapped_leg', wraps=mapped_leg) as lookup:
+            order = self.station.submit('이동 N04')
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(order['nodes'], ['D07', 'N07', 'N01', 'J02', 'J03', 'N04'])
+        self.assertEqual(order['released_until'], 'N04')
+        self.assertEqual(json.loads(self.packets[-1][1]), order)
+
+    def test_route_table_disagreement_blocks_order_before_publish(self):
+        with patch('mapping.patch_routes.PatchRoutes.route', return_value={
+                'path': ['N07', 'N02'], 'edges': ['E11~r']}):
+            with self.assertRaisesRegex(ValueError, 'disagrees'):
+                self.station.submit('이동 N04')
+        self.assertFalse(self.packets)
+        self.assertFalse((self.path / 'submitted.json').exists())
+        self.assertFalse(self.station.m.sent)
+
+    def test_missing_route_data_blocks_order_before_publish(self):
+        with patch('server.patch_route_orders.PatchRoutes', side_effect=FileNotFoundError('missing')):
+            with self.assertRaisesRegex(ValueError, 'unavailable or invalid'):
+                self.station.submit('이동 N04')
+        self.assertFalse(self.packets)
+        self.assertFalse((self.path / 'submitted.json').exists())
+        self.assertFalse(self.station.m.sent)
 
     def test_missing_spur_exit_cannot_consume_first_order(self):
         station = self.station

@@ -135,7 +135,11 @@ class ShelfTransit(unittest.TestCase):
 
     def test_shelf_membership_comes_from_active_layout(self):
         raw = self.station.m.map.raw
-        with patch.dict(raw, shelf_ids={'N01': [42], 'N08': [43]}):
+        # Isolate shelf membership from the separate exact-map guard: this
+        # fixture intentionally changes RAW without changing the route table.
+        from mapping.patch_routes import PatchRoutes
+        with patch.dict(raw, shelf_ids={'N01': [42], 'N08': [43]}), \
+                patch('server.charge_trip.load_patch_routes', return_value=PatchRoutes()):
             # Neither an unlisted spur nor a charging spur listed in error is a shelf.
             for target in ('D02', 'D08'):
                 with self.subTest(target=target), self.assertRaises(ValueError):
