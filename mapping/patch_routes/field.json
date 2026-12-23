@@ -1,0 +1,652 @@
+{
+  "robot": "physical-2",
+  "map": "mat_ssafy_v3",
+  "visited": [
+    "N01",
+    "N02",
+    "N03",
+    "N04",
+    "N05",
+    "N06",
+    "N07",
+    "N08"
+  ],
+  "odometry": "command estimates only, not physical distances",
+  "calibration_for_physical_1": false,
+  "plans": {
+    "short": [
+      "N04>N05",
+      "N05>N08",
+      "N08>N06",
+      "N06>J06>J03>N04"
+    ],
+    "outer": [
+      "N04>N05",
+      "N05>N08",
+      "N08>N06",
+      "N06>J06>J07>N03",
+      "N03>N02",
+      "N02>N07",
+      "N07>N01",
+      "N01>J02>J03>N04"
+    ],
+    "pause_s": 3.0,
+    "continuous_lap_verified": false
+  },
+  "legs": {
+    "N04>N05": {
+      "path": [
+        "N04",
+        "N05"
+      ],
+      "edges": [
+        "E4"
+      ],
+      "turns": {},
+      "map_mm": 350.1,
+      "calibration": "fixed",
+      "extra_s": 0.76,
+      "reference_run": "20261223-155332-arrive",
+      "passes": [
+        {
+          "run": "20261223-150155-arrive",
+          "continuous": false,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 10.712,
+          "odo_mm": 1512.5,
+          "stop": "N05_green_clear",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 10.712,
+          "total_odo_mm": 1512.5,
+          "parts": [
+            {
+              "run": "20261223-145415-arrive",
+              "odo_mm": 1172.2,
+              "elapsed_s": 8.207,
+              "reason": "nav_arrived"
+            },
+            {
+              "run": "20261223-145835-arrive",
+              "odo_mm": 26.0,
+              "elapsed_s": 0.247,
+              "reason": "N05_near_limit"
+            },
+            {
+              "run": "20261223-150155-arrive",
+              "odo_mm": 314.3,
+              "elapsed_s": 2.258,
+              "reason": "N05_green_clear"
+            }
+          ]
+        },
+        {
+          "run": "20261223-155332-arrive",
+          "continuous": true,
+          "center": true,
+          "field_confirmation": "center",
+          "elapsed_s": 7.534,
+          "odo_mm": 1082.9,
+          "patch_event_s": 4.027,
+          "stop": "survey_extra_unconfirmed",
+          "extra_requested_s": 1.0,
+          "extra_s": 0.767,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 7.534,
+          "total_odo_mm": 1082.9
+        }
+      ]
+    },
+    "N05>N08": {
+      "path": [
+        "N05",
+        "N08"
+      ],
+      "edges": [
+        "E5"
+      ],
+      "turns": {},
+      "map_mm": 502.6,
+      "calibration": "fixed",
+      "extra_s": 1.0,
+      "reference_run": "20261223-155703-arrive",
+      "passes": [
+        {
+          "run": "20261223-150521-arrive",
+          "continuous": true,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 12.18,
+          "odo_mm": 1553.9,
+          "patch_event_s": 8.774,
+          "stop": "nav_arrived",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 12.18,
+          "total_odo_mm": 1553.9
+        },
+        {
+          "run": "20261223-155703-arrive",
+          "continuous": true,
+          "center": true,
+          "field_confirmation": "center",
+          "elapsed_s": 12.34,
+          "odo_mm": 1598.2,
+          "patch_event_s": 8.079,
+          "stop": "nav_arrived",
+          "extra_requested_s": 1.0,
+          "extra_s": 1.001,
+          "timed_extra_completed": true,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 12.34,
+          "total_odo_mm": 1598.2
+        }
+      ]
+    },
+    "N08>N06": {
+      "path": [
+        "N08",
+        "N06"
+      ],
+      "edges": [
+        "E6"
+      ],
+      "turns": {},
+      "map_mm": 615.7,
+      "calibration": "fixed",
+      "extra_s": 1.0,
+      "reference_run": "20261223-160123-arrive",
+      "passes": [
+        {
+          "run": "20261223-151333-arrive",
+          "continuous": false,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 7.411,
+          "odo_mm": 862.0,
+          "patch_event_s": 4.014,
+          "stop": "nav_arrived",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 14.188,
+          "total_odo_mm": 1731.7,
+          "parts": [
+            {
+              "run": "20261223-150814-arrive",
+              "odo_mm": 819.8,
+              "elapsed_s": 6.231,
+              "reason": "line_lost",
+              "forks": []
+            },
+            {
+              "run": "20261223-151125-arrive",
+              "odo_mm": 49.9,
+              "elapsed_s": 0.546,
+              "reason": "line_lost",
+              "forks": []
+            },
+            {
+              "run": "20261223-151333-arrive",
+              "odo_mm": 862.0,
+              "elapsed_s": 7.411,
+              "reason": "nav_arrived"
+            }
+          ]
+        },
+        {
+          "run": "20261223-160123-arrive",
+          "continuous": false,
+          "center": true,
+          "field_confirmation": "center",
+          "elapsed_s": 3.642,
+          "odo_mm": 505.8,
+          "patch_event_s": 0.91,
+          "stop": "nav_arrived",
+          "extra_requested_s": 1.0,
+          "extra_s": 1.001,
+          "timed_extra_completed": true,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 14.089,
+          "total_odo_mm": 1725.5,
+          "parts": [
+            {
+              "run": "20261223-155746-arrive",
+              "odo_mm": 1219.7,
+              "elapsed_s": 10.447,
+              "reason": "line_lost",
+              "forks": []
+            },
+            {
+              "run": "20261223-160123-arrive",
+              "odo_mm": 505.8,
+              "elapsed_s": 3.642,
+              "reason": "nav_arrived"
+            }
+          ]
+        }
+      ]
+    },
+    "N06>J06>J07>N03": {
+      "path": [
+        "N06",
+        "J06",
+        "J07",
+        "N03"
+      ],
+      "edges": [
+        "E7",
+        "E8",
+        "E9"
+      ],
+      "turns": {
+        "J06": "left"
+      },
+      "map_mm": 802.1,
+      "calibration": "fixed",
+      "extra_s": 1.0,
+      "reference_run": "20261223-160146-arrive",
+      "passes": [
+        {
+          "run": "20261223-152210-arrive",
+          "continuous": false,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 2.365,
+          "odo_mm": 342.7,
+          "stop": "N03_red_clear",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 15.969,
+          "total_odo_mm": 2317.2,
+          "parts": [
+            {
+              "run": "20261223-151435-arrive",
+              "odo_mm": 698.3,
+              "elapsed_s": 4.887,
+              "reason": "line_lost",
+              "forks": [
+                {
+                  "choice": "left",
+                  "elapsed_s": 4.132
+                }
+              ]
+            },
+            {
+              "run": "20261223-151734-arrive",
+              "odo_mm": 1276.2,
+              "elapsed_s": 8.717,
+              "reason": "nav_arrived",
+              "forks": [
+                {
+                  "choice": "left",
+                  "elapsed_s": 0.003
+                }
+              ]
+            },
+            {
+              "run": "20261223-152210-arrive",
+              "odo_mm": 342.7,
+              "elapsed_s": 2.365,
+              "reason": "N03_red_clear"
+            }
+          ]
+        },
+        {
+          "run": "20261223-160146-arrive",
+          "continuous": true,
+          "center": true,
+          "field_confirmation": "center",
+          "elapsed_s": 16.673,
+          "odo_mm": 2446.2,
+          "patch_event_s": 12.595,
+          "stop": "nav_arrived",
+          "extra_requested_s": 1.0,
+          "extra_s": 1.001,
+          "timed_extra_completed": true,
+          "forks": [
+            [
+              "left",
+              3.38
+            ]
+          ],
+          "color_cleared": true,
+          "total_active_s": 16.673,
+          "total_odo_mm": 2446.2
+        }
+      ]
+    },
+    "N03>N02": {
+      "path": [
+        "N03",
+        "N02"
+      ],
+      "edges": [
+        "E10"
+      ],
+      "turns": {},
+      "map_mm": 355.0,
+      "calibration": "fixed",
+      "extra_s": 1.0,
+      "reference_run": "20261223-160643-arrive",
+      "passes": [
+        {
+          "run": "20261223-152652-arrive",
+          "continuous": false,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 3.62,
+          "odo_mm": 517.8,
+          "patch_event_s": 0.909,
+          "stop": "nav_arrived",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 7.151,
+          "total_odo_mm": 1036.0,
+          "parts": [
+            {
+              "run": "20261223-152426-arrive",
+              "odo_mm": 518.2,
+              "elapsed_s": 3.531,
+              "reason": "survey_track_or_route_unconfirmed",
+              "forks": []
+            },
+            {
+              "run": "20261223-152652-arrive",
+              "odo_mm": 517.8,
+              "elapsed_s": 3.62,
+              "reason": "nav_arrived"
+            }
+          ]
+        },
+        {
+          "run": "20261223-160643-arrive",
+          "continuous": false,
+          "center": true,
+          "field_confirmation": "center",
+          "elapsed_s": 3.748,
+          "odo_mm": 506.1,
+          "patch_event_s": 0.908,
+          "stop": "nav_arrived",
+          "extra_requested_s": 1.0,
+          "extra_s": 1.001,
+          "timed_extra_completed": true,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 7.725,
+          "total_odo_mm": 1079.6,
+          "parts": [
+            {
+              "run": "20261223-160225-arrive",
+              "odo_mm": 573.5,
+              "elapsed_s": 3.977,
+              "reason": "nav_arrived",
+              "forks": []
+            },
+            {
+              "run": "20261223-160643-arrive",
+              "odo_mm": 506.1,
+              "elapsed_s": 3.748,
+              "reason": "nav_arrived"
+            }
+          ]
+        }
+      ]
+    },
+    "N02>N07": {
+      "path": [
+        "N02",
+        "N07"
+      ],
+      "edges": [
+        "E11"
+      ],
+      "turns": {},
+      "map_mm": 469.9,
+      "calibration": "provisional",
+      "extra_s": null,
+      "reference_run": null,
+      "passes": [
+        {
+          "run": "20261223-154103-arrive",
+          "continuous": false,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 4.078,
+          "odo_mm": 558.4,
+          "patch_event_s": 0.909,
+          "stop": "nav_arrived",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 14.506,
+          "total_odo_mm": 1529.5,
+          "parts": [
+            {
+              "run": "20261223-152920-arrive",
+              "odo_mm": 593.6,
+              "elapsed_s": 5.401,
+              "reason": "line_lost",
+              "forks": [
+                {
+                  "choice": "right",
+                  "elapsed_s": 0.212
+                }
+              ]
+            },
+            {
+              "run": "20261223-153507-arrive",
+              "odo_mm": 0.0,
+              "elapsed_s": 1.011,
+              "reason": "E11_line_unconfirmed",
+              "forks": []
+            },
+            {
+              "run": "20261223-153839-arrive",
+              "odo_mm": 377.5,
+              "elapsed_s": 4.016,
+              "reason": "survey_track_or_route_unconfirmed",
+              "forks": []
+            },
+            {
+              "run": "20261223-154103-arrive",
+              "odo_mm": 558.4,
+              "elapsed_s": 4.078,
+              "reason": "nav_arrived"
+            }
+          ]
+        }
+      ]
+    },
+    "N07>N01": {
+      "path": [
+        "N07",
+        "N01"
+      ],
+      "edges": [
+        "E12"
+      ],
+      "turns": {},
+      "map_mm": 592.6,
+      "calibration": "provisional",
+      "extra_s": null,
+      "reference_run": null,
+      "passes": [
+        {
+          "run": "20261223-154306-arrive",
+          "continuous": true,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 15.855,
+          "odo_mm": 2092.2,
+          "patch_event_s": 12.319,
+          "stop": "nav_arrived",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [],
+          "color_cleared": true,
+          "total_active_s": 15.855,
+          "total_odo_mm": 2092.2
+        }
+      ]
+    },
+    "N01>J02>J03>N04": {
+      "path": [
+        "N01",
+        "J02",
+        "J03",
+        "N04"
+      ],
+      "edges": [
+        "E1",
+        "E2",
+        "E3"
+      ],
+      "turns": {
+        "J02": "left"
+      },
+      "map_mm": 791.2,
+      "calibration": "provisional",
+      "extra_s": null,
+      "reference_run": null,
+      "passes": [
+        {
+          "run": "20261223-154647-arrive",
+          "continuous": true,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 15.68,
+          "odo_mm": 2311.6,
+          "patch_event_s": 12.827,
+          "stop": "nav_arrived",
+          "extra_requested_s": 0.0,
+          "extra_s": 0.0,
+          "timed_extra_completed": false,
+          "forks": [
+            [
+              "left",
+              3.45
+            ]
+          ],
+          "color_cleared": true,
+          "total_active_s": 15.68,
+          "total_odo_mm": 2311.6
+        }
+      ]
+    },
+    "N06>J06>J03>N04": {
+      "path": [
+        "N06",
+        "J06",
+        "J03",
+        "N04"
+      ],
+      "edges": [
+        "E7",
+        "E14",
+        "E3"
+      ],
+      "turns": {
+        "J06": "right"
+      },
+      "map_mm": 1090.5,
+      "calibration": "observed",
+      "extra_s": 1.5,
+      "reference_run": "20261223-170245-arrive",
+      "passes": [
+        {
+          "run": "20261223-170245-arrive",
+          "continuous": true,
+          "center": false,
+          "field_confirmation": "on_patch",
+          "elapsed_s": 26.657,
+          "odo_mm": 3230.7,
+          "patch_event_s": 23.544,
+          "stop": "nav_arrived",
+          "extra_requested_s": 1.5,
+          "extra_s": 1.504,
+          "timed_extra_completed": true,
+          "forks": [
+            [
+              "right",
+              2.84
+            ]
+          ],
+          "color_cleared": false,
+          "total_active_s": 26.657,
+          "total_odo_mm": 3230.7
+        }
+      ],
+      "baseline": {
+        "run": "20261223-170245-arrive",
+        "reference": "20261223-164905-arrive",
+        "requested_extra_s": 1.5,
+        "measured_extra_s": 1.504,
+        "profile": "T5",
+        "light": "local-contrast-1",
+        "goal": "N04",
+        "centered": false
+      }
+    },
+    "N01>J02>J07>N03": {
+      "path": [
+        "N01",
+        "J02",
+        "J07",
+        "N03"
+      ],
+      "edges": [
+        "E1",
+        "E13",
+        "E9"
+      ],
+      "turns": {
+        "J02": "right"
+      },
+      "map_mm": 1149.6,
+      "calibration": "map_only",
+      "extra_s": null,
+      "reference_run": null,
+      "passes": []
+    }
+  },
+  "excluded_short_attempts": [
+    {
+      "path": "N04>N05",
+      "run": "20261223-170852-arrive",
+      "reason": "line_lost"
+    },
+    {
+      "path": "N04>N05",
+      "run": "20261223-171223-arrive",
+      "reason": "origin_unconfirmed"
+    },
+    {
+      "path": "N04>N05",
+      "run": "20261223-171257-arrive",
+      "reason": "survey_approach_unconfirmed"
+    }
+  ]
+}
