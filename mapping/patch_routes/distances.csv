@@ -1,0 +1,11 @@
+start,color_from,goal,color_to,path,edges,turns,map_mm,status_02,field_02,continuous_02,active_s_02,command_odo_mm_02,extra_setting_s_02,run_02
+N04,purple,N05,green,N04>N05,E4,,350.1,fixed,center,True,7.534,1082.9,0.76,20261223-155332-arrive
+N05,green,N08,skyblue,N05>N08,E5,,502.6,fixed,center,True,12.34,1598.2,1.0,20261223-155703-arrive
+N08,skyblue,N06,yellow,N08>N06,E6,,615.7,fixed,center,False,14.089,1725.5,1.0,20261223-160123-arrive
+N06,yellow,N03,red,N06>J06>J07>N03,E7>E8>E9,J06 left,802.1,fixed,center,True,16.673,2446.2,1.0,20261223-160146-arrive
+N03,red,N02,blue,N03>N02,E10,,355.0,fixed,center,False,7.725,1079.6,1.0,20261223-160643-arrive
+N02,blue,N07,pink,N02>N07,E11,,469.9,provisional,on_patch,False,14.506,1529.5,,20261223-154103-arrive
+N07,pink,N01,orange,N07>N01,E12,,592.6,provisional,on_patch,True,15.855,2092.2,,20261223-154306-arrive
+N01,orange,N04,purple,N01>J02>J03>N04,E1>E2>E3,J02 left,791.2,provisional,on_patch,True,15.68,2311.6,,20261223-154647-arrive
+N06,yellow,N04,purple,N06>J06>J03>N04,E7>E14>E3,J06 right,1090.5,observed,on_patch,True,26.657,3230.7,1.5,20261223-170245-arrive
+N01,orange,N03,red,N01>J02>J07>N03,E1>E13>E9,J02 right,1149.6,map_only,,,,,,
