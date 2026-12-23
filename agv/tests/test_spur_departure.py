@@ -117,11 +117,20 @@ class DepartureTests(unittest.TestCase):
                 frame.raw[7] = []
             elif fault == 'two':
                 frame.rows[10][1].append(270.)
-            for _ in range(2 if fault == 'none' else 1):
-                self.assertEqual(self.d.step(self.r, frame, .05), (0, 0))
-            self.assertEqual(self.r.finished, fault != 'none')
+            self.assertEqual(self.d.step(self.r, frame, .05), (0, 0))
+            self.assertFalse(self.r.finished)
+            self.assertEqual(self.d.count, 1 if fault == 'none' else 0)
             if fault == 'none':
+                self.assertEqual(self.d.step(self.r, frame, .05), (0, 0))
                 self.assertGreater(min(self.d.step(self.r, frame, .05)), 0)
+            else:
+                for _ in range(20):
+                    self.assertEqual(self.d.step(self.r, frame, .05), (0, 0))
+                    if self.r.finished:
+                        break
+                self.assertTrue(self.r.finished)
+                self.assertEqual(self.r.finish_reason, 'spur_start_alignment')
+                self.assertEqual(self.r.odo, 0)
 
     def test_no_exit_report_on_bad_timing_revocation_or_unconfirmed_turn(self):
         for reason in ('dt', 'revoked', 'timeout'):
@@ -138,6 +147,19 @@ class DepartureTests(unittest.TestCase):
             self.assertIsNotNone(self.nav.departure)
 
     def test_all_map_exits_publish_only_after_longitudinal_reacquisition(self):
+        from agv.linecam import analyze
+
+        background = np.full((240, 320, 3), 200, np.uint8)
+        blank = analyze(background, self.cfg)
+        i = blank.ctrl_idx
+
+        def stripe(first, last):
+            image = background.copy()
+            image[blank.rows[first][0]-5:blank.rows[last][0]+6, 140:181] = 40
+            return analyze(image, self.cfg)
+
+        shadows = [stripe(i, i), stripe(i, i+1)]
+        tape = stripe(i-7, i+2)
         sides = set()
         for start in self.m.nodes:
             if self.m.kind(start) != 'spur_end':
@@ -153,12 +175,16 @@ class DepartureTests(unittest.TestCase):
                 self.assertEqual(self.r.state, 'pivot')
                 self.assertFalse(self.nav.hyps)
                 for _ in range(5):
-                    self.r._step_pivot(self.view(), .1)
-                for _ in range(2):
-                    self.r._step_pivot(self.view(rows=[[(140, 180)]]), .05)
+                    self.r._step_pivot(blank, .1)
+                for shadow in shadows:
+                    for _ in range(2):
+                        self.r._step_pivot(shadow, .05)
+                    self.assertEqual(self.r.state, 'pivot')
+                    self.assertFalse(self.nav.hyps)
+                self.r._step_pivot(tape, .05)
                 self.assertEqual(self.r.state, 'pivot')
-                for _ in range(2):
-                    self.r._step_pivot(self.view(rows=[[(140, 180)], [(139, 181)]]), .05)
+                self.assertFalse(self.nav.hyps)
+                self.r._step_pivot(tape, .05)
                 self.assertEqual(self.r.state, 'follow')
                 self.assertIsNone(self.nav.departure)
                 self.assertEqual(self.nav.where()['edge'], edge)

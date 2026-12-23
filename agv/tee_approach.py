@@ -47,7 +47,7 @@ class AxleApproach(object):
     Only this leg uses the measured ratio. The nominal odometer, map fixes,
     departure calibration and the terminal tape-length checks stay separate.
     """
-    def __init__(self, cfg, color, origin, ahead, width):
+    def __init__(self, cfg, color, origin, ahead, width, pivot_in_place=False):
         self.patch = cfg["patch"]
         self.bands = self.patch["colors"][color]
         length = (self.patch.get("length_mm_by_color", {}).get(color)
@@ -66,6 +66,13 @@ class AxleApproach(object):
         self.stop = self.ratio = None
         self.arc = 0.
         self.clear = 0
+        self.pivot_in_place = pivot_in_place
+        # A timed shelf pivot may start short of the axle reference. Keep
+        # the camera calibration and the observed patch length unchanged.
+        self.advance_mm = cfg["geom"].get("dock_turn_advance_mm", 0.) if pivot_in_place else 0.
+        if (isinstance(self.advance_mm, bool) or not isinstance(self.advance_mm, (int, float))
+                or not 0. <= self.advance_mm < ahead - self.half):
+            raise ValueError("invalid shelf pivot advance")
 
     def track(self, detector, an, previous, side):
         # One row can narrow before the bar clears the other rows. Switch
@@ -119,10 +126,12 @@ class AxleApproach(object):
                     self.ratio = self.half/distance
                     # Reserve a short forward component for the start of a
                     # slipping turn, never add it on top of the measured run.
-                    remaining = self.ahead-self.half
+                    remaining = self.ahead-self.half-self.advance_mm
                     self.arc = min(.06*self.ahead, .2*remaining)*max(0., 1.-self.ratio)
+                    if self.pivot_in_place:
+                        self.arc = 0.
                     self.stop = crossing+(remaining-self.arc)/self.ratio
-                    if .9 <= self.ratio <= 1.1:
+                    if .9 <= self.ratio <= 1.1 and not self.pivot_in_place:
                         # Within the resolution of one frame, retain the
                         # geometrically projected axle position.
                         self.stop = self.origin+self.ahead

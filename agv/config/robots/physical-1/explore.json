@@ -1,1 +1,13 @@
-{"patch":{"colors":{"red":[[0,7],[177,179]],"orange":[[8,19]],"yellow":[[20,38]],"green":[[40,90]],"skyblue":[[91,100]],"blue":[[104,124]],"purple":[[125,154]],"pink":[[155,176]]},"v_min":38},"recover":{"park_at_turn":true,"park_sticker":true,"dock_track_s":4.0},"geom":{"tee_patch_length_mm":160}}
+{
+  "patch":{"colors":{"red":[[0,7],[177,179]],"orange":[[8,19]],"yellow":[[20,38]],"green":[[40,90]],"skyblue":[[91,100]],"blue":[[104,124]],"purple":[[125,154]],"pink":[[155,176]]},"v_min":38},
+  "recover": {
+    "park_at_turn": true,
+    "park_sticker": true,
+    "dock_track_s": 4.0,
+    "dock_timed_turn_s": {"left": 6.8}
+  },
+  "geom": {
+    "tee_patch_length_mm": 160,
+    "dock_turn_advance_mm": 10.0
+  }
+}

@@ -1,5 +1,6 @@
 """Follow a spur stem, cross its bar and hand off to the mapped mainline."""
 import cv2
+import numpy as np
 
 from .linecam import TeeTracker, _runs
 from .nav.navigator import Hyp, Navigator
@@ -60,6 +61,7 @@ class Inward(object):
         self.phase = "ready"
         self.ready_s = 0.
         self.ready_axis = None
+        self.wait_reason = None
 
     def reset_confirmation(self):
         """Discard pre-motion observations, never renew the time budget."""
@@ -323,6 +325,8 @@ class Inward(object):
         if not 0 < dt < .2:
             return self._abort(r, "timeout")
         colors = [c for c, f in an.patch_fracs.items() if f >= cfg["patch"]["on_frac"]]
+        if self.phase == "ready":
+            return self._ready(r, an, dt, frame, colors, need)
         if colors and max(an.patch_fracs, key=an.patch_fracs.get) != self.color:
             return self._abort(r, "color")
         if self.phase == "offset":
@@ -332,8 +336,6 @@ class Inward(object):
             if r.odo >= self.pivot_at:
                 return self._pivot(r)
             return self._straight(r, an, "offset")
-        if self.phase == "ready":
-            return self._ready(r, an, dt, frame, colors, need)
         return self._approach(r, an, dt, frame, need)
 
     @classmethod
@@ -353,6 +355,50 @@ class Inward(object):
         blur = line.get("blur")
         src = cv2.GaussianBlur(frame, (blur, blur), 0) if blur else frame
         return cls._axis_visible(an, line, src, x, bottom)
+
+    @staticmethod
+    def _start_rows(an, cfg, x):
+        """Verify one missing bottom sample while stationary, never steer on it."""
+        near = an.raw[an.ctrl_idx:]
+        hsv = getattr(an, "hsv", None)
+        if (hsv is None or len(near) < 4 or near[-1] or an.raw_all[-1]
+                or getattr(an, "dropped_sides", None)
+                or any(len(row) != 1 for row in near[:-1])):
+            return near
+        a, b = near[0][0]
+        width = b - a + 1
+        low, high = .75 * width, 1.35 * width
+        if abs(x - an.w / 2.) > width or any(
+                not (l <= x <= r and low <= r-l+1 <= high) for (l, r), in near[:-1]):
+            return near
+
+        # The colour of a reflective stripe can still distinguish it from
+        # the patch. Require real support through the entire last interval.
+        first, last = an.rows[-2][0], an.rows[-1][0]
+        if not 0 <= first < last < hsv.shape[0]:
+            return near
+        sat = cfg["patch"]["s_min"]
+        neutral = min(cfg["line"]["s_max"], sat)
+        for row in hsv[first:last+1]:
+            spans = [(l, r) for l, r in _runs(row[:, 1] < neutral, 0)
+                     if r-l+1 >= .6 * width]
+            if len(spans) != 1:
+                return near
+            l, r = spans[0]
+            half = (r-l+1) // 2
+            if (not low <= r-l+1 <= high or abs(.5*(l+r) - x) > width/4.
+                    or l > x-width/4. or r < x+width/4.
+                    or not half or l < half or r+half >= an.w):
+                return near
+            core = row[l:r+1, 1:]
+            left = row[l-half:l, 1:]
+            right = row[r+1:r+1+half, 1:]
+            s, v = np.median(core, axis=0)
+            for flank in (left, right):
+                fs, fv = np.median(flank, axis=0)
+                if fs < sat or s >= .6 * fs or v >= .9 * fv:
+                    return near
+        return near[:-1] + [[(l, r)]]
 
     @staticmethod
     def _near_stem(near, x, direct):
@@ -402,41 +448,94 @@ class Inward(object):
                     fault = fault or "clipped"
         return width, fault
 
+    @staticmethod
+    def _upper_band(an, cfg, x, width):
+        """A crossbar can be just above the first scan row while stationary."""
+        hsv = getattr(an, "hsv", None)
+        if hsv is None or an.mat_v is None or an.ctrl_idx < 1:
+            return None
+        top = an.rows[0][0]
+        step = an.rows[1][0] - top
+        if step < 2 or top < step:
+            return None
+        # Require a connected stem all the way to the upper sample, including
+        # the pixels between the original scan rows. Do not move the drive ROI.
+        start, end, col = top - step, an.rows[an.ctrl_idx][0] + 1, int(x)
+        line = cfg["line"]
+        axis = hsv[start:end, col]
+        visible = (axis[:, 1] < line["s_max"]) & (axis[:, 2] < an.mat_v)
+        if not (visible | (an.line_mask[start:end, col] != 0)).all():
+            return None
+        for y in (end - 1, start, start + step // 2):
+            dark = an.line_mask[y] != 0
+            tape = dark | ((hsv[y, :, 1] < line["s_max"]) & (hsv[y, :, 2] < an.mat_v))
+            span = next(((a, b) for a, b in _runs(tape, line["gap_close_px"])
+                         if a <= x <= b), None)
+            if not span:
+                return None
+            a, b = span
+            if y == end - 1:
+                if b-a+1 > 2*width:
+                    return None
+                continue
+            if b-a+1 < cfg["tee"]["width_k"]*width or a > x-width or b < x+width:
+                return None
+            for wing in (dark[a:int(x-width)], dark[int(x+width):b+1]):
+                if not any(h-l+1 >= width/2. for l, h in _runs(wing, 0)):
+                    return None
+        # Both samples are in the outermost scan interval. The vehicle must
+        # still observe the actual crossing before it can pivot.
+        return 0, 0
+
+    def _wait_ready(self, r, an, reason, band=None):
+        """Stay stopped. A new streak must fit within the original deadline."""
+        if self.count or self.wait_reason != reason:
+            r.log.log("note", r._odo(), msg="spur_start_wait", reason=reason,
+                      frames=self.count, ctrl=an.ctrl_idx, runs=an.raw[an.ctrl_idx:], band=band)
+        self.wait_reason = reason
+        self.reset_confirmation()
+        r.steering_trace = dict(reason="spur_start_" + reason, uncertain=True)
+        return 0.0, 0.0
+
     def _ready(self, r, an, dt, frame, colors, need):
         cfg, i = r.cfg, an.ctrl_idx
         self.ready_s += dt
         timeout = cfg["follow"]["lost_timeout_s"]
-        if (self.ready_s >= timeout or colors != [self.color]
-                or len(an.rows[i][1]) != 1):
-            return self._abort(r, "alignment")
+        if self.ready_s >= timeout:
+            wrong = colors and max(an.patch_fracs, key=an.patch_fracs.get) != self.color
+            return self._abort(r, "color" if wrong else "alignment")
+        if colors != [self.color]:
+            return self._wait_ready(r, an, "color" if colors else "no_patch")
+        if len(an.rows[i][1]) != 1:
+            return self._wait_ready(r, an, "control")
         x, width = an.rows[i][1][0], an.widths[i][0]
         band = self.band(an, cfg, x, width)
         direct = (not self.surface and band and band[1] < i and abs(x-an.w/2.) <= width
                   and self._direct_stem(an, cfg, frame, x, band[1]))
-        footprint, fault = self._near_stem(an.raw[i:], x, direct)
+        footprint, fault = self._near_stem(self._start_rows(an, cfg, x), x, direct)
         if not footprint:
-            return self._abort(r, "alignment")
+            return self._wait_ready(r, an, "stem", band)
         if not direct:
             width = footprint
             band = self._surface_band(an, cfg, frame, x, width, True)
-            if not band or abs(x-an.w/2.) > width:
-                return self._abort(r, "alignment")
+            if not band and frame is not None:
+                band = self._upper_band(an, cfg, x, width)
+            if not band:
+                return self._wait_ready(r, an, "band")
+            if abs(x-an.w/2.) > width:
+                return self._wait_ready(r, an, "off_axis", band)
             self.surface = True
         if fault:
-            if self.count or self.ready_s == dt:
-                r.log.log("note", r._odo(), msg="spur_start_wait", reason=fault,
-                          frames=self.count, ctrl=i, runs=an.raw[i:], band=band)
-            self.reset_confirmation()
-            r.steering_trace = dict(reason="spur_start_" + fault, uncertain=True)
-            return 0.0, 0.0
+            return self._wait_ready(r, an, fault, band)
         if self.ready_axis is None:
             self.ready_axis = x, width
         x0, width0 = self.ready_axis
         if abs(x-x0) > .5*max(width, width0):
-            return self._abort(r, "alignment")
+            return self._wait_ready(r, an, "axis_jump", band)
         self.width, self.band_source = width, "surface" if self.surface else "direct"
-        if self._track(band, dt, timeout):
-            return self._abort(r, "alignment")
+        fault = self._track(band, dt, timeout)
+        if fault:
+            return self._wait_ready(r, an, fault, band)
         self.count += 1
         if self.count < need:
             return 0.0, 0.0
@@ -525,14 +624,74 @@ class Inward(object):
             return "spur_start_timeout"
         return None
 
-    @staticmethod
-    def mainline_center(an, x):
-        """A transverse remnant or isolated fleck cannot finish the pivot."""
-        i = an.ctrl_idx
-        if x is None:
-            return False
-        for j in (i - 1, i + 1):
-            if 0 <= j < len(an.rows) and any(
-                    abs(cx-x) <= w/2. for cx, w in zip(an.rows[j][1], an.widths[j])):
-                return True
-        return False
+
+def mainline_at_exit(an, width=None):
+    """Measure a longitudinal stripe, independent of the dark blob nearest the centre.
+
+    Both edges must extend to the steering row. A reflection can erase that
+    row from the binary mask, but the image must still show a darker core.
+    The projection is strictly local to this frame, never a steering history.
+    """
+    i = an.ctrl_idx
+    if i < 7:
+        return None
+    # Leave one row between the fit and the probe. Glare can clip the last
+    # edge before it erases the steering row entirely.
+    points = []
+    for j in range(i-7, i-1):
+        if len(an.raw[j]) != 1:
+            continue
+        a, b = an.raw[j][0]
+        if a <= 1 or b >= an.w-2:
+            continue
+        if points and (a > points[-1][2] or b < points[-1][1]):
+            return None
+        points.append((an.rows[j][0], a, b))
+    if len(points) < 5:
+        return None
+    widths = [b-a+1 for _, a, b in points]
+    mean = sum(widths) / float(len(points))
+    if max(widths) > 2*min(widths) or points[-1][0]-points[0][0] < .8*mean:
+        return None
+    y0 = sum(p[0] for p in points) / float(len(points))
+    var = sum((y-y0)**2 for y, _, _ in points)
+    if not var:
+        return None
+    y = an.rows[i][0]
+    edges = []
+    for k in (1, 2):
+        mid = sum(p[k] for p in points) / float(len(points))
+        slope = sum((p[0]-y0)*(p[k]-mid) for p in points) / var
+        if any(abs(mid+slope*(p[0]-y0)-p[k]) > .15*mean for p in points):
+            return None
+        edges.append(mid+slope*(y-y0))
+    x, w = sum(edges)/2., edges[1]-edges[0]+1.
+    if not .65*mean <= w <= 1.65*mean or not 0 < w < an.w/3.:
+        return None
+    if width and not .55*width <= w <= 1.8*width:
+        return None
+    # Glare can narrow or erase a stripe. A band which flares out between
+    # the fit and the probe contradicts that fit, even with a dark core.
+    for a, b in an.raw[i-1]:
+        if a <= edges[1] and b >= edges[0] and b-a+1 > 1.5*max(mean, w):
+            return None
+    runs = an.raw[i]
+    if len(runs) > 1:
+        return None
+    if runs:
+        a, b = runs[0]
+        if b < edges[0] or a > edges[1] or b-a+1 > 1.5*w:
+            return None
+        if abs((a+b)/2.-x) <= .2*w and b-a+1 >= .65*w:
+            return (a+b)/2.
+    hsv = getattr(an, "hsv", None)
+    if hsv is None or x-w < 0 or x+w >= an.w:
+        return None
+    strip = hsv[y-1:y+2, :, 2]
+    core = strip[:, int(x-.25*w):int(x+.25*w)]
+    left = strip[:, int(x-w):int(x-.65*w)]
+    right = strip[:, int(x+.65*w):int(x+w)]
+    if (core.size and left.size and right.size
+            and np.median(core) < .8*min(np.median(left), np.median(right))):
+        return x
+    return None

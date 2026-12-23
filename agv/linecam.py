@@ -188,18 +188,44 @@ class Analysis(object):
 
 
 def line_thresholds(v, lc):
-    """(v_max, v_dark, mat_v, line_v). v_auto면 이 프레임의 스캔 영역 밝기에서 매트(70% 지점)와 테이프(3% 지점,
-    테이프는 화면 폭의 1할쯤이라 가장 어두운 쪽)를 재서 그 사이에 둔다. 테이프가 안 보여 둘 차이가 작으면
-    매트 밝기의 35%로 둔다(매트·패치를 라인으로 잡지 않게). 아니면 설정 고정값."""
+    """매트(70백분위)와 테이프(3백분위)로 저채도 선과 유색 영역의 밝기 상한을 정한다."""
     if not lc.get("v_auto"):
         return lc["v_max"], lc["v_dark"], None, None
     h = v.shape[0]
     sub = v[int(lc["roi_top"] * h):int(lc["roi_bottom"] * h):2, ::2]
     line_v, mat_v = [float(x) for x in np.percentile(sub, [3, 70])]
-    if mat_v - line_v < 0.4 * mat_v:
-        return 0.35 * mat_v, 0.2 * mat_v, mat_v, None
     k, kd = lc.get("v_split", 0.25), lc.get("v_dark_split", 0.13)
-    return line_v + k * (mat_v - line_v), line_v + kd * (mat_v - line_v), mat_v, line_v
+    gap = mat_v - line_v
+    if gap < 0.40 * mat_v:
+        # Blend the neutral-tape cutoff from its value at 40% contrast to
+        # the blank-floor limit at 25%. Never widen the saturated-colour
+        # exception or supply a weak tape estimate to fork/tee detection.
+        t = max(0., (gap / mat_v - 0.25) / 0.15)
+        weight = t * t * t * (10. - 15. * t + 6. * t * t)
+        limit = 0.35 + weight * (0.60 + 0.40 * k - 0.35)
+        return limit * mat_v, 0.2 * mat_v, mat_v, None
+    return line_v + k * gap, line_v + kd * gap, mat_v, line_v
+
+
+def _weak_tape(mask, v, mat_v, ys, ctrl, min_width, gap):
+    """Keep the original dark mask plus at most one long interior stripe."""
+    top, bottom = int(ys[0]), int(ys[-1]) + 1
+    y = int(ys[ctrl]) - top
+    # Do not turn a good steering observation into two branches.
+    strong = mask & (v < .35 * mat_v)
+    if any(b-a+1 >= min_width for a, b in _runs(strong[ys[ctrl]], gap)):
+        return strong
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask[top:bottom])
+    candidates = []
+    for label, (x, start, width, height, area) in enumerate(stats[1:], 1):
+        if (x > 0 and x + width < mask.shape[1] and start <= y < start + height
+                and height >= max(1.5 * width, 3 * (bottom-top) / len(ys))
+                and area >= min_width * height
+                and np.count_nonzero(labels[y] == label) >= min_width):
+            candidates.append(label)
+    if len(candidates) == 1:
+        strong[top:bottom] |= labels == candidates[0]
+    return strong
 
 
 def _offmat_sides(per_row, w, frac):
@@ -378,9 +404,12 @@ def analyze(bgr, cfg):
     an.hsv = hsv
     an.w, an.h = w, h
     an.mat_v, an.v_max, an.v_dark, an.line_v = mat_v, v_max, v_dark, line_v
-    an.line_mask = mask
     ys = np.linspace(lc["roi_top"] * h, lc["roi_bottom"] * h, lc["rows"]).astype(int)
     min_w, max_w = lc["min_w_frac"] * w, lc["max_w_frac"] * w
+    an.ctrl_idx = int(np.argmin(np.abs(ys - lc["control_row"] * h)))
+    if mat_v is not None and line_v is None and v_max > .35 * mat_v:
+        mask = _weak_tape(mask, v, mat_v, ys, an.ctrl_idx, min_w, lc["gap_close_px"])
+    an.line_mask = mask
     per_row = []
     for y in ys:
         y0, y1 = max(0, y - 1), min(h, y + 2)
@@ -401,7 +430,6 @@ def analyze(bgr, cfg):
         an.widths.append([float(b - a + 1) for a, b in runs])
         an.raw.append(allruns)
     an.raw_all = per_row
-    an.ctrl_idx = int(np.argmin(np.abs(ys - lc["control_row"] * h)))
     # A clean, connected control stripe already has priority. Only pay for
     # the local pass when there are gaps or a side bar obscures the track.
     if lc.get("v_auto") and (not all(per_row) or not an.rows[an.ctrl_idx][1]):

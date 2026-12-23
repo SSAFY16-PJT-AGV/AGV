@@ -72,6 +72,7 @@ X자 교차 처리
 import collections
 import io
 import json
+import math
 import cv2
 import numpy as np
 
@@ -79,6 +80,7 @@ from . import docking, tee_approach, tee_passage
 from .linecam import (Follower, JunctionTracker, MappingJunctionTracker, PatchTracker,
                       RouteFork, TeeTracker, analyze)
 from .speedcal import SpeedCal
+from .spur_start import mainline_at_exit
 from .topo import Explorer
 
 MODES = ("drive", "ask", "passive", "lap")
@@ -199,6 +201,7 @@ RECOVER_DEFAULT = {
     "pivot_speed": 0.22,     # 제자리 회전 모터 명령
     "pivot_center": 0.15,    # 선이 화면 가운데에서 이 비율 안이면 회전 끝
     "pivot_timeout_s": 8.0,
+    "dock_timed_turn_s": None,  # opt-in: calibrated seconds by side
     "dock_center_frac": .025,  # control-row lateral error / image width
     "dock_skew_frac": .025,    # x drift over 20% of the image height / width
     "dock_yaw_deg": 3.,        # used only with a measured floor projection
@@ -283,6 +286,14 @@ class ExploreRunner(object):
         self._resume_vee = None     # V자 앞에서 대기 중이면 그 판정
         self.rc = dict(RECOVER_DEFAULT)
         self.rc.update(cfg.get("recover", {}))
+        timed = self.rc.get("dock_timed_turn_s")
+        if timed is not None:
+            if (not isinstance(timed, dict) or not timed or not set(timed).issubset(("left", "right"))
+                    or any(isinstance(timed[s], bool) or not isinstance(timed[s], (int, float))
+                           or not math.isfinite(timed[s]) or timed[s] <= 0.
+                           or timed[s] >= self.rc["pivot_timeout_s"] for s in timed)
+                    or not 0. < self.rc["pivot_speed"] <= 1. or not self.rc.get("park_at_turn")):
+                raise ValueError("dock_timed_turn_s requires calibrated seconds below pivot_timeout_s")
         self._floor = docking.floor_projection(cfg)
         self._dock = None
         self._dock_fault = False
@@ -739,11 +750,12 @@ class ExploreRunner(object):
         if self.finished:
             return 0.0, 0.0
         was_pivot = self.state == "pivot"
+        timed_pivot = was_pivot and bool(self._piv.get("timed_s"))
         boost = self.stall.update(frame, self._sent) if self.mode != "passive" else 1.0
         left, right = self._step(frame, dt)
         if (self.steering_trace and (self.steering_trace["uncertain"] or self._approaching_spur())
                 or self._dock is not None or self.state == "park"
-                or (was_pivot and (self._piv.get("braking") or self._piv.get("axle")))):
+                or timed_pivot or (was_pivot and (self._piv.get("braking") or self._piv.get("axle")))):
             # A stall observed on the previous command must not override
             # the new command's deliberate reduction in steering effort.
             boost = 1.0
@@ -928,7 +940,9 @@ class ExploreRunner(object):
                         try:
                             self.v_plan["axle"] = tee_approach.AxleApproach(
                                 self.cfg, confirmed_patch, ev["pos"]-self.ctrl_ahead,
-                                self.ctrl_ahead, width)
+                                self.ctrl_ahead, width,
+                                pivot_in_place=bool(self.rc.get("dock_timed_turn_s")
+                                                    and (self.decision or {}).get("at_turn")))
                         except (TypeError, ValueError):
                             return self._reject_dock("invalid_tee_geometry")
 
@@ -1052,6 +1066,12 @@ class ExploreRunner(object):
                              stop=round(axle.stop, 1), arc_mm=round(axle.arc, 1))
         if self.v_plan is not None and self.odo >= self.v_plan["stop"]:
             kind = self.v_plan.get("kind", "vee")
+            timed = (self.rc.get("dock_timed_turn_s") if kind == "spur_in"
+                     and (self.decision or {}).get("at_turn") else None)
+            if timed and (not axle or axle.stop is None or not (self.decision or {}).get("at_turn")):
+                return self._reject_dock("timed_turn_missing_patch_center")
+            if timed and self.v_plan["side"] not in timed:
+                return self._reject_dock("timed_turn_unmeasured_side")
             if axle and axle.track(self.tee, an, self.follow.last_x, self.v_plan["side"]) is None:
                 return self._reject_dock("approach_stem_lost")
             if kind == "uturn":
@@ -1059,6 +1079,8 @@ class ExploreRunner(object):
                 return 0.0, 0.0
             self.state = "pivot"
             self._piv = {"t": 0.0, "away": False, "n": 0, "side": self.v_plan["side"], "kind": kind}
+            if timed:
+                self._piv.update(timed_s=timed[self.v_plan["side"]], timed_elapsed=0., timed_started=False)
             if axle:
                 self._piv["axle"] = axle
                 axle.arc = max(0., axle.arc-(self.odo-axle.stop)*axle.ratio)
@@ -1602,6 +1624,26 @@ class ExploreRunner(object):
                 return 0.0, 0.0
         p["t"] += dt
         self.t += dt
+        if p.get("timed_s"):
+            if not self._fresh_dock_frame(dt):
+                return self._reject_dock("stale_frame")
+            goal = self.ex.spur_target()
+            if not goal or goal.get("node") != (self.decision or {}).get("at_turn"):
+                return self._reject_dock("goal_changed")
+            if p["timed_started"]:
+                if self.stall.stalled:
+                    return self._reject_dock("timed_turn_stalled")
+                p["timed_elapsed"] += dt
+            if p["t"] >= self.rc["pivot_timeout_s"]:
+                return self._reject_dock("pivot_timeout")
+            if p["timed_elapsed"] >= p["timed_s"]:
+                self.log.log("note", self._odo(), msg="timed_turn_elapsed", side=p["side"],
+                             elapsed_s=round(p["timed_elapsed"], 3), target_s=p["timed_s"])
+                self._rejoin(an, an.w*.5)
+                return 0., 0.
+            p["timed_started"] = True
+            w = self.rc["pivot_speed"]
+            return (w, -w) if p["side"] == "right" else (-w, w)
         segs = [_c for _c in an.rows[an.ctrl_idx][1]]
         c = an.w / 2.0
         best = min(segs, key=lambda v: abs(v - c)) if segs else None
@@ -1617,8 +1659,20 @@ class ExploreRunner(object):
                 p["away"] = True
         if p.get("kind") == "spur_in":
             return self._shelf_turn(an, dt, best)
-        if (p["away"] and e is not None and e < self.rc["pivot_center"]
-              and (departure is None or departure.mainline_center(an, best))):
+        # Inward departure measures a tape width before crossing the bar.
+        # Backing out of a parked spur starts with different geometry and
+        # can face a fork immediately, so keep its own rejoin policy.
+        if p["away"] and departure is not None:
+            if p["t"] > self.rc["pivot_timeout_s"]:
+                self._finish("recover_failed_pivot")
+                return 0.0, 0.0
+            best = mainline_at_exit(an, departure.width)
+            e = None if best is None else abs(best - c) / c
+            prev = p.get("exit_x")
+            if prev is not None and best is not None and abs(best-prev) > c*self.rc["pivot_center"]:
+                p["n"] = 0
+            p["exit_x"] = best
+        if p["away"] and e is not None and e < self.rc["pivot_center"]:
             p["n"] += 1
             if p["n"] >= 2:
                 self._rejoin(an, best)
