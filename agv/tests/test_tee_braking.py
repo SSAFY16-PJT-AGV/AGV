@@ -87,4 +87,3 @@ class IncomingStripeTests(unittest.TestCase):
             self.assertLessEqual(max(map(abs, cmd)), .15)
             self.assertIn(r.state, ("pivot", "hold"))
             self.assertIsNone(r._dock)
-
