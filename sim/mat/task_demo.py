@@ -2,7 +2,8 @@
 """선반 작업 시뮬레이션: 서버 주문 -> 선반 앞으로 이동 -> 칸 보기 -> 집기/놓기 -> 선반 상태·결과 보고.
 
 주행은 가상 매트(run_sim, 실물과 같은 runner·Navigator·LinkController), 선반 장면은 광선 추적
-(agv/perception/scene.py), 팔은 가상 팔(warehouse.FakeArm)이다. 실물과 다른 것은 카메라 영상과 팔뿐이다.
+(agv/perception/scene.py), 팔은 가상 팔(warehouse.FakeArm)이다. 가상 카메라는 같은 시점의 영상과
+픽셀별 거리를 함께 제공한다. 이 거리를 이용한 빈칸 확인은 실물 카메라의 성능을 보장하지 않는다.
 
     python3 sim/mat/task_demo.py                       # 기본 시나리오(아래 DEFAULT_JOBS), 브로커 없이
     python3 sim/mat/task_demo.py --host 127.0.0.1      # 실제 MQTT 브로커로(주문을 이 스크립트가 보냄)
@@ -73,8 +74,27 @@ def make_task_sim(st, inventory=None, seed=2, log=None, geom_err=None):
         ecfg = copy.deepcopy(pcfg)
         for k, d in geom_err.items():
             ecfg["robot_geom"][k] = float(ecfg["robot_geom"].get(k, 0.0)) + d
+    from agv.perception.shelf import perceive_shelf
+
+    # 실행기는 영상만 전달한다. 같은 렌더링의 거리만 그 영상에 한 번 연결한다.
+    pending = None
+
+    def grab():
+        nonlocal pending
+        pending = None
+        image, ranges_mm = world.render(st["pose"], arm.servo_angles(), with_ranges=True)
+        if image is not None:
+            pending = (image, ranges_mm)
+        return image
+
+    def perceive(image, *args, **kwargs):
+        nonlocal pending
+        pair, pending = pending, None
+        ranges_mm = pair[1] if pair is not None and pair[0] is image else None
+        return perceive_shelf(image, *args, ranges_mm=ranges_mm, **kwargs)
+
     ex = TaskExecutor(ecfg, cam, layout, arm, pcfg["observe_pose"]["servo_angles"], DRIVE_ANGLES,
-                      grab=lambda: world.render(st["pose"], arm.servo_angles()), log=log)
+                      grab=grab, perceive=perceive, log=log)
     return world, arm, ex
 
 

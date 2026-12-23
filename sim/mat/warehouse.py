@@ -2,7 +2,7 @@
 """가상 창고: 가상 매트(주행 시뮬레이터)에 선반 6개와 그 위 물건을 놓고, 선반 작업을 시험한다.
 
 - 선반 자리: 매트 도안의 선반 패치(N01~N06) 스퍼 끝 너머. 로봇이 스퍼 끝에 제대로 주차했을 때
-  (선 끝에서 park_back_mm 앞) 선반 앞 모서리가 차체 회전 중심 앞 shelf.front_x_mm에 오게 둔다.
+  (선 끝에서 park_back_mm 앞) 원호 중심을 팔 받침 축에 맞춘다. 일자형은 기존 shelf.front_x_mm를 쓴다.
   실제 주차 오차만큼 선반이 로봇에게 비뚤게 보인다.
 - render(): 로봇의 실제 자세와 카메라 서보 각도로 선반 장면을 그린다(agv/perception/scene.py, 광선 추적).
 - FakeArm: agv.task.ArmDriver 모양. 집기는 명령한 자리 가까이(grip_tol_mm)에 실제 물건이 있어야 성공,
@@ -45,7 +45,7 @@ class VirtualWarehouse(object):
             (px, py), (ex, ey) = p["points"][0], p["points"][-1]
             L = math.hypot(ex - px, ey - py)
             ux, uy = (ex - px) / L, (ey - py) / L
-            d = layout.front_x - park_back_mm       # 선 끝에서 선반 앞 모서리까지
+            d = scene.front_distance(pcfg, layout, node) - park_back_mm
             self.shelves[node] = (ex + ux * d, ey + uy * d, math.atan2(uy, ux))
         self.inv = dict((s, {}) for s in self.shelves)
         for s, slots in (inventory or {}).items():
@@ -55,6 +55,10 @@ class VirtualWarehouse(object):
     # ---------- 창고 상태 ----------
     def put(self, shelf, slot, item, setback=None, dy=None, yaw=None):
         r = self.rng
+        arc = self.layout.arc(shelf)
+        if setback is None and arc:
+            size = self.layout.objects[self.marker_of[item]][1]
+            setback = arc.target_radius_mm - arc.front_radius_mm - size[0] / 2.
         self.inv[shelf][slot] = {
             "item": item, "marker_id": self.marker_of[item],
             "setback": r.uniform(0, 8) if setback is None else setback,
@@ -90,14 +94,17 @@ class VirtualWarehouse(object):
         return scene.build_shelf_scene(self.pcfg, self.layout, self.shelf_in_body(pose, shelf), contents,
                                        shelf_id=shelf)
 
-    def render(self, pose, servo_angles):
-        """로봇 카메라 영상(회색조 uint8). 마주 보는 선반이 없으면 벽만."""
+    def render(self, pose, servo_angles, with_ranges=False):
+        """로봇 카메라 영상(회색조 uint8). with_ranges를 켜면 같은 광선의 거리(mm)도 반환한다."""
         R_bc, t_bc = camera_to_body(self.pcfg["robot_geom"], servo_angles)
         shelf = self.facing(pose)
         boxes = self._scene(pose, shelf)[0] if shelf else []
         raw = scene.render(self.cam, R_bc, t_bc, boxes, wall_x=self.layout.front_x + self.layout.depth + 250.0,
-                           rays=self.rays)
-        return scene.finish(raw, self.rng, **self.light)
+                           rays=self.rays, with_ranges=with_ranges)
+        if with_ranges:
+            raw, ranges_mm = raw
+        image = scene.finish(raw, self.rng, **self.light)
+        return (image, ranges_mm) if with_ranges else image
 
     def pick(self, pose, cmd, tol_mm=15.0):
         """반환: (ok, 이유, 물건)."""
@@ -128,13 +135,15 @@ class VirtualWarehouse(object):
         dx, dy = cmd["center_mm"][0] - bx, cmd["center_mm"][1] - by
         lx = math.cos(a) * dx + math.sin(a) * dy
         ly = -math.sin(a) * dx + math.cos(a) * dy
-        L = self.layout
-        k = int(round((L.n - 1) / 2.0 - ly / L.slot_w)) + 1
-        size = 40.0
-        setback = lx - size / 2.0
-        if not (1 <= k <= L.n) or k in self.inv[shelf] or setback < -size / 2 or setback > L.depth - size:
+        local = self.layout.locate(shelf, lx, ly)
+        if local is None:
             return True, None
-        self.put(shelf, k, item, setback=max(0.0, setback), dy=ly - L.slot_y(k), yaw=0.0)
+        k, depth, side = local
+        size = self.layout.objects[self.marker_of[item]][1][0]
+        setback = depth - size / 2.
+        if k in self.inv[shelf] or depth < 0. or setback > self.layout.depth - size:
+            return True, None
+        self.put(shelf, k, item, setback=max(0.0, setback), dy=side, yaw=0.0)
         return True, None
 
 

@@ -15,8 +15,7 @@
   맞추고, 끝나면 주행 자세로 돌려 놓는다(--stay면 그대로).
 - 결과 폴더(data/shelfcheck/<시각>/): raw_*.png(원본), debug_*.png(마커 테두리·ID와 칸 판정), report.json.
 - 줄자로 잰 값과 비교: 출력의 "선반 앞 모서리 가운데"가 차체 회전 중심 기준 x(앞), y(왼쪽) mm다.
-  칸 판정은 카메라 위치가 1cm 틀려도 맞지만, 이 값이 줄자와 1cm 넘게 다르면 팔로 집을 때 빗나간다
-  (perception.json robot_geom을 다시 잰다).
+  빈칸 기준 사진은 같은 지도·로봇·촬영 조건에서만 사용한다. 위치 오차가 크면 보정을 다시 확인한다.
 """
 from __future__ import division, print_function
 
@@ -39,7 +38,7 @@ from ..task.executor import scaled_camera
 
 
 class ImageCamera(object):
-    """사진 파일들을 차례로(끝나면 처음부터)."""
+    """한 파일은 한 번만 관측한다. 사진을 반복해서 확인 횟수를 채우지 않는다."""
 
     def __init__(self, pattern):
         self.files = sorted(glob.glob(pattern))
@@ -48,7 +47,9 @@ class ImageCamera(object):
         self.i = 0
 
     def read(self):
-        f = self.files[self.i % len(self.files)]
+        if self.i >= len(self.files):
+            return None
+        f = self.files[self.i]
         self.i += 1
         return cv2.imread(f)
 
@@ -75,8 +76,9 @@ def debug_image(img, res, markers, layout):
 
 def look(cam, n, pcfg, cmodel, angles, layout, shelf, out_dir, tag, say=print):
     """n장 보고 (합친 ShelfView, 장별 기록)."""
-    for _ in range(3):
-        cam.read()                  # 자세를 바꾼 뒤 버퍼에 남은 프레임 버림
+    if not isinstance(cam, ImageCamera):
+        for _ in range(3):
+            cam.read()              # 자세를 바꾼 뒤 버퍼에 남은 프레임 버림
     views, rows = [], []
     for i in range(n):
         img = cam.read()
@@ -98,7 +100,7 @@ def look(cam, n, pcfg, cmodel, angles, layout, shelf, out_dir, tag, say=print):
             if i < 3:
                 cv2.imwrite(os.path.join(out_dir, "debug_%s_%02d.png" % (tag, i)),
                             debug_image(img, res, markers, layout))
-    return (merge_views(views) if views else None), rows
+    return (merge_views(views, min_empty_frames=n) if views else None), rows
 
 
 def summarize(tag, merged, rows, say=print):
@@ -136,12 +138,14 @@ def main(argv=None):
                     help="가장 잘 보인 각도를 로봇 설정(config/robots/<ID>/perception.json observe_pose)에 저장")
     ap.add_argument("--no-arm", action="store_true", help="서보를 건드리지 않음(사진 재생, 손으로 맞춘 자세)")
     ap.add_argument("--stay", action="store_true", help="끝나도 주행 자세로 돌리지 않음")
+    ap.add_argument("--map", help="지도 버전과 선반별 칸 배치를 적용할 지도 JSON")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     res = settings_from_args(ap, a)
     cfg, rid = res.cfg, res.robot
     pcfg = load_config(robot=rid)
-    layout = ShelfLayout(pcfg)
+    from ..nav import NavMap
+    layout = ShelfLayout.from_map(pcfg, NavMap.load(a.map) if a.map else None)
     if a.shelf not in layout.shelves:
         ap.error(u"선반은 %s 중 하나" % ", ".join(sorted(layout.shelves)))
     cmodel = camera_from_config(pcfg, rid)

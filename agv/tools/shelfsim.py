@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """선반 칸 판정 시뮬레이션: 가상 선반 장면을 많이 그려 perceive_shelf의 정확도를 잰다.
 
-선반이 없어도 마커 검출기·칸 판정·좌표 계산을 끝까지 돌려 볼 수 있다. 기본값은 agv/config/perception.json.
+선반이 없어도 마커 검출기·칸 판정·좌표 계산을 끝까지 돌려 볼 수 있다. 빈칸 검증에는 가상 카메라의
+픽셀별 거리도 사용한다. 실물 단안 카메라에서는 이 거리 정보가 제공되지 않는다. 기본값은 agv/config/perception.json.
 
     # 기본: 50장, 정차 오차(±20mm, ±5도)와 조명·잡음을 무작위로
     python3 -m agv.tools.shelfsim
@@ -83,6 +84,9 @@ def main(argv=None):
     ap.add_argument("--n", type=int, default=50, help="장면 수")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--config", default=None, help="perception.json 경로(기본 agv/config/perception.json)")
+    ap.add_argument("--map", help="지도 버전과 선반별 칸 배치를 적용할 지도 JSON")
+    ap.add_argument("--pan", type=float, help="합성 카메라의 좌우 각도(도, 왼쪽 양수)")
+    ap.add_argument("--tilt", type=float, help="합성 카메라의 상하 각도(도, 아래쪽 양수)")
     ap.add_argument("--robot", default=None, help="로봇 ID(config/robots/<ID>/의 perception.json·렌즈 보정값을 덮어 씀)")
     ap.add_argument("--stop-xy", type=float, default=20.0, help="정차 위치 오차(mm, ±)")
     ap.add_argument("--stop-yaw", type=float, default=5.0, help="정차 각도 오차(도, ±)")
@@ -101,9 +105,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     cfg = load_config(a.config, a.robot)
-    layout = ShelfLayout(cfg)
+    from ..nav import NavMap
+    navmap = NavMap.load(a.map) if a.map else None
+    layout = ShelfLayout.from_map(cfg, navmap)
     cam = camera_from_config(cfg, a.robot)
     servo = dict(cfg["observe_pose"]["servo_angles"])
+    if a.pan is not None:
+        servo["1"] = a.pan
+    if a.tilt is not None:
+        servo["5"] = a.tilt
     rng = np.random.RandomState(a.seed)
     rays = cam.pixel_rays()
     if a.save:
@@ -117,16 +127,17 @@ def main(argv=None):
     shelves = sorted(layout.shelves)
     for i in range(a.n):
         sid = a.shelf or shelves[rng.randint(len(shelves))]
-        pose, contents = scene.random_case(rng, cfg, layout, a.stop_xy, a.stop_yaw, a.p_empty)
+        pose, contents = scene.random_case(rng, cfg, layout, a.stop_xy, a.stop_yaw, a.p_empty, shelf_id=sid)
         light = {"gain": rng.uniform(a.gain[0], a.gain[1]), "noise": a.noise, "blur": a.blur,
                  "gradient": rng.uniform(-0.15, 0.15)}
-        img, truth = scene.render_case(cfg, cam, layout, pose, contents, servo, rng, rays=rays, light=light,
-                                       shelf_id=sid)
+        img, truth, ranges_mm = scene.render_case(cfg, cam, layout, pose, contents, servo, rng, rays=rays,
+                                                  light=light, shelf_id=sid, with_ranges=True)
         pcfg, pcam = perturbed(cfg, cam, rng, a)
         pservo = dict(servo)
         pservo["1"] = float(servo.get("1", 0.0)) + pcfg.pop("_pan_err", 0.0)
         t0 = time.time()
-        res = perceive_shelf(img, pcfg, pcam, pservo, ShelfLayout(pcfg), expect_shelf=sid)
+        res = perceive_shelf(img, pcfg, pcam, pservo, ShelfLayout.from_map(pcfg, navmap), expect_shelf=sid,
+                             ranges_mm=ranges_mm)
         times.append(time.time() - t0)
         sh = res["shelf"]
         if sh.get("ok"):

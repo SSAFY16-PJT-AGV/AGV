@@ -3,10 +3,35 @@
 from .model import ShelfView, SlotView
 
 
+class _Conflict(SlotView):
+    """A contradictory reading stays unknown through all pans of this observation."""
+    __slots__ = ()
+
+
+def _unknown(k, center=None, conflict=False):
+    cls = _Conflict if conflict else SlotView
+    return cls(k, "unknown", None, center, None)
+
+
+def _unseen(view, wrong=None):
+    return ShelfView(view.shelf, False, {k: _unknown(k) for k in view.slots}, None, wrong)
+
+
+def _read_slot(view, k):
+    """Do not let a misnumbered observation, or a product marker, confirm vacancy."""
+    slot = view.slots.get(k)
+    if not view.seen or slot is None:
+        return _unknown(k)
+    if (type(slot.slot) is not int or slot.slot != k or
+            (not slot.has_item and slot.marker_id is not None)):
+        return _unknown(k, conflict=True)
+    return slot
+
+
 def view_from_perception(res, shelf, layout):
     """perceive_shelf() 결과 dict -> ShelfView."""
     sh = res.get("shelf") or {}
-    seen = bool(sh.get("ok")) and sh.get("shelf_id") == shelf
+    seen = sh.get("ok") is True and sh.get("shelf_id") == shelf
     wrong = None
     if not seen:
         others = set()
@@ -15,37 +40,55 @@ def view_from_perception(res, shelf, layout):
                 sid = layout.slot_marker[m["id"]][0]
                 if sid != shelf:
                     others.add(sid)
+        if isinstance(sh.get("shelf_id"), str) and sh["shelf_id"] and sh["shelf_id"] != shelf:
+            others.add(sh["shelf_id"])
         wrong = sorted(others)[0] if others else None
+    ids = layout.shelves.get(shelf, ())
+    count = len(ids) or layout.n
     slots = {}
     for s in res.get("slots") or []:
-        k = s["slot"]
-        slots[k] = SlotView(k, s["state"] if seen else "unknown", s.get("marker_id"),
-                            s.get("center_mm"), s.get("yaw_deg"))
-    for k in range(1, layout.n + 1):
-        slots.setdefault(k, SlotView(k, "unknown", None, None, None))
+        k = s.get("slot") if isinstance(s, dict) else None
+        if type(k) is not int or not 1 <= k <= count or not seen:
+            continue
+        state, marker = s.get("state"), s.get("marker_id")
+        if (k in slots or s.get("ambiguous", False) is not False or s.get("shelf", shelf) != shelf or
+                ("slot_id" in s and (type(s["slot_id"]) is not int or not ids or s["slot_id"] != ids[k - 1])) or
+                not isinstance(state, str) or not state or
+                (state in ("empty", "unknown") and marker is not None)):
+            slots[k] = _unknown(k, s.get("center_mm"), conflict=True)
+        else:
+            slots[k] = SlotView(k, state, marker, s.get("center_mm"), s.get("yaw_deg"))
+    for k in range(1, count + 1):
+        slots.setdefault(k, _unknown(k))
     pose = None
     if seen:
         pose = {"x_mm": sh["x_mm"], "y_mm": sh["y_mm"], "z_mm": sh.get("z_mm"), "yaw_deg": sh["yaw_deg"]}
     return ShelfView(shelf, seen, slots, pose, wrong)
 
 
-def merge_views(views):
-    """여러 장을 본 결과를 합친다. 선반을 본 장들만 쓰고, 칸마다 판단한 장들이 모두 같으면 그 상태,
-    엇갈리면 unknown. 위치는 판단한 장들의 평균."""
+def merge_views(views, min_empty_frames=1):
+    """같은 선반을 본 프레임들을 합친다. 빈칸은 요구한 수만큼 모두 확인해야 한다."""
     if not views:
         return None
     shelf = views[0].shelf
+    for v in views:
+        if v.shelf != shelf or v.wrong_shelf:
+            return _unseen(views[0], v.wrong_shelf or v.shelf)
     good = [v for v in views if v.seen]
     if not good:
-        wrong = next((v.wrong_shelf for v in views if v.wrong_shelf), None)
-        slots = dict((k, SlotView(k, "unknown", None, None, None)) for k in views[0].slots)
-        return ShelfView(shelf, False, slots, None, wrong)
+        return _unseen(views[0])
     slots = {}
     for k in sorted(good[0].slots):
-        obs = [v.slots[k] for v in good if v.slots[k].state != "unknown"]
+        samples = [_read_slot(v, k) for v in good]
+        obs = [s for s in samples if s.state != "unknown"]
         states = set(s.state for s in obs)
-        if len(states) != 1 or len(obs) * 2 < len(good):     # 엇갈림, 또는 절반 넘게 판단 못 함
-            slots[k] = SlotView(k, "unknown", None, _mean([s.center_mm for s in good_slots(good, k)]), None)
+        conflict = len(states) > 1 or any(isinstance(s, _Conflict) for s in samples)
+        incomplete = "empty" in states and (not views[-1].seen or len(obs) < min_empty_frames
+                                            or len(obs) != len(good))
+        if conflict or incomplete or len(obs) * 2 < len(good):
+            # Even one detected object precludes declaring the slot vacant on a later pan.
+            slots[k] = _unknown(k, _mean([s.center_mm for s in samples]),
+                                conflict=conflict or any(s.has_item for s in obs))
             continue
         c = _mean([s.center_mm for s in obs])
         yaws = [s.yaw_deg for s in obs if s.yaw_deg is not None]
@@ -57,21 +100,26 @@ def merge_views(views):
 
 
 def combine_views(a, b):
-    """다른 카메라 방향(1번 각도)에서 본 두 관측을 합친다. 한쪽만 판단한 칸은 그 판단, 둘 다 판단했는데
-    다르면 unknown. 선반 자세는 먼저 본 것(a)."""
-    if a is None or not a.seen:
-        return b if (b is not None and b.seen) else a
-    if b is None or not b.seen:
+    """서로 다른 방향의 관측을 합친다. 이전의 빈칸 판정은 새 시점에서도 확인해야 한다."""
+    if a is None:
+        return b
+    if b is None:
         return a
+    if a.shelf != b.shelf or a.wrong_shelf or b.wrong_shelf:
+        return _unseen(a, a.wrong_shelf or b.wrong_shelf or b.shelf)
+    if not a.seen:
+        return b
     slots = {}
     for k in sorted(a.slots):
-        x, y = a.slots[k], b.slots.get(k)
-        if y is None or y.state == "unknown":
-            slots[k] = x
+        x, y = _read_slot(a, k), _read_slot(b, k)
+        if isinstance(x, _Conflict) or isinstance(y, _Conflict):
+            slots[k] = x if isinstance(x, _Conflict) else y
+        elif y.state == "unknown":
+            slots[k] = _unknown(k, x.center_mm) if x.state == "empty" else x
         elif x.state == "unknown" or x.state == y.state:
-            slots[k] = y if x.state == "unknown" else x
+            slots[k] = y
         else:
-            slots[k] = SlotView(k, "unknown", None, x.center_mm, None)
+            slots[k] = _unknown(k, x.center_mm, conflict=True)
     return ShelfView(a.shelf, True, slots, a.pose, None)
 
 
@@ -88,7 +136,7 @@ def pan_toward(view, slots, s1_axis_x_mm, pan_range):
 
 
 def good_slots(views, k):
-    return [v.slots[k] for v in views if v.slots[k].center_mm is not None]
+    return [v.slots[k] for v in views if k in v.slots and v.slots[k].center_mm is not None]
 
 
 def _mean(pts):
@@ -101,19 +149,21 @@ def _mean(pts):
 
 def decide(task, view, carrying, n_slots):
     """반환: ("pick", SlotView) | ("place", SlotView) | ("observe", None) | ("fail", 이유)."""
+    if view.shelf != task.shelf or view.wrong_shelf:
+        return ("fail", "wrong_shelf")
     if task.action == "observe":
         if not view.seen:
-            return ("fail", "wrong_shelf" if view.wrong_shelf else "shelf_not_seen")
+            return ("fail", "shelf_not_seen")
         return ("observe", None)
-    if task.slot is None or not (1 <= task.slot <= n_slots):
+    if type(task.slot) is not int or not (1 <= task.slot <= n_slots):
         return ("fail", "bad_task")
     if task.action == "load" and carrying is not None:
         return ("fail", "already_carrying")
     if task.action == "unload" and (carrying is None or (task.item is not None and carrying != task.item)):
         return ("fail", "not_carrying")
     if not view.seen:
-        return ("fail", "wrong_shelf" if view.wrong_shelf else "shelf_not_seen")
-    s = view.slots[task.slot]
+        return ("fail", "shelf_not_seen")
+    s = _read_slot(view, task.slot)
     if s.state == "unknown":
         return ("fail", "slot_unknown")
     if task.action == "load":
@@ -131,9 +181,10 @@ def decide(task, view, carrying, n_slots):
 
 def verify(task, after, item):
     """동작 뒤 다시 본 결과로 확인. 반환: None(맞음) 또는 이유."""
-    if not after.seen:
+    if (not after.seen or after.shelf != task.shelf or after.wrong_shelf or
+            type(task.slot) is not int or task.slot < 1):
         return "verify_failed"
-    st = after.state_of(task.slot)
+    st = _read_slot(after, task.slot).state
     if task.action == "load":
         return None if st == "empty" else "verify_failed"
     return None if st == item else "verify_failed"

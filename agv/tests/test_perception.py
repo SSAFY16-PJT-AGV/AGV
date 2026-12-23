@@ -148,9 +148,11 @@ class TestShelf(unittest.TestCase):
         R_bc, t_bc = camera_to_body(self.cfg["robot_geom"], self.servo)
         boxes, truth = scene.build_shelf_scene(self.cfg, self.layout, pose, contents, shelf_id_ids=ids,
                                                shelf_id=shelf)
-        raw = scene.render(self.cam, R_bc, t_bc, boxes, wall_x=self.layout.front_x + 300, rays=self.rays)
+        raw, ranges = scene.render(self.cam, R_bc, t_bc, boxes, wall_x=self.layout.front_x + 300,
+                                   rays=self.rays, with_ranges=True)
         img = scene.finish(raw, rng, gain=0.9, noise=3.0, blur=0.7)
-        return perceive_shelf(img, self.cfg, self.cam, self.servo, self.layout, expect_shelf=expect), truth
+        return perceive_shelf(img, self.cfg, self.cam, self.servo, self.layout, expect_shelf=expect,
+                              ranges_mm=ranges), truth
 
     def check(self, res, truth, pose, tol_mm=3.0):
         self.assertTrue(res["shelf"]["ok"])

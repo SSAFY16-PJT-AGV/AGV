@@ -60,7 +60,7 @@
 | `bad_task` | 칸 번호가 범위 밖 등 |
 | `shelf_not_seen` | 선반(그 선반의 칸 마커)을 못 찾음 |
 | `wrong_shelf` | 다른 선반의 마커만 보임(`shelf_state.wrong_shelf`에 그 선반) |
-| `slot_unknown` | 그 칸을 판단할 수 없음(가려짐, 화면 밖, 마커 둘) |
+| `slot_unknown` | 그 칸을 판단할 수 없음(가려짐, 화면 밖, 마커 중복, 빈칸 근거 부족, 관측 충돌) |
 | `slot_empty` | 집을 칸이 비어 있음 |
 | `wrong_item` | 집을 칸에 다른 물건 |
 | `slot_occupied` | 놓을 칸에 이미 물건 |
@@ -68,7 +68,7 @@
 | `not_carrying` | 놓으려는데 안 들고 있거나 다른 물건을 들고 있음 |
 | `arm_unavailable` | 팔 동작이 연결되지 않음(지금 실물: 팔 담당 코드 전) |
 | `arm_failed`, 그 밖의 팔 이유(`grip_missed` 등) | 팔이 실패를 알림 |
-| `verify_failed` | 동작 뒤 다시 봤더니 기대와 다름(집었는데 칸에 그대로, 놓았는데 칸이 비어 있음 등) |
+| `verify_failed` | 동작 후 예상한 상태를 확인하지 못함. 집은 뒤 목표 칸이 `unknown`인 경우도 포함 |
 | `timeout` | 팔 동작이 제한 시간(30초)을 넘김 |
 
 ## 선반 관측 `agv/{id}/shelf` (QoS 1)
@@ -91,12 +91,12 @@
 | --- | --- |
 | `slot` | 선반 안 칸 1~4 (칸 1은 선반을 마주 본 로봇의 왼쪽) |
 | `slot_id` | 전체 칸 번호 1~24 (= 칸 마커 ID, 서버 `slot_layout()`과 같음) |
-| `state` | `occupied` \| `empty`(칸 마커가 보이고 물건 없음) \| `unknown`(판단 못 함) |
+| `state` | `occupied`(물품 식별) \| `empty`([빈칸 확인 조건](../perception/shelf-perception.md) 충족) \| `unknown`(확인 불가 또는 관측 충돌) |
 | `product_type` | `occupied`일 때 물건 종류, 아니면 null |
 | `item` | 물건 종류 \| `empty` \| `unknown` (위 둘을 한 칸으로) |
 | `marker_id` | `occupied`일 때 본 물건 마커 ID |
 
-`{"slot_id", "state", "product_type"}`만 골라 쓰면 서버의 `apply_snapshot` 행과 같은 모양이다(한 선반 4칸만이라 24칸 전체 스냅숏은 아님). `unknown`은 "모른다"이지 "비었다"가 아니므로, 서버는 그 칸의 이전 상태를 그대로 두는 것이 맞다.
+`{"slot_id", "state", "product_type"}`만 골라 쓰면 서버의 `apply_snapshot` 행과 같은 모양이다. 한 선반의 관측은 전체 24칸 중 4칸에만 해당한다. 물품 마커가 누락되고 빈칸을 따로 확인할 수 없으면 `state=unknown`, `product_type=null`로 전송한다. 이전에 비어 있던 칸도 이번 관측이 `unknown`이면 놓기나 보충의 근거로 쓰지 않는다. 집은 뒤 해당 칸을 확인할 수 없으면 `verify_failed`로 보고한다.
 
 ## 상태 메시지 `agv/{id}/state`에 더한 것
 

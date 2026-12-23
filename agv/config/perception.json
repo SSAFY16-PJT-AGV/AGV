@@ -167,6 +167,19 @@
         24
       ]
     },
-    "slot_marker_z_below_top_mm": 18.0
+    "slot_marker_z_below_top_mm": 18.0,
+    "_arc_note": "338 mm 제작 도면 기준. 앞판과 물체 중심의 반경은 회전축 기준이며 왼쪽이 양의 각도다. 로봇의 서보 목표는 별도로 실측한다.",
+    "map_arcs": {
+      "mat_ssafy_v3@v0": [
+        {
+          "shelves": ["N01", "N02", "N03", "N04", "N05", "N06"],
+          "front_radius_mm": 145,
+          "target_radius_mm": 180,
+          "height_mm": 100,
+          "face_width_mm": 46,
+          "angles_deg": [45, 15, -15, -45]
+        }
+      ]
+    }
   }
 }

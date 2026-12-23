@@ -130,7 +130,7 @@ class TaskExecutor(object):
         self._views.append(v)
         enough = sum(1 for x in self._views if x.seen) >= self.n_looks
         if enough or self._frames >= self.max_look_frames:
-            return merge_views(self._views)
+            return merge_views(self._views, min_empty_frames=self.n_looks)
         return None
 
     def step(self, now, frame=None):
@@ -158,7 +158,7 @@ class TaskExecutor(object):
         elif self.phase == "look_before":
             v = self._before
             if v is not None:
-                what, arg = decide(t, v, self.carrying, self.layout.n)
+                what, arg = decide(t, v, self.carrying, len(self.slot_ids(t.shelf)) or self.layout.n)
                 self._note("task_decide", decision=what, detail=arg if what == "fail" else None,
                            slots=dict((k, s.state) for k, s in v.slots.items()))
                 if what == "fail":
@@ -172,10 +172,10 @@ class TaskExecutor(object):
         elif self.phase == "act":
             what, s = self._plan
             ids = self.slot_ids(t.shelf) if self.layout is not None else []
-            # 빈 칸에는 물체 마커가 없다. 놓을 방향은 이 작업에서 본 목적지 선반 기준이다.
+            # 원호형 빈칸에는 칸별 방향이 있다. 일자형 빈칸은 선반 방향을 사용한다.
             shelf_yaw = (self._before.pose or {}).get("yaw_deg")
             cmd = {"op": what, "slot": t.slot, "center_mm": list(s.center_mm),
-                   "yaw_deg": shelf_yaw if what == "place" else s.yaw_deg,
+                   "yaw_deg": shelf_yaw if what == "place" and s.yaw_deg is None else s.yaw_deg,
                    "shelf": t.shelf, "slot_id": ids[t.slot - 1] if 0 < t.slot <= len(ids) else None,
                    "item": t.item or (s.state if what == "pick" else self.carrying),
                    "shelf_yaw_deg": shelf_yaw}

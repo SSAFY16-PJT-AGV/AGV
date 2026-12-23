@@ -52,8 +52,13 @@ def _shade_face(axis, sign):
     return 0.88
 
 
-def render(cam, R_bc, t_bc, boxes, floor_gray=165.0, wall_x=None, wall_gray=150.0, rays=None):
-    """회색조 영상(float, 0~255). rays: cam.pixel_rays() 미리 계산한 것(여러 장 그릴 때)."""
+def render(cam, R_bc, t_bc, boxes, floor_gray=165.0, wall_x=None, wall_gray=150.0, rays=None,
+           with_ranges=False):
+    """회색조 영상(float, 0~255). rays는 미리 계산한 cam.pixel_rays()다.
+
+    with_ranges를 켜면 (영상, 거리)를 반환한다. 거리는 카메라에서 해당 픽셀의
+    첫 표면까지 단위 광선을 따라 잰 mm다. 닿은 곳이 없는 픽셀은 +inf다.
+    """
     if rays is None:
         rays = cam.pixel_rays()
     h, w = rays.shape[:2]
@@ -123,7 +128,8 @@ def render(cam, R_bc, t_bc, boxes, floor_gray=165.0, wall_x=None, wall_gray=150.
                 fv[ins] = np.where(cells[row[ins], col[ins]] > 0, 235.0, 22.0)
             val[fi] = fv
         img[idx] = val
-    return img.reshape(h, w)
+    image = img.reshape(h, w)
+    return (image, best_t.reshape(h, w)) if with_ranges else image
 
 
 def finish(img, rng, gain=1.0, noise=3.0, blur=0.7, gradient=0.0):
@@ -139,54 +145,76 @@ def finish(img, rng, gain=1.0, noise=3.0, blur=0.7, gradient=0.0):
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def front_distance(cfg, layout, shelf_id):
+    """Nominal shelf origin measured from the chassis, with its pan pivot aligned."""
+    arc = layout.arc(shelf_id)
+    if arc is None:
+        return layout.front_x
+    return cfg["robot_geom"]["s1_axis_x_mm"] + arc.front_radius_mm
+
+
 def build_shelf_scene(cfg, layout, shelf_pose, contents, shelf_id_ids=None, apron_mm=35.0, shelf_id=None):
     """선반 + 박스 장면.
 
     shelf_pose: (x, y, yaw_deg) 선반 원점(앞 모서리 가운데, 윗면 높이)의 몸체 좌표.
     contents: {slot: {"type", "marker_id", "setback", "dy", "yaw"}}  없는 칸은 빈 칸.
+    setback, dy, yaw는 각 칸의 앞면 기준이다. 원호형은 setback 생략 시 도면의 물체 중심을 쓴다.
     shelf_id: 어느 선반의 칸 마커를 붙일지(없으면 첫 선반). shelf_id_ids로 마커 id를 직접 줄 수도 있다.
     반환: (boxes, truth). truth: {"slots": {k: {...}}, "shelf": {...}}
     """
     sx, sy, syaw = shelf_pose
     Rs = rot_z(syaw)
-    org = np.array([sx, sy, layout.height])
-    ids = shelf_id_ids or layout.shelves[shelf_id or sorted(layout.shelves)[0]]
-    width = layout.n * layout.slot_w + 40.0
-    # 선반 윗판 + 앞판(두께 apron_mm). 앞면에 칸 마커
-    marks = []
-    for k in range(1, layout.n + 1):
-        u = -layout.slot_y(k)
+    sid = shelf_id or sorted(layout.shelves)[0]
+    ids = shelf_id_ids or layout.shelves[sid]
+    arc = layout.arc(sid)
+    height = arc.height_mm if arc else layout.height
+    org = np.array([sx, sy, height])
+    frames = [layout.frame(sid, k) for k in range(1, len(layout.shelves[sid]) + 1)]
+    if arc:
+        # 원호는 각 칸의 앞판을 개별 면으로 그린다. 받침과 상판은 한 블록으로 근사한다.
+        boxes = []
+        for i, face in enumerate(frames):
+            x, y = face.point(layout.depth / 2.)
+            slab_c = org + Rs.dot([x, y, -height / 2.])
+            marks = [(ids[i], 0., height / 2. - layout.marker_below, layout.marker_size)]
+            boxes.append(Box(slab_c, syaw + face.yaw_deg, (layout.depth, arc.face_width_mm, height),
+                             225., marks, tag="shelf"))
+    else:
+        width = len(frames) * layout.slot_w + 40.0
         v = apron_mm / 2.0 - layout.marker_below
-        marks.append((ids[k - 1], u, v, layout.marker_size))
-    slab_c = org + Rs.dot([layout.depth / 2.0, 0, -apron_mm / 2.0])
-    boxes = [Box(slab_c, syaw, (layout.depth, width, apron_mm), 225.0, marks, tag="shelf")]
-    # 다리 4개(시야 참고용)
-    for lx in (8.0, layout.depth - 8.0):
-        for ly in (width / 2.0 - 8.0, -width / 2.0 + 8.0):
-            lc = org + Rs.dot([lx, ly, -(layout.height - apron_mm) / 2.0 - apron_mm])
-            boxes.append(Box(lc, syaw, (12.0, 12.0, layout.height - apron_mm), 90.0, tag="leg"))
+        marks = [(ids[i], -face.y, v, layout.marker_size) for i, face in enumerate(frames)]
+        slab_c = org + Rs.dot([layout.depth / 2.0, 0, -apron_mm / 2.0])
+        boxes = [Box(slab_c, syaw, (layout.depth, width, apron_mm), 225.0, marks, tag="shelf")]
+        for lx in (8.0, layout.depth - 8.0):
+            for ly in (width / 2.0 - 8.0, -width / 2.0 + 8.0):
+                lc = org + Rs.dot([lx, ly, -(height - apron_mm) / 2.0 - apron_mm])
+                boxes.append(Box(lc, syaw, (12.0, 12.0, height - apron_mm), 90.0, tag="leg"))
     truth = {"shelf": {"x": sx, "y": sy, "yaw": syaw}, "slots": {}}
-    for k in range(1, layout.n + 1):
+    for k, face in enumerate(frames, 1):
         c = contents.get(k)
         if not c:
             truth["slots"][k] = {"state": "empty"}
             continue
         mid = c["marker_id"]
         name, size, gz = layout.objects[mid]
-        loc = np.array([c.get("setback", 0.0) + size[0] / 2.0, layout.slot_y(k) + c.get("dy", 0.0),
-                        size[2] / 2.0])
-        ctr = org + Rs.dot(loc)
-        yaw = syaw + c.get("yaw", 0.0)
+        depth = (arc.target_radius_mm - arc.front_radius_mm if arc and "setback" not in c
+                 else c.get("setback", 0.) + size[0] / 2.)
+        x, y = face.point(depth, c.get("dy", 0.))
+        ctr = org + Rs.dot([x, y, size[2] / 2.])
+        yaw = syaw + face.yaw_deg + c.get("yaw", 0.0)
         boxes.append(Box(ctr, yaw, size, 150.0, [(mid, 0.0, 0.0, layout.marker_size)], tag="box%d" % k))
         truth["slots"][k] = {"state": name, "marker_id": mid,
-                             "center_mm": [float(ctr[0]), float(ctr[1]), float(layout.height + gz)],
+                             "center_mm": [float(ctr[0]), float(ctr[1]), float(height + gz)],
                              "yaw_deg": float(yaw)}
     return boxes, truth
 
 
-def random_case(rng, cfg, layout, stop_xy_mm=20.0, stop_yaw_deg=5.0, p_empty=0.35):
+def random_case(rng, cfg, layout, stop_xy_mm=20.0, stop_yaw_deg=5.0, p_empty=0.35, shelf_id=None):
     """정차 오차와 칸 내용을 무작위로 뽑는다."""
-    shelf_pose = (layout.front_x + rng.uniform(-stop_xy_mm, stop_xy_mm),
+    sid = shelf_id or sorted(layout.shelves)[0]
+    arc = layout.arc(sid)
+    width = arc.face_width_mm if arc else layout.slot_w
+    shelf_pose = (front_distance(cfg, layout, sid) + rng.uniform(-stop_xy_mm, stop_xy_mm),
                   rng.uniform(-stop_xy_mm, stop_xy_mm),
                   rng.uniform(-stop_yaw_deg, stop_yaw_deg))
     types = {}
@@ -194,27 +222,31 @@ def random_case(rng, cfg, layout, stop_xy_mm=20.0, stop_yaw_deg=5.0, p_empty=0.3
         types.setdefault(name, []).append(mid)
     names = sorted(types)
     contents = {}
-    for k in range(1, layout.n + 1):
+    for k in range(1, len(layout.shelves[sid]) + 1):
         if rng.uniform() < p_empty:
             continue
         name = names[rng.randint(len(names))]
         mid = types[name][rng.randint(len(types[name]))]
         size = layout.objects[mid][1]
-        slack = max(0.0, (layout.slot_w - size[1]) / 2.0 - 3.0)
+        slack = max(0.0, (width - size[1]) / 2.0 - 3.0)
         contents[k] = {"marker_id": mid, "setback": rng.uniform(0, layout.max_setback),
                        "dy": rng.uniform(-slack, slack) * 0.7, "yaw": rng.uniform(-8, 8)}
     return shelf_pose, contents
 
 
-def render_case(cfg, cam, layout, shelf_pose, contents, servo_angles, rng, rays=None, light=None, shelf_id=None):
-    """한 장면을 그려 (영상 uint8, truth)를 돌려준다. light: finish()에 넘길 값."""
+def render_case(cfg, cam, layout, shelf_pose, contents, servo_angles, rng, rays=None, light=None, shelf_id=None,
+                with_ranges=False):
+    """(영상 uint8, 정답)을 반환한다. with_ranges를 켜면 같은 장면의 거리를 세 번째로 반환한다."""
     R_bc, t_bc = camera_to_body(cfg["robot_geom"], servo_angles)
     boxes, truth = build_shelf_scene(cfg, layout, shelf_pose, contents, shelf_id=shelf_id)
     truth["shelf"]["id"] = shelf_id or sorted(layout.shelves)[0]
-    raw = render(cam, R_bc, t_bc, boxes, wall_x=layout.front_x + layout.depth + 250.0, rays=rays)
+    raw = render(cam, R_bc, t_bc, boxes, wall_x=layout.front_x + layout.depth + 250.0, rays=rays,
+                 with_ranges=with_ranges)
+    if with_ranges:
+        raw, ranges_mm = raw
     light = light or {}
     img = finish(raw, rng, **light)
-    return img, truth
+    return (img, truth, ranges_mm) if with_ranges else (img, truth)
 
 
 def compare(result, truth):
