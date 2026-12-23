@@ -90,6 +90,13 @@ class OnboardServerOwner:
     def run_stage(self, name, cmd, sample):
         return self._call('run_stage', name, cmd, sample)
 
+    @property
+    def direct_command(self):
+        return self._controller is not None and callable(getattr(self._controller, 'run_command', None))
+
+    def run_command(self, cmd, sample):
+        return self._call('run_command', cmd, sample)
+
     def close(self):
         with self._condition:
             self._closing = True

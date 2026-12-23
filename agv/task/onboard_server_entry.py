@@ -117,6 +117,59 @@ def run_arc_server(argv, robot, calibration, observe_target, permitted, *, enabl
     return run_server_with_owner(explore.main, args, OnboardServerOwner(open_bus, build))
 
 
+def run_carry_server(argv, carry_path, shelf_path, gripper_factory, evidence,
+                     loaded_ok, permitted, calibration, *, enabled=False):
+    """Wire the taught routes to the physical-1 task server under one bus owner.
+
+    The site must supply a commissioned gripper, independent evidence and a
+    live payload monitor. This function does not itself start any arm motion.
+    """
+    import json
+    if enabled is not True:
+        raise RuntimeError('carry shelf motion is disabled')
+    if (not isinstance(calibration, dict) or calibration.get('robot') != 'physical-1' or
+            calibration.get('loaded_paths_verified') is not True or
+            type(calibration.get('camera_min')) is not int or
+            not 754 <= calibration['camera_min'] <= 758 or
+            not all(callable(f) for f in (gripper_factory, evidence, loaded_ok, permitted)) or
+            permitted() is not True):
+        raise ValueError('commissioned loaded path and site interfaces required')
+    from .. import arm, explore
+    from ..tools.teach_shelf import load_sdk
+    from .carry_servo import CarryServoController
+    from .field_owner import port_holders
+    from .servo_init_controller import SDKAdapter
+    with open(carry_path, encoding='utf-8') as f:
+        carry = json.load(f)
+    with open(shelf_path, encoding='utf-8') as f:
+        shelves = json.load(f)
+    args = list(argv)
+    if any(a.split('=')[0] in ('--config', '--robot', '--mode', '--no-arm') for a in args):
+        raise ValueError('robot and mode are selected by the carry server')
+    args.extend(['--mode', 'serve', '--robot', 'physical-1', '--tasks'])
+    scs = load_sdk()
+
+    def open_bus():
+        if port_holders(arm.DEVICE):
+            raise RuntimeError('servo bus busy')
+        return open_physical_port(scs, arm.DEVICE)
+
+    def build(port, stop):
+        expected = '/proc/%d/fd/%d' % (os.getpid(), port.port.ser.fileno())
+
+        def live():
+            return permitted() is True and port_holders(arm.DEVICE) == [expected]
+
+        sdk = SerializedSDK(SDKAdapter(scs.PacketHandler(1), port.port))
+        if not live() or sdk.verify_codec().get('ok') is not True:
+            raise RuntimeError('servo ownership or codec unverified')
+        gripper = gripper_factory(sdk, stop, live)
+        return CarryServoController(sdk, stop, carry, shelves, gripper, evidence,
+                                    loaded_ok, live, calibration['camera_min'])
+
+    return run_server_with_owner(explore.main, args, OnboardServerOwner(open_bus, build))
+
+
 def main(argv=None):
     raise RuntimeError('Physical controller disabled pending measured calibration and supervised checks')
 

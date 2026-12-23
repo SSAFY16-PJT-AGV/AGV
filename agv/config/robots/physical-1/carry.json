@@ -1,0 +1,15 @@
+{
+  "format": "carry_pose.v1", "action": "carry", "robot": "physical-1", "scope": "robot",
+  "axis_order": [1, 2, 3, 5],
+  "ticks": {"1": 514, "2": 570, "3": 496, "4": null, "5": 514},
+  "degrees": {"1": 0.4, "2": 12.3, "3": -3.4, "4": null, "5": 0.4},
+  "drive_verified": false, "source": "current_stationary_feedback", "axis_4": "unspecified",
+  "measurement": {
+    "clock_untrusted": true, "method": "median_of_3_stationary_readings",
+    "samples": [
+      {"1": 514, "2": 570, "3": 495, "5": 514},
+      {"1": 514, "2": 570, "3": 496, "5": 514},
+      {"1": 514, "2": 570, "3": 496, "5": 514}
+    ]
+  }
+}
