@@ -44,11 +44,13 @@ X자 교차 처리
     재개할 때 다시 묻는다(V자도 같음).
 
 스퍼 끝에 주차 (이동 정책)
+    recover.park_at_turn을 쓰는 차량은 충전소 외의 T자 회전이 끝난 자리에 정차하고,
+    다음 주문에서 후진 없이 바로 본선 복귀 회전을 한다. 나머지는 아래의 선 끝 주차를 쓴다.
     pop_stop()이 {type: enter_spur, via, pos, side}를 주면 스퍼로 들어간다. via가 tee(옆으로 뻗은 스퍼를
     지나는 중)면 차체 가운데가 갈림 지점 J(pos)에 올 때까지 가서 스퍼 쪽으로 제자리 회전해 스퍼를 탄다.
-    via가 split이면 이미 스퍼 쪽 가지를 고른 것이다. 선 끝이 보이면 정책의 spur_arrived()를 불러, 도착이면
-    되돌아 나오는 대신 차체 가운데가 선 끝에서 recover.park_back_mm 앞에 올 때까지 곧게 더 가서 선다
-    (state "park" -> 대기 또는 끝). 대기 중 resume()하면 후진으로 J까지 돌아와 반대쪽으로 회전해 본선을
+    via가 split이면 이미 스퍼 쪽 가지를 고른 것이다. spur_target()으로 목표를 조회하고, 선 끝의 이동과 지도
+    거리를 확인한 뒤 끝에서 recover.park_back_mm 앞에 선다. 정차 검증을 마친 뒤에만 spur_arrived()로 도착을
+    확정한다(state "park" -> 대기 또는 끝). 대기 중 resume()하면 후진으로 J까지 돌아와 반대쪽으로 회전해 본선을
     다시 타고, 정책의 spur_exited()를 부른다.
 
 유턴 (이동 정책)
@@ -73,7 +75,9 @@ import json
 import cv2
 import numpy as np
 
-from .linecam import Follower, JunctionTracker, PatchTracker, TeeTracker, analyze
+from . import docking, tee_approach, tee_passage
+from .linecam import (Follower, JunctionTracker, MappingJunctionTracker, PatchTracker,
+                      RouteFork, TeeTracker, analyze)
 from .speedcal import SpeedCal
 from .topo import Explorer
 
@@ -195,9 +199,18 @@ RECOVER_DEFAULT = {
     "pivot_speed": 0.22,     # 제자리 회전 모터 명령
     "pivot_center": 0.15,    # 선이 화면 가운데에서 이 비율 안이면 회전 끝
     "pivot_timeout_s": 8.0,
+    "dock_center_frac": .025,  # control-row lateral error / image width
+    "dock_skew_frac": .025,    # x drift over 20% of the image height / width
+    "dock_yaw_deg": 3.,        # used only with a measured floor projection
+    "dock_offset_mm": 10.,
+    "dock_settle_s": .10,
+    "dock_frame_timeout_s": .20,
+    "park_timeout_s": 3.,
+    "park_sticker": False,     # require a unique centered floor sticker at rest
     "suppress_mm": 40,       # 다시 따라가기 시작한 뒤 이 거리 동안 갈림길 판정 쉼
     "park_back_mm": 20,      # 스퍼 끝 주차: 차체 가운데를 선 끝에서 이만큼 앞에 세움
     "park_speed": 0.18,      # 선 끝을 본 뒤 주차 자리까지 곧게 갈 때 모터 명령
+    "spur_approach_speed": 0.22,  # 목표 패치에서 T자 회전 지점까지의 전진 모터 명령 상한
 }
 
 
@@ -234,11 +247,17 @@ class ExploreRunner(object):
         # 탐색 중에는 관측 하나가 영구적인 지도 노드가 된다. 기존 지도 위
         # Navigator 주행과 수동 관측에는 탐색용 판정을 적용하지 않는다.
         mapping = mode == "drive" and isinstance(self.ex, Explorer)
-        self.junc = JunctionTracker(cfg, mapping=mapping)
+        self.junc = MappingJunctionTracker(cfg) if mapping else JunctionTracker(cfg)
+        self._route_fork = RouteFork(cfg)
+        self._fork_frame = False
+        self._fork_view = None
         self.tee = TeeTracker(cfg)
+        self._passage = None
         self.v_plan = None          # 급한 가지로 들어갈 계획 {stop, side}
         self.vee_mute_until = -1e9  # 급한 가지를 판정한 뒤 J를 지날 때까지 갈림길 판정 쉼
         self.follow = Follower(cfg, mapping=mapping)
+        self._through_visit = None
+        self.steering_trace = None
         g = cfg.get("geom", {})
         self.ctrl_ahead = float(g.get("ctrl_ahead_mm", 0.0))
         self.patch_ahead = float(g.get("patch_ahead_mm", 0.0))
@@ -256,7 +275,7 @@ class ExploreRunner(object):
         self._passing_tee = None    # 패치 위 T자와 겹치는 두 줄 (곁가지 방향, T자 확정 여부)
         self.state = "follow"       # follow | reverse | pivot | hold | park
         self._park = None           # 주차하러 가는 중 {target, j, side, res}
-        self._parked = None         # 스퍼 끝에 서 있음 {j, side} (재개하면 후진해 나옴)
+        self._parked = None         # {j, side, at_turn} 회전 지점에 남은 경우 후진 생략
         self.hold_reason = None
         self._stop_req = None       # 이동 정책이 요청한 정지 {pos, reason, hold, node}
         self._unstarted_disconnect_guard = None
@@ -264,6 +283,9 @@ class ExploreRunner(object):
         self._resume_vee = None     # V자 앞에서 대기 중이면 그 판정
         self.rc = dict(RECOVER_DEFAULT)
         self.rc.update(cfg.get("recover", {}))
+        self._floor = docking.floor_projection(cfg)
+        self._dock = None
+        self._dock_fault = False
         self._end_n = 0
         self._end_odo = None
         self._end_lost = False
@@ -342,7 +364,11 @@ class ExploreRunner(object):
         elif ev["type"] == "cross":
             self.ex.on_cross(p)
         elif ev["type"] == "tee":
-            self.ex.on_tee(p, side=ev["fields"].get("side"))
+            side = ev["fields"].get("side")
+            if "sighting" in ev:
+                self.ex.on_tee(p, side=side, sighting=ev["sighting"])
+            else:
+                self.ex.on_tee(p, side=side)
         elif ev["type"] == "dead_end":
             if ev["fields"]["ref_kind"] == "split":
                 self.ex.on_dead_end(ev["fields"]["side"], p)
@@ -390,12 +416,16 @@ class ExploreRunner(object):
 
     def _enter_spur(self, req):
         self._stop_req = None           # 스퍼를 못 찾을 때를 대비한 정지는 취소
+        self._end_n, self._end_odo, self._end_lost = 0, None, False
+        self._dock = None
         side, j = req["side"], req["pos"]
         self.log.log("note", self._odo(), msg="spur_enter", via=req.get("via"), side=side,
                      j=round(j, 1), late_mm=round(max(0.0, self.odo - j), 1))
         if req.get("via") == "tee":
             self.v_plan = {"stop": j, "side": side, "kind": "spur_in"}
             self.decision = {"pos": j, "side": side, "kind": "spur", "seq": None}
+            if self.rc.get("park_at_turn") and self.ex.m.nodes[req["node"]]["purpose"] != "charging":
+                self.decision["at_turn"] = req["node"]
             self.vee_mute_until = j + 120.0     # 회전 전까지 갈림길 판정 쉼
 
     def _start_uturn(self, side, prefer=None):
@@ -407,48 +437,164 @@ class ExploreRunner(object):
                      "prefer": prefer}
         self.log.log("note", self._odo(), msg="uturn_pivot", dir=side, prefer=prefer)
 
-    def _start_park(self, d, res):
-        first = self._end_odo if self._end_odo is not None else self.odo
-        end_pos = first + self.ctrl_ahead
-        if self._end_lost and self.odo - first < 5.0:
-            # 선 끝이 조향 줄을 지나는 모습 없이 선을 통째로 놓침(비스듬히 들어가 옆으로 빠짐 등):
-            # 선 끝은 이미 화면 아래보다 가깝다. 그 자리에 선다
-            end_pos = self.odo + self.rc["park_back_mm"]
-        self.state = "park"
-        self._park = {"target": end_pos - self.rc["park_back_mm"], "j": d["pos"], "side": d["side"],
-                      "res": res, "t": 0.0}
-        self.decision = None
-        self._end_n = 0
-        self.log.log("note", self._odo(), msg="spur_end_seen", side=d["side"],
-                     spur_mm=round(end_pos - d["pos"], 1), map_spur_mm=res.get("spur_mm"),
-                     park_at=round(self._park["target"], 1))
+    def _reject_dock(self, detail, **observations):
+        """Latch the route's existing fault stop without acknowledging a shelf."""
+        self._dock_fault = True
+        self._end_lost = True
+        self._dock = self._park = self._parked = None
+        self.decision = self.v_plan = self.search_side = None
+        self.last_cmd = (0.0, 0.0)
+        self.log.log("note", self._odo(), msg="dock_unconfirmed", detail=detail, **observations)
+        self.ex.on_gap()
+        self._do_stop({"reason": "line_lost", "hold": bool(getattr(self.ex, "hold_at_end", False)
+                                                          or self.route_observations is not None)})
+        return 0.0, 0.0
 
-    def _step_park(self, an, dt):
-        """선 끝을 본 뒤 곧게 조금 더 가서 선다(스퍼 끝 주차)."""
+    def _split_target(self):
+        if self.decision and self.decision.get("kind") == "split":
+            return getattr(self.ex, "spur_target", lambda: None)()
+
+    def _fresh_dock_frame(self, dt):
+        # explore.py caps dt at 0.2, so equality can hide a longer delay.
+        return 0. < dt < min(self.rc["dock_frame_timeout_s"], .2)
+
+    def _approach_end(self, an, dt):
+        """Keep observing the tip during the post-turn junction mute window."""
+        if not self._fresh_dock_frame(dt):
+            return self._reject_dock("stale_frame")
+        track, d = self._dock, self.decision
+        res = self.ex.spur_target()
+        if not d or not res or not res.get("spur_mm") or self.ctrl_ahead <= 0:
+            return self._reject_dock("missing_geometry")
+        length = res["spur_mm"]
+        if self.odo-d["pos"] >= length-self.rc["park_back_mm"]:
+            return self._reject_dock("no_end_in_range")
+        self.t += dt
+        state = track.update(an, self.odo)
+        if state == "lost":
+            return self._reject_dock("stem_lost")
+        if state == "passed" or (state == "near" and track.progress
+                                  and track.near >= max(2, self.rc["end_frames"])):
+            return self._start_park(d, res)
+        # Avoid accelerating as the visible stem shortens. Preserve the
+        # steering direction, never search or coast after losing the stem.
+        x = track.last.x
+        if state == "track":
+            x = docking.stripe(an, an.ctrl_idx).x
+            if d["kind"] == "split":
+                x += 1.5*(x-track.last.x)
+        self.follow.last_x = x
+        v = self.rc["park_speed"]
+        turn = max(-v, min(v, self.cfg["follow"]["kp"]*(2.*x/an.w-1.)))
+        self._integrate(v+turn, v-turn, dt)
+        return v+turn, v-turn
+
+    def _start_park(self, d, res):
+        crossing = self._dock.crossing
+        self._end_odo, self._end_lost = crossing, False
+        end_pos = crossing + self.ctrl_ahead
+        length = res["spur_mm"]
+        # A curved fork has no axle-on-junction pivot. Its split onset
+        # is projected straight ahead, so the along-branch distance can
+        # be shorter by part of the camera lookahead. Never extend travel.
+        early = .35*length
+        if d["kind"] == "split":
+            early = max(early, min(.5*length, .5*self.ctrl_ahead))
+        if not -early <= end_pos-d["pos"]-length <= .35*length:
+            return self._reject_dock("end_out_of_range")
+        # Never extend travel on the strength of the map alone.
+        target = min(end_pos, d["pos"]+length) - self.rc["park_back_mm"]
+        if target < self.odo:
+            return self._reject_dock("past_target")
+        self.state = "park"
+        self._park = {"target": target, "j": d["pos"], "side": d["side"], "res": res,
+                      "t": 0., "stopped": 0, "still": 0., "last": self._dock.last}
+        self.decision = self._dock = None
+        self._end_n = 0
+        self.last_cmd = (0., 0.)
+        self.log.log("note", self._odo(), msg="spur_end_seen", side=d["side"],
+                     spur_mm=round(end_pos-d["pos"], 1), map_spur_mm=length, park_at=round(target, 1))
+        return 0., 0.
+
+    def _step_park(self, an, dt, frame):
+        """A verified end may leave the camera's field during the final crawl."""
         k = self._park
         k["t"] += dt
         self.t += dt
-        if self.odo >= k["target"] or k["t"] > 3.0:
-            res = k["res"]
-            self._parked = {"j": k["j"], "side": k["side"]}
-            self._park = None
-            self.log.log("note", self._odo(), msg="spur_parked", node=res.get("node"))
-            self._do_stop({"reason": res["reason"], "hold": res["hold"], "node": res.get("node")})
-            return 0.0, 0.0
-        v = self.rc["park_speed"]
-        # 아직 보이는 스퍼 선(아래쪽 줄)으로 방향을 맞추고, 선이 다 지나가면 곧게 간다
-        x = self.follow.target(an, None, self.junc.lw)
-        turn = 0.0
-        if x is not None:
-            l, r = self.follow.command(x, an.w, dt)
-            turn = max(-v, min(v, (l - r) / 2.0))
-        left, right = v + turn, v - turn
-        self._integrate(left, right, dt)
-        return left, right
+        if k["t"] > self.rc["park_timeout_s"]:
+            return self._reject_dock("park_timeout")
+        if not self._fresh_dock_frame(dt):
+            return self._reject_dock("stale_frame")
+        if self.ex.spur_target() != k["res"]:
+            return self._reject_dock("goal_changed")
+        if k.get("at_turn"):
+            # Once braked, observe settling only. Never resume a line search.
+            if "still" in k:
+                image = self.stall.prev
+                if image is None or not 5. < float(image.mean()) < 250.:
+                    return self._reject_dock("invalid_stop_image")
+                if "scene" not in k or np.abs(image-k["scene"]).mean() > 2.:
+                    k.update(scene=image, still=0., stopped=1)
+                else:
+                    k["still"] += dt
+                    k["stopped"] += 1
+                if k["stopped"] < 3 or k["still"] < self.rc["dock_settle_s"]:
+                    return 0., 0.
+            return self._finish_park(k)
+        # Do not transfer tracking to an unrelated line after the end.
+        if any(an.raw):
+            base = docking.stripe(an, len(an.rows)-1)
+            if self.odo >= k["target"] or any(an.raw[:an.ctrl_idx+1]):
+                return self._reject_dock("conflicting_line")
+            if not docking.retreating_tip(an, k["last"]):
+                if not docking.connected(k["last"], base) or abs(base.x-an.w*.5) > .075*an.w:
+                    return self._reject_dock("conflicting_line")
+                k["last"] = base
+            if self.odo-self._end_odo > self.ctrl_ahead*.5:
+                return self._reject_dock("stationary_tip")
+        else:
+            k["last"] = None
+        if self.odo < k["target"]:
+            speed = self.rc["park_speed"]
+            self._integrate(speed, speed, dt)
+            return speed, speed
+        self.last_cmd = (0., 0.)
+        image = self.stall.prev
+        if image is None or not 5. < float(image.mean()) < 250.:
+            return self._reject_dock("invalid_stop_image")
+        if "scene" in k and np.abs(image-k["scene"]).mean() > 2.:
+            k["stopped"] = 0
+            k["still"] = 0.
+        k["scene"] = image
+        if k["stopped"]:
+            # Only frames after a zero command contribute to the settling time.
+            if self.rc["park_sticker"]:
+                mark = docking.red_square(frame)
+                if (not mark or abs(mark[0]-.5) > .075 or
+                        ("mark" in k and max(abs(a-b) for a, b in zip(mark, k["mark"])) > .01)):
+                    return self._reject_dock("sticker_unverified")
+                k["mark"] = mark
+            k["still"] += dt
+        k["stopped"] += 1
+        if k["stopped"] < 3 or k["still"] < self.rc["dock_settle_s"]:
+            return 0., 0.
+        return self._finish_park(k)
+
+    def _finish_park(self, k):
+        res = self.ex.spur_arrived(k["side"])
+        self._parked = {"j": k["j"], "side": k["side"]}
+        if k.get("at_turn"):
+            self._parked["at_turn"] = True
+        self._park = None
+        self.log.log("note", self._odo(), msg="spur_parked", node=res["node"])
+        self._do_stop(res)
+        return 0., 0.
 
     def _exit_spur(self):
-        """스퍼 끝에서 후진해 갈림 지점으로 돌아와, 들어올 때 반대쪽으로 돌아 본선을 탄다."""
+        """선반으로 전진한 경우에만 후진해서 갈림 지점으로 돌아온다."""
         pk, self._parked = self._parked, None
+        if pk.get("at_turn"):
+            return self._start_exit_pivot(pk["side"], "spur_out")
         self.state = "reverse"
         self._rev = {"target": pk["j"] - self.rc["back_extra_mm"], "side": pk["side"], "t": 0.0,
                      "kind": "spur_out",
@@ -487,7 +633,7 @@ class ExploreRunner(object):
 
     def resume(self):
         """대기를 풀고 다시 따라간다. 대기 중이 아니면 False."""
-        if self.state != "hold" or self.finished:
+        if self.state != "hold" or self.finished or self._dock_fault:
             return False
         if self._parked is not None:
             hook = getattr(self.ex, "resumed", None)
@@ -574,6 +720,7 @@ class ExploreRunner(object):
     # ---------- 한 스텝 ----------
     def step(self, frame, dt):
         """Fence a newly resumed plan before returning its first motor output."""
+        self.steering_trace = None
         guard = self._unstarted_disconnect_guard
         if guard is not None and guard():
             self.cancel_unstarted_motion("link_lost")
@@ -593,12 +740,18 @@ class ExploreRunner(object):
             return 0.0, 0.0
         was_pivot = self.state == "pivot"
         boost = self.stall.update(frame, self._sent) if self.mode != "passive" else 1.0
+        left, right = self._step(frame, dt)
+        if (self.steering_trace and (self.steering_trace["uncertain"] or self._approaching_spur())
+                or self._dock is not None or self.state == "park"
+                or (was_pivot and (self._piv.get("braking") or self._piv.get("axle")))):
+            # A stall observed on the previous command must not override
+            # the new command's deliberate reduction in steering effort.
+            boost = 1.0
         if self.stall.stalled and not self._stall_logged and boost >= 1.2:
             self._stall_logged = True
             self.log.log("note", self._odo(), msg="stall_boost", boost=round(boost, 2), cmd=[round(v, 2) for v in self._sent])
         elif not self.stall.stalled:
             self._stall_logged = False
-        left, right = self._step(frame, dt)
         # 이번 명령이 제자리 회전인지(막다른 길 복귀 회전, 라인 찾기 회전): 회전 궤도폭을 따로 추정함
         pivot = was_pivot or (self.search_side is not None and self.lost_s > 0)
         if self.mode != "passive":
@@ -620,6 +773,14 @@ class ExploreRunner(object):
             self.log.clock(), self.odo, self.yaw_mm, self.pivot_yaw_mm, self.state[0]))
 
     def _step(self, frame, dt):
+        # Only consecutive frames on the same mapped visit may be paired.
+        departure = getattr(self.ex, "departure", None)
+        if self.state != "follow" or departure is not None or self._dock is not None or not 0 < dt < .2:
+            self.patch.interrupt()
+        if self._route_fork.visit and (not self._fork_frame or not 0 < dt < .2):
+            self._route_fork.reset()
+        self._fork_frame = False
+        prior, self._passage = self._passage, None
         an = analyze(frame, self.cfg)
         self.last_an = an
         if self.state == "hold":
@@ -636,21 +797,56 @@ class ExploreRunner(object):
                 self.speed_mm_s = self.cal.k
                 self.log.log("note", self._odo(), msg="speed_cal", color=self.patch.active, **res)
         if self.state == "park":
-            return self._step_park(an, dt)
+            return self._step_park(an, dt, frame)
         if self.state == "reverse":
             return self._step_reverse(an, dt)
         if self.state == "pivot":
             return self._step_pivot(an, dt)
-        departure = getattr(self.ex, "departure", None)
         if departure is not None:
             return departure.step(self, an, dt, frame)
-        if self.odo < self.suppress_until:
+        d = self.decision
+        split = self._split_target()
+        if split and self._dock is None:
+            if not self._fresh_dock_frame(dt):
+                return self._reject_dock("stale_frame")
+            if not split.get("spur_mm") or self.ctrl_ahead <= 0:
+                return self._reject_dock("missing_geometry")
+            if self.odo-d["pos"] >= split["spur_mm"]-self.rc["park_back_mm"]:
+                return self._reject_dock("no_end_in_range")
+        if (split and self._dock is None and self.v_plan is None
+                and self.odo >= d["pos"]-.6*self.ctrl_ahead):
+            # A spur entered through a fork has no separate pivot state.
+            center = docking.stripe(an, an.ctrl_idx)
+            near = docking.stripe(an, len(an.rows)-1)
+            if (center and near and abs(center.x-.5*an.w) < .10*an.w
+                    and abs(center.x-near.x) <= .045*an.w):
+                self._dock = docking.EndTrack()
+        if self._dock is not None:
+            return self._approach_end(an, dt)
+        suppressed = self.odo < self.suppress_until
+        expected_patch = getattr(self.ex, "expected_patch", None)
+        visit = None
+        if (expected_patch and self.mode == "drive" and self.state == "follow"
+                and self.patch.active is None and not suppressed and self._fresh_dock_frame(dt)
+                and not (self.choice or self.crossing or self.v_plan or self._stop_req
+                         or self.pending or self.search_side or self._through_visit)):
+            visit = expected_patch()
+        color = self.patch.update(an, visit)
+        if color:
+            self._emit(self._ev("patch", self._ago(self.cfg["patch"]["on_frames"]), self.patch_ahead,
+                                color=color))
+        expected = getattr(self.ex, "expected_fork", None)
+        fork_visit = None
+        if (expected and self.mode == "drive" and not suppressed and not self.choice
+                and not (self.crossing or self.v_plan or self._stop_req or self.patch.active
+                         or self._through_visit or self._passing_tee or self.pending or self.search_side)
+                and self.tee.armed and self.odo >= self.vee_mute_until and 0 < dt < .2):
+            fork_visit = expected()
+        active_fork = self.junc.in_split and (self.junc.last_onset or {}).get("route_side")
+        self._fork_view = self._route_fork.measure(an) if active_fork or fork_visit else an
+        jevents = self.junc.update(self._fork_view, self.follow.last_x)
+        if suppressed:
             # 막 되돌아 나와 다시 따라가기 시작함: 방금 지난 갈림길·스퍼를 다시 잡지 않는다
-            color = self.patch.update(an)
-            if color:
-                self._emit(self._ev("patch", self._ago(self.cfg["patch"]["on_frames"]), self.patch_ahead,
-                                    color=color))
-            self.junc.update(an, self.follow.last_x)
             # 유턴 직후 선택할 갈래의 시작점이 억제 구간 안에 있을 수 있다.
             # 판정은 버리되 억제 종료 후에도 두 띠가 계속 벌어지는지 확인한다.
             pivot = getattr(self, "_piv", None)
@@ -661,23 +857,82 @@ class ExploreRunner(object):
                 return 0.0, 0.0
             return self._drive(an, dt)
 
-        color = self.patch.update(an)
-        if color:
-            self._emit(self._ev("patch", self._ago(self.cfg["patch"]["on_frames"]), self.patch_ahead,
-                                color=color))
-
-        jevents = self.junc.update(an, self.follow.last_x)
-        tee = self.tee.update(an, self.follow.last_x, self.junc.lw)
+        approach = getattr(self.ex, "spur", None)
+        expected_side = approach["side"] if approach and approach["state"] == "armed" else None
+        confirmed_patch = None
+        if (expected_side and self.pending is None and self.mode != "passive"
+                and (self._stop_req or {}).get("type") == "spur_deadline"
+                and self.odo < self._stop_req["pos"] and self.patch.active is not None):
+            if self.ex.confirmed_spur_patch(self.patch.active) and self.patch.supports_active(an):
+                confirmed_patch = self.patch.active
+        # The map and live patch identify the turn. Independently time the
+        # branch crossing so a fleeting T shape need not be classified twice.
+        passage = reference = None
+        calibrated = self.cfg.get("geom", {}).get("tee_patch_length_mm") is not None
+        strong_patch = (confirmed_patch is not None and
+                        an.patch_fracs.get(confirmed_patch, 0.) >= self.cfg["patch"]["on_frac"])
+        printed = self.patch.approach_region(an) if confirmed_patch and not strong_patch else None
+        if ((strong_patch or printed is not None) and self.tee.armed and calibrated
+                and not (self.crossing or self.choice or self.v_plan)
+                and self._fresh_dock_frame(dt)):
+            visit = self.ex.mapped_spur_visit(confirmed_patch)
+            if visit and visit["side"] in ("left", "right"):
+                self._passage, passage = tee_passage.observe(
+                    an, self.cfg, visit, confirmed_patch, self.follow.last_x, self.t, self.odo,
+                    prior, printed=printed)
+        tee = self.tee.update(an, self.follow.last_x, self.junc.lw, expected_side, confirmed_patch)
+        # The two fragments of a bar can open a provisional split. Keep
+        # measuring while it is unresolved, but never commit through it.
+        if passage and not tee and not self.junc.in_split:
+            reference, self.tee.last = passage
+            self.tee.armed, self.tee._off, self.tee._n = False, 0, 0
+            tee = {"type": "tee", "side": expected_side}
+        if tee and calibrated and expected_side and tee_passage.two_arms(an):
+            return self._reject_dock("conflicting_branches")
+        # A route is permission to corroborate a fork, never visual evidence
+        # by itself. Leave the normal detector and release policy in charge.
+        if fork_visit and not tee and self.tee.armed:
+            self._fork_frame = True
+            self._route_fork.observe(self._fork_view, self.junc, fork_visit, self.follow.last_x)
         if self.route_observations is not None:
             active = self.junc.in_split or any(e["type"] == "split" for e in jevents)
             overlap = (self.patch.active is not None or not self.tee.armed
                        or any(e["type"] == "merge" for e in jevents))
-            self.route_observations.row(an.rows[an.ctrl_idx][1], active, overlap)
+            self.route_observations.row(self._fork_view.rows[an.ctrl_idx][1], active, overlap)
         if tee:
-            self._emit(self._ev("tee", self._ago(self.cfg["tee"]["confirm_frames"]), self.ctrl_ahead,
-                                side=tee["side"], measure=self.tee.last))
+            # A preview is evidence of approach, not the axle reference.
+            measure = self.tee.last or {}
+            count = self.cfg["tee"]["confirm_frames"]
+            if measure.get("preview"):
+                count = max(1, count-1)
+            when = reference or self._ago(count)
+            ev = self._ev("tee", when, self.ctrl_ahead,
+                          side=tee["side"], measure=self.tee.last)
+            # 카메라가 T자를 확정한 현재 위치와 차축이 회전할 위치를 구별한다.
+            # 보류된 교차, 소실된 패치, 색이 겹친 장면에는 적용하지 않는다.
+            # 흐려진 패치로는 기존 회전 거리 제한을 연장하지 않는다.
+            if (strong_patch and expected_side == tee["side"]
+                    and self.odo <= ev["pos"] <= self.odo + self.ctrl_ahead):
+                ev["sighting"] = (self.odo, confirmed_patch)
+            self._emit(ev)
+            if (self.v_plan and self.v_plan.get("kind") == "spur_in"
+                    and self.v_plan["side"] == tee["side"]):
+                if calibrated or measure.get("oblique") or measure.get("surface"):
+                    width = tee_approach.stem_width(an, measure, self.follow.last_x, self.junc.lw)
+                    self.v_plan["approach_width"] = width
+                    self.follow.last_x = measure.get("stem_x", self.follow.last_x)
+                    self.follow.prev_err = None
+                    if calibrated:
+                        if not confirmed_patch or not width:
+                            return self._reject_dock("missing_tee_reference")
+                        try:
+                            self.v_plan["axle"] = tee_approach.AxleApproach(
+                                self.cfg, confirmed_patch, ev["pos"]-self.ctrl_ahead,
+                                self.ctrl_ahead, width)
+                        except (TypeError, ValueError):
+                            return self._reject_dock("invalid_tee_geometry")
 
-        muted = self.odo < self.vee_mute_until
+        muted = self.odo < self.vee_mute_until or "axle" in (self.v_plan or {})
         if muted:
             jevents = []
             self.junc.in_split = False
@@ -779,40 +1034,61 @@ class ExploreRunner(object):
                 return 0.0, 0.0
         if self.state == "park":
             return 0.0, 0.0
+        axle = (self.v_plan or {}).get("axle")
+        if axle:
+            if not self._fresh_dock_frame(dt):
+                return self._reject_dock("stale_frame")
+            if self.follow.last_x is None:
+                return self._reject_dock("approach_stem_lost")
+            pending = axle.stop is None
+            fault = axle.update(an, self.odo, dt, self.follow.last_x)
+            if fault:
+                return self._reject_dock(fault)
+            if axle.stop is None:
+                return self._drive(an, dt)
+            if pending:
+                self.v_plan["stop"] = axle.stop
+                self.log.log("note", self._odo(), msg="tee_axle", ratio=round(axle.ratio, 3),
+                             stop=round(axle.stop, 1), arc_mm=round(axle.arc, 1))
         if self.v_plan is not None and self.odo >= self.v_plan["stop"]:
             kind = self.v_plan.get("kind", "vee")
+            if axle and axle.track(self.tee, an, self.follow.last_x, self.v_plan["side"]) is None:
+                return self._reject_dock("approach_stem_lost")
             if kind == "uturn":
                 self._start_uturn(self.v_plan["side"], self.v_plan.get("prefer"))
                 return 0.0, 0.0
             self.state = "pivot"
             self._piv = {"t": 0.0, "away": False, "n": 0, "side": self.v_plan["side"], "kind": kind}
+            if axle:
+                self._piv["axle"] = axle
+                axle.arc = max(0., axle.arc-(self.odo-axle.stop)*axle.ratio)
             self.log.log("note", self._odo(), msg=kind + "_pivot", dir=self.v_plan["side"])
             self.v_plan = None
             return 0.0, 0.0
         return self._drive(an, dt)
 
+    def _through_patch(self):
+        """Only a confirmed through visit can exclude a shelf arm from steering."""
+        through = getattr(self.ex, "through_patch", None)
+        if (not through or self.mode != "drive" or self.state != "follow"
+                or self.choice or self.crossing or self.v_plan or self._stop_req
+                or getattr(self.ex, "departure", None) is not None):
+            return None
+        return through(self.patch.active)
+
     def _patch_tee_side(self, an, tee):
         """패치와 지도, 조향 줄의 관측이 같은 곁가지를 가리키는지 확인한다."""
         nav, color = self.ex, self.patch.active
-        if (not color or self.mode != "drive" or self.state != "follow"
-                or not getattr(nav, "route", None) or nav._strict_repeat or nav.spur
-                or nav._target_i is None or not 0 <= nav._route_pos < nav._target_i
-                or self.choice or self.pending or self.crossing or self.v_plan or self._stop_req
+        intent = self._through_patch()
+        if (not intent or nav._strict_repeat or self.pending
                 or an.patch_fracs.get(color, 0) < self.cfg["patch"]["off_frac"]):
             return None
-        where = nav.where()
-        node = nav.route[nav._route_pos]
-        if (not where or not where["known"] or where["candidates"] != 1
-                or where["last_node"] != node or nav.m.by_color.get(color) != node
-                or nav.m.nodes[node]["crossing"]):
-            return None
-        edge = nav.m.edges[where["edge"]]
+        node, outgoing, side = intent
+        edge = nav.m.edges[outgoing]
         nxt, direction = edge["to"], edge["dir"]
-        if (edge["from"] != node or nav.route[nav._route_pos + 1] != nxt
-                or (nav.m.kind(nxt) == "merge" and nav.m.kind_seen(nxt, direction) == "split")):
+        if nav.m.kind(nxt) == "merge" and nav.m.kind_seen(nxt, direction) == "split":
             # 역방향 합류점은 패치에 겹친 실제 분기일 수 있다.
             return None
-        side = nav.m.spur_side_at(node, direction)
         if tee:
             return side if tee["side"] == side else None
         if self.tee._side_seen == side and (self.junc.last_onset or {}).get("slanted") == side:
@@ -839,6 +1115,18 @@ class ExploreRunner(object):
         """갈라지기 시작함: 정책에 갈 쪽을 묻는다. None이면 갈림길에 들어가기 전에 대기."""
         if self.state != "follow":
             return                  # 같은 프레임에 회전·주차를 시작함: 다시 따라갈 때 새로 본다
+        sp = getattr(self.ex, "spur", None)
+        if sp and sp["state"] == "armed" and not self.junc.visible_spur_split(sp["side"]):
+            # Leave the scheduled stop and tee detector intact. Retire this
+            # pair so its later disappearance cannot emit a split either.
+            self.split_onset = None
+            self.junc.reset()
+            return
+        # A fork can open while the preceding patch is still in view. The
+        # normal tracker has already confirmed it, so bind its arms to the
+        # released visit even when patch overlap blocked early detection.
+        expected = getattr(self.ex, "expected_fork", None)
+        visit = expected() if expected and self.mode == "drive" and self.junc.in_split else None
         suggestion = self.ex.choose_split(onset[1] + self.ctrl_ahead)
         dead = self.ex.known_dead()
         if suggestion is None:
@@ -860,6 +1148,8 @@ class ExploreRunner(object):
             self.choice = self.lap_side
         else:
             self.choice = suggestion
+        if visit and visit[-1] == self.choice and self.junc.last_onset:
+            self.junc.last_onset["route_side"] = self.choice
         self.choice_t = self.t
         if not dead:
             self.decision = {"pos": onset[1] + self.ctrl_ahead, "side": self.choice,
@@ -868,6 +1158,9 @@ class ExploreRunner(object):
 
     def _on_vee(self, v):
         """급한 가지를 찾음: 탐색 정책이 고르게 하고, 그 가지면 J에서 회전할 계획을 세운다."""
+        if (getattr(self.ex, "spur", None) or {}).get("state") == "armed":
+            # A closing pair alone has no verified outgoing spur.
+            return
         side = v["side"]
         raw_v = v
         v = dict(v, j_mm=self.ctrl_ahead)     # 붙은 순간 만나는 점(J)이 조향 줄 위에 있었다
@@ -905,12 +1198,75 @@ class ExploreRunner(object):
             ev["decision"] = self.decision
         self._emit(ev)
 
+    def _steering_visit(self):
+        """Keep the outgoing track until a single continuous line takes over."""
+        intent = self._through_patch()
+        if intent:
+            if self._through_visit and intent != self._through_visit:
+                self.follow.track.reset()
+                self.follow.prev_err = None
+            return intent, False
+        # Losing colour alone does not establish that we are clear of a tee.
+        # Any explicit manoeuvre or a new observation ends this handoff.
+        if (self._through_visit and self.follow.track.side and not self.patch.active
+                and not self.choice and not self.crossing and not self.v_plan
+                and not self._stop_req and self.state == "follow"):
+            return self._through_visit, True
+        return None, False
+
+    def _approaching_spur(self):
+        """From the destination patch until the drive axle reaches the tee."""
+        return (self.pending is None and
+                ((self._stop_req or {}).get("type") == "spur_deadline"
+                 or (self.v_plan or {}).get("kind") == "spur_in"))
+
     def _drive(self, an, dt):
         self.t += dt
-        x = self.follow.target(an, self.choice, self.junc.lw, near_only=bool(self.search_side))
+        intent, handoff = self._steering_visit()
+        node, edge, side = intent or (None, None, None)
+        approach = (self.v_plan or {}).get("approach_width")
+        if side or approach:
+            self.search_side = None
+        old = self.follow.last_x
+        if approach:
+            axle = self.v_plan.get("axle")
+            x = (axle.track(self.tee, an, old, self.v_plan["side"]) if axle else
+                 self.tee.approach_x(an, old, self.v_plan["side"], approach))
+            if x is None and axle:
+                return self._reject_dock("approach_stem_lost")
+            self.follow.uncertain = x is None
+            self.follow.switched = False
+            if x is None:
+                self.follow.prev_err = None
+                self.follow.missed += 1
+            else:
+                self.follow.last_x, self.follow.missed = x, 0
+        else:
+            view = an
+            if (self.choice and self.junc.in_split and not self.crossing
+                    and (self.junc.last_onset or {}).get("route_side") == self.choice):
+                view = self._route_fork.steering(self._fork_view or an, self.choice, self.junc)
+            x = self.follow.target(view, self.choice, self.junc.lw, near_only=bool(self.search_side),
+                                   through_side=side, handoff=handoff)
+        track = self.follow.track
+        self._through_visit = intent
+        if handoff and x is not None and not track.excluded:
+            self._through_visit = None
+        mode = "branch" if self.choice else "follow"
+        if approach:
+            mode = "spur_approach"
+            side = self.v_plan["side"]
+        elif side:
+            mode = "handoff" if handoff else "through"
+        self.steering_trace = dict(
+            mode=mode,
+            node=node, edge=edge, side=side, choice=self.choice, previous=old, target=x,
+            row=track.row, candidates=track.candidates, excluded=track.excluded,
+            reason=track.reason if intent else ("lost" if x is None else "selected"),
+            switched=self.follow.switched, uncertain=x is None or self.follow.uncertain)
         fc = self.cfg["follow"]
         if x is None:
-            if self.lost_s == 0.0 and self.mode != "passive":
+            if self.lost_s == 0.0 and self.mode != "passive" and not side:
                 # 급커브로 라인이 화면 옆으로 나갔으면 그쪽으로 제자리 회전하며 찾는다
                 self.search_side = self.follow.search_direction()
                 if self.search_side:
@@ -946,12 +1302,41 @@ class ExploreRunner(object):
         if x is None and self.search_side:
             w = self.rc["pivot_speed"]
             left, right = (-w, w) if self.search_side == "left" else (w, -w)
-        elif x is None and self.follow.reacquiring:
+        elif x is None and (side or self.follow.reacquiring):
             left, right = 0.0, 0.0
         elif x is None and self.lost_s > 0:
             left, right = self.last_cmd[0] * 0.8, self.last_cmd[1] * 0.8  # 잠깐 놓치면 관성 유지
         else:
             left, right = self.follow.command(x, an.w, dt)
+        if self._approaching_spur():
+            if approach:
+                # A transverse bar must never reverse one track before the turn.
+                left, right = max(0., left), max(0., right)
+            # Give the camera more observations per mm. Scale both tracks
+            # together to keep the steering radius and integrate that command.
+            speed = (left+right)*.5
+            limit = self.rc["spur_approach_speed"]
+            if speed > limit > 0.:
+                scale = limit/speed
+                inner = min(left, right)
+                if fc.get("min_track") and inner > 0.:
+                    scale = max(scale, min(1., fc["min_track"]/inner))
+                left, right = left*scale, right*scale
+        elif self._split_target():
+            if x is None:
+                return self._reject_dock("split_stem_lost")
+            # Preserve differential steering but leave more time to line up
+            # during a curved entry before the short terminal tape ends.
+            cut = max(0., (left+right)*.5-self.rc["park_speed"]*2./3.)
+            left, right = left-cut, right-cut
+            center = docking.stripe(an, an.ctrl_idx)
+            base = docking.stripe(an, len(an.rows)-1)
+            if (center and base and abs(center.x-x) < .05*an.w
+                    and abs(center.x-base.x) < .1*an.w):
+                v = (left+right)*.5
+                turn = (left-right)*.5 + 3.*fc["kp"]*(center.x-base.x)/an.w
+                turn = max(-self.rc["pivot_speed"], min(turn, self.rc["pivot_speed"]))
+                left, right = v+turn, v-turn
         self._integrate(left, right, dt)
         return left, right
 
@@ -986,6 +1371,8 @@ class ExploreRunner(object):
     # ---------- 막다른 길 ----------
     def _dead_end_seen(self, an, dt):
         """고른 갈림길에서 window_mm 안인데 선이 끝나 보이면 True."""
+        if (self.v_plan or {}).get("kind") == "spur_in":
+            return False
         d = self.decision
         if d is None or (self.odo + self.ctrl_ahead) - d["pos"] > self.rc["window_mm"]:
             self._end_n = 0
@@ -1022,10 +1409,12 @@ class ExploreRunner(object):
         self.crossing = None
         self.split_onset = None
         self._flush_pending()
-        arrived = getattr(self.ex, "spur_arrived", None)
-        res = arrived(d["side"]) if arrived is not None and self.mode != "passive" else None
+        target = getattr(self.ex, "spur_target", None)
+        res = target() if target is not None and self.mode != "passive" else None
         if res:
-            self._start_park(d, res)       # 스퍼 끝이 목표: 되돌아 나오지 않고 주차
+            # A mapped spur must have crossed the control row on the
+            # tracked stem. Generic dead-end recovery has no such evidence.
+            self._reject_dock("unverified_end")
             return
         end_pos = self.odo + self.ctrl_ahead
         ev = self._ev("dead_end", (self.t, self.odo), self.ctrl_ahead, side=d["side"],
@@ -1066,23 +1455,141 @@ class ExploreRunner(object):
         left, right = -v + turn, -v - turn
         self._integrate(left, right, dt)
         if self.odo <= r["target"]:
-            self.state = "pivot"
-            kind = r.get("kind", "recover")
-            side, prefer = OPP[r["side"]], None
-            if kind == "spur_out":
-                ask = getattr(self.ex, "spur_exit_side", None)     # 이어 갈지 되돌아갈지 정책이 정함
-                got = ask() if ask is not None else None
-                if isinstance(got, tuple):
-                    side, prefer = got[0] or side, got[1]
-                elif got:
-                    side = got
-            self._piv = {"t": 0.0, "away": False, "n": 0, "side": side, "kind": kind, "prefer": prefer}
-            self.log.log("note", self._odo(), msg=kind + "_pivot", dir=self._piv["side"])
+            self._start_exit_pivot(r["side"], r.get("kind", "recover"))
             return 0.0, 0.0
         if r["t"] > r["limit_s"]:
             self._finish("recover_failed_reverse")
             return 0.0, 0.0
         return left, right
+
+    def _start_exit_pivot(self, entry_side, kind):
+        self.state = "pivot"
+        side, prefer = OPP[entry_side], None
+        if kind == "spur_out":
+            ask = getattr(self.ex, "spur_exit_side", None)
+            got = ask() if ask is not None else None
+            if isinstance(got, tuple):
+                side, prefer = got[0] or side, got[1]
+            elif got:
+                side = got
+        self._piv = {"t": 0.0, "away": False, "n": 0, "side": side, "kind": kind, "prefer": prefer}
+        self.log.log("note", self._odo(), msg=kind + "_pivot", dir=side)
+
+    def _reject_turn(self, an, detail):
+        # Report lateral error separately from image skew. Neither is a
+        # measurement of the vehicle's physical heading.
+        pose = docking.turn_pose(an, self.rc, self._floor)
+        return self._reject_dock(
+            detail, stage="spur_in_pivot", elapsed_s=round(self._piv["t"], 3),
+            offset_px=round(pose.x-.5*an.w, 2) if pose else None,
+            skew_px=round(pose.far-pose.x, 2) if pose else None,
+            aligned=bool(pose and pose.aligned))
+
+    def _shelf_turn(self, an, dt, best):
+        p = self._piv
+        if not self._fresh_dock_frame(dt):
+            return self._reject_dock("stale_frame")
+        deadline = self.rc["pivot_timeout_s"]
+        extra = self.rc.get("dock_track_s", 0.)
+        if p.get("axle") and extra > 0.:
+            if "return_track" not in p:
+                p["return_track"] = tee_approach.ReturnTrack()
+            track = p["return_track"]
+            if not track.allow(an, p, dt, deadline, extra):
+                interrupted = p.get("tracking") and p["t"] < track.limit(deadline, extra)
+                return self._reject_turn(an, "turn_track_interrupted" if interrupted else "pivot_timeout")
+            if p["t"] >= deadline and not p.get("tracking"):
+                p["tracking"] = True
+                self.log.log("note", self._odo(), msg="dock_line_tracking", side=p["side"])
+        elif p["t"] >= deadline:
+            return self._reject_turn(an, "pivot_timeout")
+        speed = self.rc["pivot_speed"]
+        if p["away"]:
+            sign = 1 if p["side"] == "left" else -1
+            if (self.decision or {}).get("at_turn") and self._floor is None and not p["n"]:
+                # A tee stop requires the turn, not lateral centering for a
+                # subsequent straight drive. Observe the tip *during* the turn.
+                if not an.raw_all[an.ctrl_idx]:
+                    p["clear_s"] = p.get("clear_s", 0.) + dt
+                elif p.get("clear_s", 0.) < .10:
+                    p["clear_s"] = 0.
+                if p.get("clear_s", 0.) >= .10:
+                    prior = p.get("heading")
+                    p["heading"] = tip = docking.turn_heading(an, p["side"], self.rc)
+                    if (prior and tip and .003*an.w <= sign*(tip.x-prior.x) <= .06*an.w
+                            and abs(tip.width-prior.width) <= .15*prior.width):
+                        self._rejoin(an, tip.x)
+                        if self.state == "park":
+                            self._park["still"] = 0.
+                        return 0., 0.
+            pose = docking.turn_pose(an, self.rc, self._floor)
+            previous = p.get("x")
+            p["x"] = best
+            if pose and pose.aligned:
+                # Do not consistently stop at the near edge of the
+                # acceptance band. Estimate one final bounded correction
+                # from the observed motion, then require a fresh pose.
+                if (self._floor is None and p.get("braking") and not p["n"]
+                        and previous is not None and not p.get("trimmed")):
+                    advance = sign*(pose.x-previous)
+                    remaining = sign*(an.w*.5-pose.far)
+                    if (.005*an.w < advance < .09*an.w
+                            and remaining > max(.005*an.w, advance/3.)):
+                        p["trimmed"] = True
+                        trim = p["slow"]*max(2./3., min(1., remaining/advance))
+                        return -sign*trim, sign*trim
+                if not p["n"]:
+                    p["anchor"] = pose
+                    p["still"] = 0.
+                else:
+                    anchor = p["anchor"]
+                    if (max(abs(pose.x-anchor.x), abs(pose.far-anchor.far)) > .012*an.w
+                            or abs(pose.width-anchor.width) > .25*anchor.width):
+                        return self._reject_turn(an, "turn_unstable")
+                    p["still"] += dt
+                p["n"] += 1
+                p["braking"] = True
+                if p["n"] >= 3 and p["still"] >= self.rc["dock_settle_s"]:
+                    self._rejoin(an, pose.x)
+                return 0., 0.
+            if p["n"] or p.get("trimmed"):
+                return self._reject_turn(an, "turn_alignment_lost")
+            if best is not None and -.18 <= sign*(best/an.w-.5) <= 0.:
+                track = p.get("return_track")
+                if not p.get("braking") and track and track.outside_return(an, p["side"]):
+                    # Slow immediately, but don't latch onto a short shadow
+                    # while the actual incoming tape is still at the edge.
+                    p["provisional"] = True
+                else:
+                    p["braking"] = True
+            elif p.get("provisional") and not p.get("braking"):
+                track = p["return_track"]
+                if (best is not None and sign*(best/an.w-.5) < -.18
+                        and track.last and track.last[1] <= .35):
+                    p["provisional"] = False
+            if p.get("braking") or p.get("provisional"):
+                # This is the first return of the shelf arm. Do not seek
+                # a later line if it leaves the acceptance zone unverified.
+                if best is None or sign*(best/an.w-.5) > .11:
+                    return self._reject_turn(an, "turn_past_arm")
+                speed = min(speed, max(self.stall.c["min_cmd"], speed*.65))
+                p["slow"] = speed
+        axle = p.get("axle")
+        if axle and axle.arc > 0. and not p.get("braking"):
+            # Move the instantaneous centre towards the inner track. Limit
+            # the outer command and keep the inner track above breakaway.
+            mm = self.speed_mm_s*dt/self.cfg["follow"]["base_speed"]
+            bias = min(max(0., (speed-self.stall.c["min_cmd"])*.5),
+                       axle.arc/(mm*axle.ratio))
+            axle.arc -= bias*mm*axle.ratio
+            if bias > 0.:
+                inner = 2.*bias-speed
+                cmd = (inner, speed) if p["side"] == "left" else (speed, inner)
+                self._integrate(cmd[0], cmd[1], dt)
+                return cmd
+        if p["side"] == "right":
+            return speed, -speed
+        return -speed, speed
 
     def _step_pivot(self, an, dt):
         """스퍼 반대쪽으로 제자리 회전: 스퍼 선이 가운데를 벗어난 뒤, 다른 선이 가운데에 오면 끝."""
@@ -1108,7 +1615,9 @@ class ExploreRunner(object):
         if not p["away"]:
             if p["t"] > 0.3 and (e is None or e > 0.35):
                 p["away"] = True
-        elif (e is not None and e < self.rc["pivot_center"]
+        if p.get("kind") == "spur_in":
+            return self._shelf_turn(an, dt, best)
+        if (p["away"] and e is not None and e < self.rc["pivot_center"]
               and (departure is None or departure.mainline_center(an, best))):
             p["n"] += 1
             if p["n"] >= 2:
@@ -1127,6 +1636,7 @@ class ExploreRunner(object):
     def _reset_tracking(self):
         """제자리 회전 뒤 라인을 다시 잡았을 때: 회전 중 본 모양으로 갈림길·스퍼를 잘못 내지 않게 판정 상태를 비운다."""
         self._passing_tee = None
+        self.follow.reset_corner()
         self.follow.prev_err = None
         self.junc.reset()
         self.tee.armed = False
@@ -1146,11 +1656,32 @@ class ExploreRunner(object):
         fr = an.patch_fracs
         best = max(fr, key=fr.get) if fr else None
         visible = best is not None and fr[best] >= self.cfg["patch"]["off_frac"]
-        self.patch.seed(best if visible else self.patch.active)
+        # After a U-turn only a visit accepted before the turn is a repeat.
+        # A different patch in view must still pass the normal frame vote.
+        if self._piv.get("kind") == "uturn":
+            self.patch.seed(self.patch.active)
+        else:
+            self.patch.seed(best if visible else self.patch.active)
         self.suppress_until = self.odo + self.rc["suppress_mm"]
         self.lost_s = 0.0
         self.search_side = None
         kind = self._piv.get("kind", "recover")
+        if kind == "spur_in" and (self.decision or {}).get("at_turn"):
+            res = self.ex.spur_target()
+            if not res or res["node"] != self.decision["at_turn"]:
+                return self._reject_dock("goal_changed")
+            self.state = "park"
+            self._park = {"target": self.odo, "j": self.odo, "side": self._piv["side"],
+                          "res": res, "t": 0., "at_turn": True}
+            self.last_cmd = (0., 0.)
+            self.decision = self._dock = None
+        elif kind == "spur_in":
+            if self._piv.get("axle"):
+                # Do not count the extended main-line approach as travel
+                # into the shelf, including on the return trip.
+                self.decision["pos"] = self.odo
+            self._dock = docking.EndTrack()
+            self._dock.update(an, self.odo)
         self.choice = None
         self.split_onset = None
         if kind == "uturn":

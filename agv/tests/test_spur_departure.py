@@ -109,7 +109,8 @@ class DepartureTests(unittest.TestCase):
             self.d = self.nav.departure = type(self.d)(self.m, self.route[0])
             self.nav.set_route(self.route)
             frame = self.view((5, 6), [[(121, 161)]] * 4)
-            frame.raw[7] = [(121, 161)]
+            for i in range(7, 10):
+                frame.raw[i] = [(121, 161)]
             if fault == 'patch':
                 frame.patch_fracs = {}
             elif fault == 'gap':

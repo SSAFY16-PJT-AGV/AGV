@@ -59,6 +59,7 @@ class PatchTeeTests(unittest.TestCase):
 
     def test_lost_tee_candidate_restores_route_choice_while_lines_still_diverge(self):
         r = self.r
+        r.junc.in_split = True
         r._passing_tee = ('left', False)
         r.tee._side_seen = None
         r.split_onset = (7., 3064.1)
@@ -67,6 +68,7 @@ class PatchTeeTests(unittest.TestCase):
         r._resolve_patch_tee([], None)
         self.assertIsNone(r._passing_tee)
         self.assertEqual(r.choice, 'right')
+        self.assertEqual(r.junc.last_onset['route_side'], 'right')
 
     def test_needs_matching_patch_road_and_branch(self):
         r = self.r

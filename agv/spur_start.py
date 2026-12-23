@@ -23,7 +23,14 @@ class SpurNavigator(Navigator):
             side = self.m.spur_side_at(d.parent, self.m.dir(edge))
         super(SpurNavigator, self).set_route(nodes, release)
         if d:  # Commit the exit only after the full order has passed validation.
+            if d.phase == "ready" and d.edge != edge:
+                d.reset_confirmation()
             d.edge, d.side = edge, side
+
+    def resumed(self):
+        super(SpurNavigator, self).resumed()
+        if self.departure and self.departure.phase == "ready":
+            self.departure.reset_confirmation()
 
     def spur_exited(self, odo=None):
         self.departure = None
@@ -51,6 +58,15 @@ class Inward(object):
         self.stalled_s = self.coast_s = 0.0
         self.edge = self.side = self.pivot_at = self.previous = None
         self.phase = "ready"
+        self.ready_s = 0.
+        self.ready_axis = None
+
+    def reset_confirmation(self):
+        """Discard pre-motion observations, never renew the time budget."""
+        self.count = 0
+        self.ready_axis = self.previous = self.band_source = None
+        self.closest = self.furthest_top = -1
+        self.surface = False
 
     def report(self, geom, odo):
         if self.phase == "ready":
@@ -153,7 +169,19 @@ class Inward(object):
         return True
 
     @staticmethod
-    def _surface_band(an, cfg, frame, x, width, starting):
+    def _axis_visible(an, line, src, x, bottom):
+        """Check the pixels between scan rows before accepting faint tape."""
+        if bottom >= an.ctrl_idx:
+            return False
+        top, end = an.rows[bottom+1][0], an.rows[an.ctrl_idx][0]+1
+        axis = src[top:end, int(x):int(x)+1]
+        hsv = cv2.cvtColor(axis, cv2.COLOR_BGR2HSV)
+        black = an.line_mask[top:end, int(x)] != 0
+        tape = (hsv[:, 0, 1] < line["s_max"]) & (hsv[:, 0, 2] < an.mat_v)
+        return bool((black | tape).all())
+
+    @classmethod
+    def _surface_band(cls, an, cfg, frame, x, width, starting):
         """Verify a faint stem between real dark anchors on a marked T.
 
         The steering row can clip a reflective stripe down to a thin sliver.
@@ -200,6 +228,8 @@ class Inward(object):
                         and any(h >= x+width and l <= b for l, h in runs)):
                     hits.append(j)
         if hits and hits[0]-hits[-1]+1 == len(hits):
+            if starting and not cls._axis_visible(an, line, src, x, hits[0]):
+                return None
             return hits[-1], hits[0]
         return None
 
@@ -306,25 +336,106 @@ class Inward(object):
             return self._ready(r, an, dt, frame, colors, need)
         return self._approach(r, an, dt, frame, need)
 
+    @classmethod
+    def _direct_stem(cls, an, cfg, frame, x, bottom):
+        """Require a dark connection at the bar and a continuous stem below."""
+        i = an.ctrl_idx
+        rows = an.raw_all[bottom+1:i+1]
+        if not rows or not any(a <= x <= b for a, b in rows[0]):
+            return False
+        if all(any(a <= x <= b for a, b in row) for row in rows[1:]):
+            return True
+        # A faint stripe can drop out of the black mask. Verify the entire
+        # intervening axis against the mat, without filling any missing pixels.
+        if frame is None or an.mat_v is None:
+            return False
+        line = cfg["line"]
+        blur = line.get("blur")
+        src = cv2.GaussianBlur(frame, (blur, blur), 0) if blur else frame
+        return cls._axis_visible(an, line, src, x, bottom)
+
+    @staticmethod
+    def _near_stem(near, x, direct):
+        """Return the visible stem width and any dropout that requires a wait.
+
+        A direct bar has its own dark connection to the stem. There a
+        clipped edge may still overlap the control stripe. The surface
+        path requires the actual axis on every row. Never join fragments
+        to authorize motion, even if they fit inside one tape footprint.
+        """
+        if len(near) < 2 or len(near[0]) != 1:
+            return None, None
+        left, right = near[0][0]
+        intact = [row[0] for row in near if len(row) == 1 and row[0][0] <= x <= row[0][1]]
+        if not left <= x <= right:
+            return None, None
+        width = float(max(b-a+1 for a, b in intact))
+        core = max(1, (right-left+1) // 4)
+        previous = left, right
+        split = False
+        fault = None
+        for row in near[1:]:
+            if len(row) == 1:
+                a, b = row[0]
+            elif len(row) == 2 and not split:
+                split = True
+                (a, b), (c, d) = row
+                span = d-a+1
+                if not (a <= x <= d and span <= 1.5*width and c-b-1 <= .3*span):
+                    return None, None
+                # Only an already connected, directly visible T may ignore
+                # an off-axis fleck. The middle half of the control stripe
+                # must be visible in ONE run, independent of the fleck.
+                if c <= x:
+                    (a, b), (c, d) = row[1], row[0]
+                if not (direct and a <= x-core and x+core <= b and d-c < b-a):
+                    fault = "split"
+            else:
+                return None, None
+            if max(a, previous[0]) > min(b, previous[1]):
+                return None, None
+            previous = a, b
+            if not a <= x <= b:
+                if max(a-x, x-b) > width / 3.:
+                    return None, None
+                if not direct or a > right or b < left:
+                    fault = fault or "clipped"
+        return width, fault
+
     def _ready(self, r, an, dt, frame, colors, need):
         cfg, i = r.cfg, an.ctrl_idx
-        if colors != [self.color] or len(an.rows[i][1]) != 1:
+        self.ready_s += dt
+        timeout = cfg["follow"]["lost_timeout_s"]
+        if (self.ready_s >= timeout or colors != [self.color]
+                or len(an.rows[i][1]) != 1):
             return self._abort(r, "alignment")
         x, width = an.rows[i][1][0], an.widths[i][0]
         band = self.band(an, cfg, x, width)
-        direct = (band and band[1] < i and abs(x-an.w/2.) <= width
-                  and any(a <= x <= b for a, b in an.raw_all[band[1]+1]))
-        if self.surface or not direct:
-            near = an.raw[i:]
-            if len(near) < 2 or not all(len(row) == 1 and row[0][0] <= x <= row[0][1] for row in near):
-                return self._abort(r, "alignment")
-            width = float(max(row[0][1]-row[0][0]+1 for row in near))
+        direct = (not self.surface and band and band[1] < i and abs(x-an.w/2.) <= width
+                  and self._direct_stem(an, cfg, frame, x, band[1]))
+        footprint, fault = self._near_stem(an.raw[i:], x, direct)
+        if not footprint:
+            return self._abort(r, "alignment")
+        if not direct:
+            width = footprint
             band = self._surface_band(an, cfg, frame, x, width, True)
             if not band or abs(x-an.w/2.) > width:
                 return self._abort(r, "alignment")
             self.surface = True
+        if fault:
+            if self.count or self.ready_s == dt:
+                r.log.log("note", r._odo(), msg="spur_start_wait", reason=fault,
+                          frames=self.count, ctrl=i, runs=an.raw[i:], band=band)
+            self.reset_confirmation()
+            r.steering_trace = dict(reason="spur_start_" + fault, uncertain=True)
+            return 0.0, 0.0
+        if self.ready_axis is None:
+            self.ready_axis = x, width
+        x0, width0 = self.ready_axis
+        if abs(x-x0) > .5*max(width, width0):
+            return self._abort(r, "alignment")
         self.width, self.band_source = width, "surface" if self.surface else "direct"
-        if self._track(band, dt, cfg["follow"]["lost_timeout_s"]):
+        if self._track(band, dt, timeout):
             return self._abort(r, "alignment")
         self.count += 1
         if self.count < need:

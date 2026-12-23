@@ -422,21 +422,25 @@ python3 -m agv.tools.shelfcheck --shelf N01 --sweep -45,-35,-25,-15,-5 --save-ob
 - [ ] `debug_*.png`에서 마커 네 개가 초록 테두리로 잡히고 칸 판정 글자가 맞다.
 - [ ] 끝난 뒤 카메라가 라인을 보는 자세로 돌아왔다(`camtool snap`의 화면이 1단계와 같음).
 
-**10-3. 칸 판정** — 박스를 바꿔 놓으며 매번
+**10-3. 칸 판정**
+
+이 시험은 영상으로 선반을 관측할 때만 한다. [칸 번호로 팔 자세 준비](SLOT_POSE.md)에는 필요 없다. 아래 명령은 저장한 사진으로 시험한다. 로봇 ID와 지도, 선반, 사진 경로, 촬영 당시 1번·5번 축 각도를 실제 값으로 바꾼다. 한 폴더에는 같은 위치와 자세에서 한 배치를 찍은 서로 다른 원본 사진 10장을 준비한다.
 
 ```bash
-python3 -m agv.tools.shelfcheck --shelf N01
+python3 -B -m agv.tools.shelfcheck --robot physical-1 --map maps/mat_ssafy_v3.json --shelf N01 --no-arm --camera "image:$PHOTO_DIR/raw_*.png" --pan "$PAN" --tilt "$TILT" --frames 10
 ```
 
 | 놓는 법 | 기대 결과 |
 | --- | --- |
-| 다 비움 | `1=empty 2=empty 3=empty 4=empty` |
-| 칸 1 우유, 칸 3 주스 | `1=milk 2=empty 3=juice 4=empty` |
+| 다 비움, 기준 사진 없음 | 네 칸 모두 `unknown` |
+| 다 비움, [빈칸 기준 사진 등록](../docs/perception/shelf-perception.md) 후 별도 촬영 | 배경이 10장 모두 일치한 칸만 `empty` |
+| 칸 1 우유, 칸 3 주스 | `1=milk 3=juice`. 칸 2와 4는 빈칸이 확인되면 `empty`, 나머지는 `unknown` |
 | 네 칸 다(우유·휴지·계란·주스) | 그대로 |
 | 칸 2 휴지를 칸 안쪽 끝까지 밀어 둠(앞 모서리에서 15mm 안쪽) | `2=tissue` |
-| 칸 4에 박스 두 개(앞뒤로) 또는 옆으로 돌려 마커가 안 보이게 | `4=unknown`(틀린 물건이 아니라 모름) |
+| 칸 4에 박스를 둔 채 물품 마커만 가리고 칸 앞면 마커는 보이게 함 | `4=unknown` |
+| 기준 사진과 다른 각도, 배경 가림, 요청한 사진 수 미달 | 확인하지 못한 칸은 `unknown` |
 
-- [ ] 모든 경우 틀린 판정(다른 물건, 있는데 empty)이 0. `unknown`은 위 마지막 경우에만.
+- [ ] 물품 종류 오판과 물품이 있는데 `empty`로 나온 경우가 모두 0건이다. 오판한 기준값은 제거하고 촬영 조건을 점검한다.
 - [ ] `판정`이 장당 1000ms 안(젯슨). 느리면 시간을 적어 둔다.
 - [ ] `하얗게 날아감`, `검게 묻힘`이 각각 5% 아래. 조명이 바뀌는 자리(창가 등)면 시간대를 바꿔 한 번 더.
 
@@ -445,7 +449,7 @@ python3 -m agv.tools.shelfcheck --shelf N01
 shelfcheck 출력의 `선반 앞 모서리 가운데: 앞 …mm, 왼쪽 …mm, 비틀림 …도`를 줄자로 잰 값과 비교한다(차체 회전 중심 기준, 왼쪽이 +).
 
 - [ ] 앞·왼쪽 모두 줄자와 10mm 안, 비틀림 3도 안.
-- 넘으면: 렌즈 보정을 했는지 확인하고(1단계), 카메라 위치(`perception.json`의 `robot_geom`: 1번 축 위치 `s1_axis_x_mm`, 카메라 높이 `camera_z_mm`, 1번 축에서 카메라까지 `camera_x_from_s1_mm`)를 줄자로 다시 재서 로봇 파일 `config/robots/<ID>/perception.json`에 적는다. 앞뒤만 일정하게 어긋나면 `camera_x_from_s1_mm`, 높이에 따라 어긋나면 `camera_z_mm`이나 `tilt_offset_deg`다. 칸 판정(10-3)은 이 값이 조금 틀려도 맞는다.
+- 오차가 크면 렌즈 보정(1단계)을 확인하고 1번 축 위치 `s1_axis_x_mm`, 카메라 높이 `camera_z_mm`, 1번 축에서 카메라까지 거리 `camera_x_from_s1_mm`를 다시 잰다. 로봇 파일 `config/robots/<ID>/perception.json`의 `robot_geom`에 기록한다. 앞뒤만 일정하게 어긋나면 `camera_x_from_s1_mm`, 높이에 따라 어긋나면 `camera_z_mm`이나 `tilt_offset_deg`를 확인한다. 보정 후 빈칸 기준 사진과 10-3의 결과를 다시 확인한다.
 
 **10-5. 비뚤게 섰을 때**
 

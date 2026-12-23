@@ -27,8 +27,8 @@ ExploreRunner가 탐색 정책(topo/explorer.py)과 똑같이 부른다(on_patch
     부모 노드(패치·스퍼 갈림 T)까지 가는 길을 고른다. 부모 패치를 지나면 "무장"하고, 그 패치 근처에서
     스퍼가 보이면(tee) runner에 진입을 지시한다(pop_stop이 {type: enter_spur, via: tee, pos: J, side}).
     runner는 J에서 스퍼 쪽으로 제자리 회전해 스퍼를 탄다. 스퍼가 갈림길로 보이면(choose_split) 스퍼 쪽을
-    고른다(via: split). 스퍼 갈림(T) 노드가 부모면 T를 본 순간 진입한다. 선 끝에서 runner가 spur_arrived()를
-    부르면 도착으로 처리하고, runner는 조금 더 가서 주차한다. 다음 목표로 재개하면 runner가 후진해 J로
+    고른다(via: split). 스퍼 갈림(T) 노드가 부모면 T를 본 순간 진입한다. runner는 spur_target()으로 목표만
+    조회하고 정차 검증 후 spur_arrived()를 불러 도착을 확정한다. 다음 목표로 재개하면 runner가 후진해 J로
     돌아와 반대쪽으로 돌아 본선에 오르고 spur_exited()를 부른다. 스퍼 안에서 본 이벤트는 위치 추적에 안 쓴다.
     부모 패치를 지나 SPUR_WINDOW_MM 안에 스퍼를 못 보면, 자유 목표(set_goal)면 한 바퀴 돌아 SPUR_RETRIES번까지
     다시 시도하고, 정해진 경로(set_route)면 예약 밖으로 돌 수 없으니 그 자리에서 선다(nav_spur_missed).
@@ -554,12 +554,20 @@ class Navigator(object):
         self._stop["hold"] = True
         self.at_node = None         # 패치는 이미 지나서 그 자리에 있는 게 아님
 
-    def spur_arrived(self, side=None):
-        """runner가 고른 쪽 선이 끝난 것을 봤을 때 부른다. 스퍼 끝 목표로 들어가는 중이면 도착 정보, 아니면 None
-        (그러면 runner는 보통처럼 되돌아 나온다)."""
+    def spur_target(self):
+        """Read the active parking goal without changing location or route state."""
         sp = self.spur
         if sp is None or sp["state"] != "entering":
             return None
+        node = sp["node"]
+        return {"node": node, "spur_mm": self.m.spur_length(node)}
+
+    def spur_arrived(self, side=None):
+        """Commit arrival only after the runner has verified the final stop."""
+        result = self.spur_target()
+        if result is None:
+            return None
+        sp = self.spur
         sp["state"] = "parked"
         node = sp["node"]
         hold = self.hold_at_end or node != self.final
@@ -567,8 +575,8 @@ class Navigator(object):
         self.at_node = node
         if node == self.final and not hold:
             self.target = None
-        return {"hold": hold, "reason": "nav_hold" if hold else "nav_arrived", "node": node,
-                "spur_mm": self.m.spur_length(node)}
+        result.update(hold=hold, reason="nav_hold" if hold else "nav_arrived")
+        return result
 
     def spur_exit_side(self):
         """runner가 스퍼에서 후진해 갈림 지점에 왔을 때 돌 쪽을 묻는다. 들어온 방향을 이어 가면 스퍼 반대쪽,
@@ -892,10 +900,33 @@ class Navigator(object):
     def on_cross(self, odo):
         self._observe("cross", odo)
 
-    def on_tee(self, odo, side=None):
+    def confirmed_spur_patch(self, color):
+        sp = self.spur
+        return bool(sp and sp["state"] == "armed" and self.route and self.target == sp["node"]
+                    and self.m.by_color.get(color) == sp["parent"] and self._same_patch(color))
+
+    def mapped_spur_visit(self, color):
+        """Bind the observed patch to this specific released shelf leg."""
+        if not self.confirmed_spur_patch(color) or self._target_i != self._route_pos+1:
+            return None
+        sp = self.spur
+        heading = self._heading(self._best())
+        if (self.route[self._route_pos] == sp["parent"] and self.route[self._target_i] == sp["node"]
+                and self.m.spur_parent(sp["node"]) == sp["parent"]
+                and heading is not None and heading == sp["dir"]
+                and self.m.spur_side_at(sp["parent"], heading) == sp["side"]):
+            return sp
+
+    def on_tee(self, odo, side=None, sighting=None):
         sp = self.spur
         if sp is not None and sp["state"] == "armed":
-            if (side is None or side == sp["side"]) and odo - sp["pos"] < SPUR_WINDOW_MM:
+            # Keep the projected axle position for the pivot. Only an immediate,
+            # matching observation on this route can prove when the T was seen.
+            check_at = odo
+            if (sighting is not None and side == sp["side"] and self.confirmed_spur_patch(sighting[1])
+                    and sp["pos"] <= sighting[0] <= odo):
+                check_at = sighting[0]
+            if (side is None or side == sp["side"]) and check_at - sp["pos"] < SPUR_WINDOW_MM:
                 self._enter_spur("tee", odo)
                 return
         if sp is not None and sp["state"] == "entering" and sp["hyps"] is None:
@@ -1110,6 +1141,76 @@ class Navigator(object):
         return choice
 
     # ---------- 상태 ----------
+    def _next_mainline(self):
+        """A single released edge shared by the route and current localization."""
+        i = self._route_pos
+        if (not self.route or self._target_i is None or not 0 <= i < self._target_i
+                or self.spur or self._stop or not self.allowed):
+            return None
+        loc = self.where()
+        if (not loc or not loc["known"] or loc["candidates"] != 1
+                or loc["edge"] not in self.allowed or loc["last_node"] != self.route[i]):
+            return None
+        edge = self.m.edges[loc["edge"]]
+        node = self.route[i+1]
+        if (edge["from"] == self.route[i] and edge["to"] == node and not edge.get("spur")
+                and not self.m.nodes[node]["crossing"]):
+            return i, loc["edge"], node
+
+    def expected_patch(self):
+        """Identify only the next released colour on a uniquely located edge."""
+        visit = self._next_mainline()
+        if not visit or self.m.kind(visit[2]) != "patch":
+            return None
+        node = visit[2]
+        color = self.m.nodes[node]["color"]
+        if color and self.m.by_color.get(color) == node:
+            return visit + (color,)
+
+    def expected_fork(self):
+        """A released, unambiguous mainline split in travel coordinates.
+
+        Read-only. Seeing a possible fork must not advance localization,
+        consume an order or start a shelf manoeuvre.
+        """
+        visit = self._next_mainline()
+        if not visit or self._sequence_resume_split or self._route_pos+2 > self._target_i:
+            return None
+        i, incoming, node = visit
+        dest = self.route[i+2]
+        edge = self.m.edges[incoming]
+        if self.m.kind_seen(node, edge["dir"]) != "split":
+            return None
+        branches = self.m.branches_seen(node, edge["dir"])
+        sides = [side for side, out in branches.items()
+                 if out in self.allowed and not self.m.edges[out].get("spur")
+                 and self.m.edges[out]["to"] == dest]
+        if len(sides) == 1 and sides[0] in ("left", "right"):
+            return i, incoming, node, sides[0]
+
+    def through_patch(self, color):
+        """Current visit's (node, outgoing edge, unused spur side), in travel coordinates.
+
+        Never infer a visit from distance, the destination alone or a deferred
+        patch. The outgoing edge can lead directly to another real junction.
+        """
+        if (not color or not self.route or self.spur or self._target_i is None
+                or not 0 <= self._route_pos < self._target_i):
+            return None
+        node = self.route[self._route_pos]
+        if self.m.by_color.get(color) != node or self.m.nodes[node]["crossing"]:
+            return None
+        loc = self.where()
+        if (not loc or not loc["known"] or loc["candidates"] != 1
+                or loc["last_node"] != node):
+            return None
+        edge = self.m.edges[loc["edge"]]
+        if (edge.get("spur") or edge["from"] != node
+                or edge["to"] != self.route[self._route_pos + 1]):
+            return None
+        side = self.m.spur_side_at(node, edge["dir"])
+        return (node, loc["edge"], side) if side else None
+
     def where(self, odo=None):
         """지금 위치 추정: 마지막 노드, 엣지, 다음 노드, 엣지 위 거리, 후보 수."""
         best = self._best()
