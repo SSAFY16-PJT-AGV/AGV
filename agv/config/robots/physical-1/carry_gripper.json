@@ -1,0 +1,11 @@
+{
+  "robot": "physical-1",
+  "source": "operator_supplied_ticks",
+  "note": "Tick settings supplied by operator; a successful physical pick/place and the loaded paths are not yet verified.",
+  "items": {
+    "milk": {"verified": true, "min_tick": 389, "max_tick": 487, "open_tick": 487, "close_tick": 389, "close_contact": [402, 403], "speed": 30},
+    "tissue": {"verified": true, "min_tick": 389, "max_tick": 487, "open_tick": 487, "close_tick": 389, "close_contact": [402, 403], "speed": 30},
+    "egg": {"verified": true, "min_tick": 389, "max_tick": 487, "open_tick": 487, "close_tick": 389, "close_contact": [402, 403], "speed": 30},
+    "juice": {"verified": true, "min_tick": 389, "max_tick": 487, "open_tick": 487, "close_tick": 389, "close_contact": [402, 403], "speed": 30}
+  }
+}

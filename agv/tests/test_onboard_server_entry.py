@@ -1,6 +1,9 @@
 import unittest
 import sys
 import types
+import os
+import json
+from pathlib import Path
 from unittest.mock import patch
 from unittest.mock import Mock
 
@@ -23,6 +26,57 @@ class Controller:
 
 
 class ServerEntryTests(unittest.TestCase):
+    def test_profiled_entry_constructs_shared_controller_and_hold_ownership(self):
+        import agv
+        from agv.task import onboard_server_entry as entry
+        from agv.tests.test_carry_servo import Bus
+        from agv.tests.test_carry_gripper import profiles
+        config = Path(__file__).resolve().parents[1] / 'config' / 'robots' / 'physical-1'
+        with (config / 'carry.json').open(encoding='utf8') as f: carry = json.load(f)
+        with (config / 'arc_shelf.json').open(encoding='utf8') as f: shelves = json.load(f)
+        from agv.task.carry_paths import plan
+        route = plan(carry, shelves, 'N02', 1, 'to_grasp')
+        calibration = {'robot': 'physical-1', 'loaded_paths_verified': True, 'camera_min': 754,
+                       'verified_routes': [{'op': 'pick', 'item': 'egg', 'shelf': 'N02', 'slot': 1,
+                                            'carry': route['start'], 'grasp': route['end']}]}
+        state = {'opened': False}
+        class FakePort:
+            def __init__(self):
+                self.port = types.SimpleNamespace(ser=types.SimpleNamespace(fileno=lambda: 9))
+            def close(self): state['opened'] = False
+        def open_port(scs, device):
+            state['opened'] = True
+            return FakePort()
+        def holders(device):
+            return ['/proc/%d/fd/9' % os.getpid()] if state['opened'] else []
+        bus = Bus()
+        bus.verify_codec = lambda: {'ok': True}
+        scs = types.SimpleNamespace(PacketHandler=lambda version: object())
+        def server(argv, task_controller):
+            self.assertTrue(task_controller.requires_task_permit)
+            self.assertTrue(task_controller.direct_taught_tasks)
+            self.assertTrue(task_controller._controller.hold_permitted())
+            self.assertTrue(task_controller._controller.gripper.hold_permitted())
+            if task_controller._controller.servo_only:
+                self.assertFalse(task_controller.needs_task_frame)
+                self.assertEqual({'method': 'servo_feedback', 'payload_confirmed': False},
+                                 task_controller.task_verification)
+            self.assertIn('--tasks', argv)
+            return 7
+        with patch.object(agv, 'explore', types.SimpleNamespace(main=server), create=True), \
+             patch('agv.tools.teach_shelf.load_sdk', return_value=scs), \
+             patch('agv.task.field_owner.port_holders', side_effect=holders), \
+             patch.object(entry, 'open_physical_port', side_effect=open_port), \
+             patch('agv.task.servo_init_controller.SDKAdapter', return_value=bus):
+            result = entry.run_profiled_carry_server([], str(config / 'carry.json'),
+                str(config / 'arc_shelf.json'), profiles(), lambda *a: True,
+                lambda *a: True, lambda: True, calibration, enabled=True)
+            result_auto = entry.run_autonomous_carry_server([], str(config / 'carry.json'),
+                str(config / 'arc_shelf.json'), profiles(), calibration, enabled=True)
+        self.assertEqual(7, result)
+        self.assertEqual(7, result_auto)
+        self.assertFalse(state['opened'])
+
     def test_open_requests_tty_lock_without_invalid_root_second_open_probe(self):
         from agv.task.onboard_server_entry import open_physical_port
         calls = []

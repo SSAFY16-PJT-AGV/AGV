@@ -19,6 +19,7 @@ def make_onboard_arm(controller, initial_angles):
     stop = getattr(controller, 'stop', None)
     backend = controller.run_command if direct else OnboardCommandCycle(controller.run_stage)
     grip = OnboardGrip(backend,
-                       cancel_event=stop if isinstance(stop, threading.Event) else None)
+                       cancel_event=stop if isinstance(stop, threading.Event) else None,
+                       require_frame=getattr(controller, 'needs_task_frame', True) is not False)
     return ThreadedArm(controller.move_pose, grip_fn=grip,
                        read_fn=controller.read_pose, servo_angles=initial_angles)

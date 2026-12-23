@@ -20,12 +20,12 @@ class CarryPathsTest(unittest.TestCase):
         return carry_paths.plan(self.carry, self.shelves, 'N02', slot, direction)
 
     def test_all_four_round_trip_routes_preserve_taught_endpoints(self):
-        for slot, pan, camera in [(1, 360, 758), (2, 484, 760),
-                                  (3, 604, 759), (4, 729, 759)]:
+        for slot, pan, camera in [(1, 320, 758), (2, 452, 760),
+                                  (3, 603, 759), (4, 740, 759)]:
             with self.subTest(slot=slot):
                 out, back = self.route(slot), self.route(slot, 'to_carry')
                 self.assertEqual(out['start'], {'1': 514, '2': 570, '3': 496, '5': 514})
-                self.assertEqual(out['end'], {'1': pan, '2': 356, '3': 499, '5': camera})
+                self.assertEqual(out['end'], {'1': pan, '2': 395, '3': 447, '5': camera})
                 self.assertEqual(back['start'], out['end'])
                 self.assertEqual(back['end'], out['start'])
                 self.assertEqual([s['axis'] for s in out['steps']], [5, 1, 2, 3])

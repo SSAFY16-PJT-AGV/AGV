@@ -10,12 +10,13 @@ import time
 
 
 class OnboardGrip(object):
-    def __init__(self, backend=None, max_age_s=0.5, cancel_event=None):
+    def __init__(self, backend=None, max_age_s=0.5, cancel_event=None, require_frame=True):
         if backend is not None and not callable(backend):
             raise ValueError('backend must be callable')
         if isinstance(max_age_s, bool) or not 0 < max_age_s <= 1:
             raise ValueError('frame age limit must be between 0 and 1 second')
         self._backend = backend
+        self._require_frame = require_frame
         self._max_age = float(max_age_s)
         self._lock = threading.Lock()
         self._sample = None
@@ -45,8 +46,10 @@ class OnboardGrip(object):
 
     def __call__(self, cmd):
         sample = self.latest_frame()
-        if sample is None:
+        if sample is None and self._require_frame:
             return False, 'onboard_frame_unavailable'
+        if sample is None:
+            sample = {}
         if self._backend is None:
             return False, 'calibration_required'
         sample['latest_frame'] = self.latest_frame

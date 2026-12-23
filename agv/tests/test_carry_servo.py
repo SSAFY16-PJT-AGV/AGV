@@ -54,24 +54,26 @@ class CarryServoTest(unittest.TestCase):
             return True
         self.controller = CarryServoController(self.bus, threading.Event(), self.carry,
             self.shelves, gripper, evidence, lambda cmd, sample: True, lambda: True,
-            754, clock=self.clock, sleep=self.clock.sleep)
+            754, clock=self.clock, sleep=self.clock.sleep, route_allowed=lambda cmd: True,
+            hold_permitted=lambda: True)
+        self.controller.bind_task_permit(lambda: True)
 
     def test_pick_then_place_uses_shared_path_and_separate_gripper(self):
         self.assertEqual((True, None), self.controller.run_command(self.cmd, self.sample))
-        self.assertEqual(['close'], self.actions)
+        self.assertEqual(['open', 'close'], self.actions)
         goals = [(i, v) for i, a, v in self.bus.writes if a == 42]
-        self.assertEqual([(5,758),(1,360),(2,356),(3,499),(4,389),
+        self.assertEqual([(4,497),(5,758),(1,320),(2,395),(3,447),(4,389),
                           (3,496),(2,570),(1,514),(5,514)], goals)
         self.assertIn('lifted', self.stages)
         self.cmd['op'] = 'place'
         self.assertEqual((True, None), self.controller.run_command(self.cmd, self.sample))
-        self.assertEqual(['close', 'open'], self.actions)
+        self.assertEqual(['open', 'close', 'open'], self.actions)
         self.assertLess(self.stages.index('supported'), self.stages.index('released'))
 
     def test_missing_visual_confirmation_cannot_report_success_or_continue(self):
         self.disallow.add('target')
         self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
-        self.assertEqual([], self.actions)
+        self.assertEqual(['open'], self.actions)
         previous = list(self.bus.writes)
         self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
         self.assertEqual(previous, self.bus.writes)
@@ -84,20 +86,130 @@ class CarryServoTest(unittest.TestCase):
                 self.bus.rows[5]['position'] = 753
         self.bus.write_word = low_camera
         self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
-        self.assertNotIn((1, 42, 360), self.bus.writes)
-        self.assertEqual([], self.actions)
+        self.assertNotIn((1, 42, 320), self.bus.writes)
+        self.assertEqual(['open'], self.actions)
 
     def test_unknown_shelf_does_not_issue_motion(self):
         self.cmd['shelf'] = 'N01'
         self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
         self.assertEqual([], self.bus.writes)
 
+    def test_missing_item_calibration_is_rejected_before_arm_movement(self):
+        class UnconfiguredGripper:
+            def validate(self, cmd): return False
+            def __call__(self, *args): raise AssertionError('must not move')
+        self.controller.gripper = UnconfiguredGripper()
+        self.assertEqual((False, 'calibration_required'),
+                         self.controller.run_command(self.cmd, self.sample))
+        self.assertEqual([], self.bus.writes)
+        self.assertEqual([], self.stages)
+
+    def test_task_permit_is_required_before_any_motion(self):
+        self.controller.bind_task_permit(lambda: False)
+        self.assertEqual((False, 'arm_state_unknown'),
+                         self.controller.run_command(self.cmd, self.sample))
+        self.assertEqual([], self.bus.writes)
+
+    def test_unverified_slot_and_item_are_rejected_before_motion(self):
+        self.controller.route_allowed = lambda cmd: False
+        self.assertEqual((False, 'calibration_required'),
+                         self.controller.run_command(self.cmd, self.sample))
+        self.assertEqual([], self.bus.writes)
+
+    def test_route_verification_binds_operation_item_slot_and_pose(self):
+        from agv.task.onboard_server_entry import verified_route_checker
+        from agv.task.carry_paths import plan
+        route = plan(self.carry, self.shelves, 'N02', 1, 'to_grasp')
+        record = {'op': 'pick', 'item': 'egg', 'shelf': 'N02', 'slot': 1,
+                  'carry': route['start'], 'grasp': route['end']}
+        allowed = verified_route_checker(self.carry, self.shelves, [record])
+        self.assertTrue(allowed(self.cmd))
+        self.assertFalse(allowed(dict(self.cmd, op='place')))
+        self.assertFalse(allowed(dict(self.cmd, item='milk')))
+        changed = dict(record, grasp=dict(record['grasp'], **{'1': 321}))
+        with self.assertRaises(ValueError):
+            verified_route_checker(self.carry, self.shelves, [changed])
+
+    def test_servo_only_pick_and_place_need_no_camera_or_confirmation(self):
+        from agv.task.carry_gripper import CarryGripper
+        from agv.tests.test_carry_gripper import profiles
+        original = self.bus.write_word
+        def contact(axis, addr, value, clock, deadline):
+            original(axis, addr, value, clock, deadline)
+            if axis == 4 and addr == 42 and value == 389:
+                self.bus.rows[4]['position'] = 402
+        self.bus.write_word = contact
+        grip = CarryGripper(self.bus, threading.Event(), lambda: True, profiles(),
+                            self.clock, self.clock.sleep)
+        grip.bind_hold_permit(lambda: True)
+        controller = CarryServoController(self.bus, threading.Event(), self.carry, self.shelves,
+            grip, None, None, lambda: True, 754, clock=self.clock, sleep=self.clock.sleep,
+            route_allowed=lambda cmd: True, hold_permitted=lambda: True, servo_only=True)
+        controller.bind_task_permit(lambda: True)
+        self.assertFalse(controller.needs_task_frame)
+        self.assertEqual({'method': 'servo_feedback', 'payload_confirmed': False}, controller.task_verification)
+        self.assertEqual((True, None), controller.run_command(self.cmd, {}))
+        goals = [(i, v) for i, a, v in self.bus.writes if a == 42]
+        self.assertEqual([(4,497),(5,758),(1,320),(2,395),(3,447),(4,389),
+                          (3,496),(2,570),(1,514),(5,514)], goals)
+        self.cmd['op'] = 'place'
+        self.assertEqual((True, None), controller.run_command(self.cmd, {}))
+
+    def test_servo_only_does_not_continue_if_gripper_contact_is_lost(self):
+        from agv.task.carry_gripper import CarryGripper
+        from agv.tests.test_carry_gripper import profiles
+        original = self.bus.write_word
+        def lose_contact(axis, addr, value, clock, deadline):
+            original(axis, addr, value, clock, deadline)
+            if axis == 4 and addr == 42 and value == 389:
+                self.bus.rows[4]['position'] = 402
+            elif axis == 3 and addr == 42 and value == 496:
+                self.bus.rows[4]['position'] = 410
+        self.bus.write_word = lose_contact
+        grip = CarryGripper(self.bus, threading.Event(), lambda: True, profiles(),
+                            self.clock, self.clock.sleep)
+        controller = CarryServoController(self.bus, threading.Event(), self.carry, self.shelves,
+            grip, None, None, lambda: True, 754, clock=self.clock, sleep=self.clock.sleep,
+            route_allowed=lambda cmd: True, hold_permitted=lambda: True, servo_only=True)
+        controller.bind_task_permit(lambda: True)
+        self.assertEqual((False, 'arm_state_unknown'), controller.run_command(self.cmd, {}))
+        self.assertNotIn((1, 42, 514), self.bus.writes)
+
+    def test_servo_only_arm_bridge_runs_without_camera_frames(self):
+        from agv.task.grip import OnboardGrip
+        calls = []
+        bridge = OnboardGrip(lambda cmd, sample: (calls.append((cmd, sample)), (True, None))[1],
+                             require_frame=False)
+        self.assertEqual((True, None), bridge({'op': 'pick'}))
+        self.assertEqual('pick', calls[0][0]['op'])
+        self.assertIsNone(calls[0][1]['latest_frame']())
+
     def test_loss_of_payload_does_not_report_pick_success(self):
         self.controller.loaded_ok = lambda cmd, sample: False
         self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
-        self.assertEqual(['close'], self.actions)
+        self.assertEqual(['open', 'close'], self.actions)
         self.assertNotIn('lifted', self.stages)
         self.assertNotIn((2, 42, 570), self.bus.writes)
+
+    def test_unconfirmed_lift_stops_before_returning_base(self):
+        self.disallow.add('lifted')
+        self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
+        self.assertIn((2, 42, 570), self.bus.writes)
+        self.assertNotIn((1, 42, 514), self.bus.writes)
+
+    def test_stop_attempts_owned_axis_hold_after_permit_is_withdrawn(self):
+        allowed = [True]
+        self.controller.permitted = lambda: allowed[0]
+        write = self.bus.write_word
+        def interrupted(axis, addr, value, clock, deadline):
+            write(axis, addr, value, clock, deadline)
+            if axis == 5 and addr == 42 and value == 758:
+                allowed[0] = False
+                self.bus.rows[5]['position'] = 700
+        self.bus.write_word = interrupted
+        self.assertEqual((False, 'arm_state_unknown'), self.controller.run_command(self.cmd, self.sample))
+        self.assertIn((5, 42, 700), self.bus.writes)
+        self.assertNotIn((1, 42, 320), self.bus.writes)
 
     def test_owner_advertises_direct_command_to_arm_factory(self):
         class Port:

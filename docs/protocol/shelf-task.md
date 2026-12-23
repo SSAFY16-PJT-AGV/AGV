@@ -39,6 +39,13 @@
 
 ## 작업 결과 `agv/{id}/task` (QoS 1)
 
+교시 자세를 사용하는 1호기의 서보 피드백 모드는 선반 마커를 인식하지 않는다.
+이 모드는 팔 위치와 집게 접촉 구간으로 명령 수행 여부만 확인한다. 제안 필드
+`verification: {"method":"servo_feedback", "payload_confirmed":false}`는
+물품의 실제 들림·놓임이 독립적으로 확인되지 않았음을 표시한다. `shelf_state`는
+`null`이다. 작업이 불확실하면 `failed`와 이유를 보고하고 로봇의 작업은 복구 전까지
+유지한다. 현재 서버 재고 장부는 선반 관측이 없는 성공을 자동 확정하지 않는다.
+
 ```json
 {"type": "task_result", "event_id": "9a9b77ec8f674d34-t3", "robot_session": "9a9b77ec8f674d34",
  "ts": 1795662394.3, "map_id": "mat_ssafy_v3@v0", "order_id": "T7",

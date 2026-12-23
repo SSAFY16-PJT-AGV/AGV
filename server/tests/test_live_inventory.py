@@ -230,6 +230,19 @@ class LiveInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'different content'):
             self.store.record_task_result('physical-1', conflict)
 
+    def test_servo_only_done_remains_unknown_without_shelf_observation(self):
+        self.restock_setup()
+        job = self.store.plan_replenishment()
+        job = self.store.claim_job(job['job_id'], 'physical-1', 'session-1', 'pickup-1', 'deliver-1')
+        self.now += 1
+        result = self.result(job, True, event='servo-only')
+        result['shelf_state'] = None
+        result['verification'] = {'method': 'servo_feedback', 'payload_confirmed': False}
+        recorded = self.store.record_task_result('physical-1', result)
+        self.assertEqual('unknown', recorded['state'])
+        self.assertEqual('physical action result lacks matching shelf verification', recorded['reason'])
+        self.assertEqual(2, len(self.store.snapshot()['claims']))
+
     def test_verified_actions_finish_despite_later_camera_occlusion(self):
         self.observe('N01', 'source', ['milk', 'empty', 'empty', 'empty'])
         self.observe('N02', 'milkcam', ['empty'] * 4)

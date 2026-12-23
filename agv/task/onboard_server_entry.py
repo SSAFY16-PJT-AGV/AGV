@@ -118,7 +118,7 @@ def run_arc_server(argv, robot, calibration, observe_target, permitted, *, enabl
 
 
 def run_carry_server(argv, carry_path, shelf_path, gripper_factory, evidence,
-                     loaded_ok, permitted, calibration, *, enabled=False):
+                     loaded_ok, permitted, calibration, *, enabled=False, servo_only=False):
     """Wire the taught routes to the physical-1 task server under one bus owner.
 
     The site must supply a commissioned gripper, independent evidence and a
@@ -131,7 +131,9 @@ def run_carry_server(argv, carry_path, shelf_path, gripper_factory, evidence,
             calibration.get('loaded_paths_verified') is not True or
             type(calibration.get('camera_min')) is not int or
             not 754 <= calibration['camera_min'] <= 758 or
-            not all(callable(f) for f in (gripper_factory, evidence, loaded_ok, permitted)) or
+            type(servo_only) is not bool or
+            not all(callable(f) for f in (gripper_factory, permitted)) or
+            (not servo_only and not all(callable(f) for f in (evidence, loaded_ok))) or
             permitted() is not True):
         raise ValueError('commissioned loaded path and site interfaces required')
     from .. import arm, explore
@@ -143,6 +145,7 @@ def run_carry_server(argv, carry_path, shelf_path, gripper_factory, evidence,
         carry = json.load(f)
     with open(shelf_path, encoding='utf-8') as f:
         shelves = json.load(f)
+    route_allowed = verified_route_checker(carry, shelves, calibration.get('verified_routes'))
     args = list(argv)
     if any(a.split('=')[0] in ('--config', '--robot', '--mode', '--no-arm') for a in args):
         raise ValueError('robot and mode are selected by the carry server')
@@ -157,17 +160,76 @@ def run_carry_server(argv, carry_path, shelf_path, gripper_factory, evidence,
     def build(port, stop):
         expected = '/proc/%d/fd/%d' % (os.getpid(), port.port.ser.fileno())
 
+        def bus_owned():
+            return port_holders(arm.DEVICE) == [expected]
+
         def live():
-            return permitted() is True and port_holders(arm.DEVICE) == [expected]
+            return permitted() is True and bus_owned()
 
         sdk = SerializedSDK(SDKAdapter(scs.PacketHandler(1), port.port))
         if not live() or sdk.verify_codec().get('ok') is not True:
             raise RuntimeError('servo ownership or codec unverified')
         gripper = gripper_factory(sdk, stop, live)
+        bind_hold = getattr(gripper, 'bind_hold_permit', None)
+        if callable(bind_hold):
+            bind_hold(bus_owned)
         return CarryServoController(sdk, stop, carry, shelves, gripper, evidence,
-                                    loaded_ok, live, calibration['camera_min'])
+                                    loaded_ok, live, calibration['camera_min'],
+                                    route_allowed=route_allowed, hold_permitted=bus_owned,
+                                    servo_only=servo_only)
 
     return run_server_with_owner(explore.main, args, OnboardServerOwner(open_bus, build))
+
+
+def verified_route_checker(carry, shelves, verified_routes):
+    """Bind each operator-verified route to its exact stored endpoints."""
+    from copy import deepcopy
+    from .carry_paths import plan
+    if not isinstance(verified_routes, list) or not verified_routes:
+        raise ValueError('per-slot verified route records are required')
+    records = deepcopy(verified_routes)
+    for record in records:
+        if (not isinstance(record, dict) or record.get('op') not in ('pick', 'place') or
+                not isinstance(record.get('item'), str) or not record['item'] or
+                type(record.get('slot')) is not int or not isinstance(record.get('shelf'), str)):
+            raise ValueError('invalid verified route record')
+        route = plan(carry, shelves, record['shelf'], record['slot'], 'to_grasp')
+        if record.get('carry') != route['start'] or record.get('grasp') != route['end']:
+            raise ValueError('verified route endpoints do not match current pose files')
+
+    def allowed(cmd):
+        return any(cmd.get('op') == r['op'] and cmd.get('item') == r['item'] and
+                   cmd.get('shelf') == r['shelf'] and
+                   cmd.get('slot') == r['slot'] for r in records)
+    return allowed
+
+
+def run_profiled_carry_server(argv, carry_path, shelf_path, profiles, evidence,
+                              loaded_ok, permitted, calibration, *, enabled=False):
+    """Use the shared servo owner and a locally configured axis-4 controller."""
+    from .carry_gripper import CarryGripper, validate_profiles
+    validate_profiles(profiles)
+
+    def make_gripper(sdk, stop, live):
+        return CarryGripper(sdk, stop, live, profiles)
+
+    return run_carry_server(argv, carry_path, shelf_path, make_gripper, evidence,
+                            loaded_ok, permitted, calibration, enabled=enabled)
+
+
+def run_autonomous_carry_server(argv, carry_path, shelf_path, profiles, calibration,
+                                *, permitted=None, enabled=False):
+    """Run taught tasks from servo feedback without image or operator prompts."""
+    from .carry_gripper import CarryGripper, validate_profiles
+    validate_profiles(profiles)
+    if permitted is None:
+        permitted = lambda: True
+
+    def make_gripper(sdk, stop, live):
+        return CarryGripper(sdk, stop, live, profiles)
+
+    return run_carry_server(argv, carry_path, shelf_path, make_gripper, None, None,
+                            permitted, calibration, enabled=enabled, servo_only=True)
 
 
 def main(argv=None):

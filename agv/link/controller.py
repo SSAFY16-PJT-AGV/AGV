@@ -554,6 +554,27 @@ class LinkController(object):
         self._note("link_stopped", order_id=o["order_id"], seq=o["seq"], node=release, final=final)
 
     # ---------- 선반 작업 ----------
+    def permit_shelf_task(self):
+        """Live vehicle and connection interlock for a currently parked task."""
+        r, order = self.runner, self.book.current
+        task = self._task
+        if r is None or not isinstance(order, dict) or not isinstance(task, dict):
+            return False
+        spur = self.nav.spur or {}
+        current = task.get('task')
+        return (not self.error and self.rejected is None and not self._strict_disconnect_latched
+                and not self._route_hold and self.link.connected and self.link.hold_ready
+                and not getattr(self.link, 'disconnect_pending', lambda: False)()
+                and not getattr(self.link, 'hold_pending', lambda: False)()
+                and not r.finished and r.state == 'hold' and r.hold_reason == 'nav_hold'
+                and getattr(r, '_end_lost', None) is False and getattr(r, '_parked', None) is not None
+                and self._parking_target is not None and r.odo >= self._parking_target
+                and getattr(r, '_sent', None) == (0., 0.) and self.book.at_final_release
+                and task.get('order', {}).get('order_id') == order.get('order_id')
+                and current is not None and spur.get('state') == 'parked'
+                and spur.get('parent') == getattr(current, 'shelf', None)
+                and spur.get('node') == self.nav.at_node == order.get('released_until'))
+
     def _permit_pose(self):
         r, order = self.runner, self.book.current
         spur = self.nav.spur or {}
@@ -585,6 +606,36 @@ class LinkController(object):
         if self._task is None:
             return
         out = self.tasks.step(now, frame)
+        if getattr(self.tasks, 'report_without_shelf', False) is True:
+            # Preserve one event ID while retrying a failed enqueue. Unknown arm
+            # state is reported as failure but the task stays latched in place.
+            pending = self._task.get('pending_result')
+            if pending is None:
+                terminal = out is not None
+                if out is None and not self._task.get('failure_reported'):
+                    out = self.tasks.failure_report()
+                if out is not None:
+                    o = self._task['order']
+                    ctx = self._ctx(now, o, out.task.shelf)
+                    ctx['verification'] = self.tasks.verification
+                    pending = (encode_result(out, ctx), terminal)
+                    self._task['pending_result'] = pending
+                    if not terminal:
+                        self.error = out.reason
+            if pending is None:
+                return
+            try:
+                accepted = self._publish('task', pending[0]) is True
+            except Exception:
+                accepted = False
+            if accepted:
+                if pending[1]:
+                    self._task = None
+                    self.book.mark_finished()
+                else:
+                    self._task['failure_reported'] = True
+                    self._task.pop('pending_result', None)
+            return
         if out is None:
             return
         o = self._task["order"]

@@ -97,6 +97,25 @@ class OnboardServerOwner:
     def run_command(self, cmd, sample):
         return self._call('run_command', cmd, sample)
 
+    @property
+    def requires_task_permit(self):
+        return self._controller is not None and getattr(self._controller, 'requires_task_permit', False) is True
+
+    @property
+    def direct_taught_tasks(self):
+        return self._controller is not None and getattr(self._controller, 'direct_taught_tasks', False) is True
+
+    @property
+    def needs_task_frame(self):
+        return self._controller is None or getattr(self._controller, 'needs_task_frame', True) is not False
+
+    @property
+    def task_verification(self):
+        return getattr(self._controller, 'task_verification', None)
+
+    def bind_task_permit(self, permit):
+        return self._call('bind_task_permit', permit)
+
     def close(self):
         with self._condition:
             self._closing = True

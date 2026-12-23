@@ -219,6 +219,14 @@ def _make_tasks(a, cfg, rid, note, controller=None, navmap=None):
     from .perception.shelf import ShelfLayout, camera_from_config, load_config
     from .task import TaskExecutor, ThreadedArm
     pcfg = load_config(robot=rid)
+    if controller is not None and getattr(controller, 'direct_taught_tasks', False) is True:
+        from .task.carry_executor import CarryTaskExecutor
+        from .task.onboard_arm_factory import make_onboard_arm
+        arm = make_onboard_arm(controller, controller.read_pose())
+        layout = ShelfLayout.from_map(pcfg, navmap)
+        print(u'선반 인식 없이 교시 자세와 현장 확인으로 집기·놓기')
+        return CarryTaskExecutor(arm, layout.shelves, verification=controller.task_verification,
+                                 use_frames=controller.needs_task_frame)
     drive = arm_mod.saved_pose(cfg)
     observe = dict(drive or {})
     observe.update(dict((str(k), float(v)) for k, v in pcfg["observe_pose"]["servo_angles"].items()))
@@ -262,6 +270,8 @@ def _start_link(a, cfg, nav, nmap, runner, logger, controller=None):
                              battery=make_battery(lc), log=note, tasks=tasks,
                              slot_driver=getattr(a, "slot_driver", None))
         ctl.attach(runner)
+        if controller is not None and getattr(controller, 'requires_task_permit', False) is True:
+            controller.bind_task_permit(ctl.permit_shelf_task)
         ok = link.wait_connected(5.0)
         print(u"MQTT %s:%d %s, 로봇 %s, 맵 %s - 첫 주문을 기다려요(첫 노드 %s)" % (
             st["host"], st["port"], u"연결됨" if ok else u"아직 연결 안 됨(계속 다시 시도)", rid,

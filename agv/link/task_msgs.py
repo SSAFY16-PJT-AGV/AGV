@@ -105,12 +105,15 @@ def encode_result(outcome, ctx):
     """작업 결과 메시지."""
     t = outcome.task
     shelf_after = outcome.after if outcome.after is not None else outcome.before
-    return {"type": "task_result", "event_id": ctx["event_id"], "robot_session": ctx["session"],
+    msg = {"type": "task_result", "event_id": ctx["event_id"], "robot_session": ctx["session"],
             "ts": ctx["ts"], "map_id": ctx["map_id"], "order_id": ctx.get("order_id"),
             "action": t.action, "shelf": t.shelf, "slot": t.slot,
             "slot_id": _slot_id(ctx.get("slot_ids"), t.slot), "item": t.item,
             "result": "done" if outcome.ok else "failed", "reason": outcome.reason,
             "carrying": outcome.carrying, "shelf_state": shelf_body(shelf_after, ctx.get("slot_ids"))}
+    if ctx.get('verification') is not None:
+        msg['verification'] = dict(ctx['verification'])
+    return msg
 
 
 def _slot_id(slot_ids, k):
