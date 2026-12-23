@@ -59,6 +59,19 @@ class TargetTests(unittest.TestCase):
         self.assertEqual('unknown', stage.run_stage('align', self.cmd, sample)['status'])
         self.assertEqual([7, 8], seen)
 
+    def test_lift_progress_is_not_proof_of_completion(self):
+        on_shelf = dict(self.obs, carrying=None)
+        held = dict(self.obs, state='empty', carrying='milk')
+        for stage, expected in [('lift', (True, False)), ('lift_progress', (True, True)),
+                                ('verify_lift', (False, True))]:
+            with self.subTest(stage=stage):
+                self.assertEqual(expected, tuple(validate_target(self.cmd, obs, self.cal, stage)
+                                                 for obs in (on_shelf, held)))
+                for invalid in (self.obs, dict(on_shelf, carrying='milk'), dict(held, carrying=None),
+                                dict(held, carrying='juice'), dict(on_shelf, state='unknown'),
+                                dict(held, slot_id=7), dict(on_shelf, sequence=4)):
+                    self.assertFalse(validate_target(self.cmd, invalid, self.cal, stage))
+
     def test_handoff_requires_the_observed_change_at_the_same_slot(self):
         place = dict(self.cmd, op='place')
         held = dict(self.obs, state='empty', carrying='milk')

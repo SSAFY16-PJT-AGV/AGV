@@ -37,8 +37,14 @@ def validate_target(cmd, observation, calibration, stage=None):
                 abs((o['yaw_deg'] - cmd['yaw_deg'] + 180) % 360 - 180) > deg):
             return False
         if cmd['op'] == 'pick':
-            if stage == 'verify_lift':
-                return o['state'] == 'empty' and o['carrying'] == cmd['item']
+            if stage in ('lift', 'lift_progress', 'verify_lift'):
+                # Contact can precede separation. Only the intermediate frames
+                # may show either side of the transfer, always at this slot.
+                on_shelf = o['state'] == cmd['item'] and o['carrying'] is None
+                held = o['state'] == 'empty' and o['carrying'] == cmd['item']
+                if 'supported' in o and o['supported'] is not on_shelf:
+                    return False
+                return (on_shelf and stage != 'verify_lift') or (held and stage != 'lift')
             return o['state'] == cmd['item']
         if cmd['op'] == 'place' and stage in ('retreat', 'verify_release'):
             return o['state'] == cmd['item'] and o['carrying'] is None

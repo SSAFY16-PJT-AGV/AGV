@@ -5,6 +5,35 @@
 `verify_lift`에서는 원래 칸이 비었고 같은 물건이 집게에 있는지 새 관측으로 확인한다.
 실험대 전용 좌표나 Jupyter 세션에 의존하지 않는다.
 
+이 문서는 집게를 조작하는 `load`·`unload` 작업에 적용한다. [칸 번호로 팔 자세만 준비하는 명령](SLOT_POSE.md)은
+집게를 움직이거나 물품을 들어 올리지 않는다. 해당 명령에는 선반 관측이나 이 문서의 파지 판정이 필요 없다.
+
+## 들기 성공을 확인하는 시점
+
+`step_ticks`는 한 번에 변경할 서보 목표의 최대 간격이다. 물품이 선반에서 떨어지는 시점은 칸과 물품에 따라 달라질 수 있다.
+제어기는 2번 축을 실측한 `lift_q2`까지 올리며, 각 증분 사이에 같은 선반과 칸을 새로 관측한다.
+
+| 시점 | 원래 칸의 `state` | 집게의 `carrying` | 다음 동작 |
+| --- | --- | --- | --- |
+| 집게를 닫고 상승하기 직전 | 주문한 물품 | `None` | 접촉을 확인하면 상승 시작 |
+| 상승 중 물품이 선반에 남아 있을 때 | 주문한 물품 | `None` | 접촉을 유지하면서 다음 증분으로 진행 |
+| 상승 중 물품이 선반에서 분리된 뒤 | `empty` | 주문한 물품 | 이후에도 분리 상태가 유지되어야 상승 계속 |
+| 목표 높이에서 정지한 뒤 `verify_lift` | `empty` | 주문한 물품 | 새 관측과 서보 피드백이 일치해야 집기 성공 |
+
+상승 도중의 판정은 내부에서 `lift_progress`로 구분한다. 서버 명령이나 작업 단계는 추가되지 않는다.
+분리가 마지막 높이에서 처음 확인돼도 된다. 먼저 분리된 물품이 선반으로 돌아오거나, 물품이 바뀌거나,
+칸이 `unknown`이 되면 추가 이동을 중단한다. 칸의 물품 마커가 사라진 것만으로는
+[빈칸을 확정할 수 없다](../docs/perception/shelf-perception.md).
+
+- 상승 전부터 마지막 확인까지 `gripped=True`와 `path_clear=True`가 필요하다. `supported`를 제공하면
+  물품이 아직 선반에 있을 때는 `True`, 분리된 뒤에는 `False`여야 한다.
+- 4번 축의 목표와 접촉 구간을 각 이동 직후와 관측 처리 후에 확인한다. 마지막에는 2번 축 목표가
+  `lift_q2`와 일치하고 실제 위치 오차가 5틱 이내여야 한다.
+- 서보가 멈춘 뒤 수신한 새 프레임만 쓴다. 다음 프레임을 기다리는 제한 시간은 1초다.
+  관측 처리와 서보 재확인을 마칠 때 프레임 수신 후 0.5초가 지나면 해당 관측을 사용하지 않는다.
+  실물에서는 카메라 지연과 서보 응답 시간을 함께 측정한다.
+- 확인이 끊기면 `arm_state_unknown`으로 대기한다. 실제 집게와 물품 상태를 확인하기 전에는 재시도하지 않는다.
+
 ## 서버 주문
 
 기존 [선반 작업 규격](../docs/protocol/shelf-task.md)의 `action_at_end`에 아래 객체 하나를 넣는다.
@@ -91,5 +120,9 @@ run_arc_server(argv, robot_id, calibration, observe_target, permitted,
 테스트의 틱, 속도, 영상 판정은 모의 장비 전용이다.
 
 ```sh
-python3 -m unittest agv.tests.test_arc_shelf agv.tests.test_onboard_command_cycle agv.tests.test_link.TestOrderBook -v
+python3 -B -m unittest agv.tests.test_arc_shelf agv.tests.test_onboard_target_binding agv.tests.test_onboard_command_cycle agv.tests.test_link.TestOrderBook -v
 ```
+
+[원호형 선반 테스트](tests/test_arc_shelf.py)는 1~10틱에서 집기와 놓기, 마지막 높이에서의 분리,
+분리 후 미끄러짐과 관측 지연, 접촉 범위 이탈, 서버 주문에서 작업 실행기까지의 흐름을 검사한다.
+실제 장비의 파지력과 분리 높이는 별도로 검증해야 한다.

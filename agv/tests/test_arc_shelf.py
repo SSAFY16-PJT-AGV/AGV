@@ -102,6 +102,149 @@ class ArcTests(unittest.TestCase):
         return cycle(cmd, dict(self.latest(), latest_frame=self.latest,
                                cancelled=lambda: getattr(self, 'cancelled', False)))
 
+    def during_lift(self, update):
+        """Only inject feedback after closing, never during the clearance move."""
+        def after_write():
+            axis, goal = self.bus.writes[-1]
+            if axis == 2 and self.bus.rows[4]['goal'] == self.profile['grips']['milk']['goal']:
+                update(goal)
+        self.bus.after_write = after_write
+
+    def test_pick_and_place_at_each_configured_increment(self):
+        for step in range(1, 11):
+            with self.subTest(step=step):
+                self.profile['step_ticks'] = step
+                self.bus = Bus()
+                cycle = self.cycle()
+                self.assertEqual((True, None), self.run_cmd(cycle, 1))
+                self.assertEqual(('held', 'verify_lift'), (cycle.state, cycle.last_stage))
+                lift = self.bus.writes[self.bus.writes.index((4, 390)) + 1:]
+                self.assertEqual((2, self.profile['lift_q2']), lift[-1])
+                previous = self.records[1]['ticks']['2']
+                for axis, goal in lift:
+                    self.assertEqual(2, axis)
+                    self.assertTrue(0 < goal - previous <= step)
+                    previous = goal
+                self.assertEqual((True, None), self.run_cmd(cycle, 1, 'place', shelf='N01', slot_id=1))
+                self.assertEqual('empty', cycle.state)
+
+    def test_separation_may_first_be_observed_at_the_final_height(self):
+        self.profile.update(step_ticks=3, lift_q2=482)
+        def delayed(goal):
+            supported = goal < self.profile['lift_q2']
+            self.evidence.update(supported=supported, state='milk' if supported else 'empty',
+                                 carrying=None if supported else 'milk')
+        self.during_lift(delayed)
+        cycle = self.cycle()
+        self.assertEqual((True, None), self.run_cmd(cycle, 3))
+        self.assertEqual((2, 482), self.bus.writes[-1])
+        self.assertEqual('verify_lift', cycle.last_stage)
+
+    def test_cannot_start_lift_with_contradictory_cargo(self):
+        def early_cargo():
+            if self.bus.writes[-1] == (4, 390):
+                self.evidence.update(carrying='milk')
+        self.bus.after_write = early_cargo
+        cycle = self.cycle()
+        self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+        self.assertEqual('lift', cycle.last_stage)
+        self.assertEqual((4, 390), self.bus.writes[-1])
+
+    def test_lift_stops_on_first_unconfirmed_waypoint(self):
+        for bad in (dict(gripped=False), dict(state='unknown'), dict(state='empty'),
+                    dict(carrying='milk'), dict(carrying='juice'), dict(path_clear=False),
+                    dict(depth_confirmed=False), dict(slot=2, slot_id=6), dict(sequence=0),
+                    dict(supported=False)):
+            with self.subTest(bad=bad):
+                self.bus = Bus()
+                self.evidence = {}
+                self.profile['step_ticks'] = 2
+                self.during_lift(lambda q: self.evidence.update(bad) if q == 360 else None)
+                cycle = self.cycle()
+                self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+                self.assertEqual('lift', cycle.last_stage)
+                self.assertEqual((2, 360), self.bus.writes[-1])
+
+    def test_lift_rejects_reversal_or_support_after_separation(self):
+        for bad in (dict(state='milk', carrying=None, supported=True), dict(supported=True)):
+            with self.subTest(bad=bad):
+                self.bus = Bus()
+                self.evidence = {}
+                self.during_lift(lambda q: self.evidence.update(bad) if q == 376 else None)
+                cycle = self.cycle()
+                self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+                self.assertEqual((2, 376), self.bus.writes[-1])
+                self.assertEqual('unknown', cycle.state)
+
+    def test_lift_stops_on_cumulative_gripper_slip_even_if_camera_reports_held(self):
+        def slip(goal):
+            self.bus.rows[4]['position'] += 3
+            self.evidence.update(gripped=True, carrying='milk', state='empty', supported=False)
+        self.during_lift(slip)
+        cycle = self.cycle()
+        self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+        self.assertEqual((2, 376), self.bus.writes[-1])
+        self.assertEqual('lift', cycle.last_stage)
+
+    def test_no_pick_success_on_bad_final_evidence(self):
+        for bad in (dict(state='milk', carrying=None, supported=True), dict(gripped=False),
+                    dict(state='unknown'), dict(carrying='juice'), dict(supported=True)):
+            with self.subTest(bad=bad):
+                self.evidence = {}
+                self.bus = Bus()
+                self.during_lift(lambda q: self.evidence.update(bad) if q == self.profile['lift_q2'] else None)
+                cycle = self.cycle()
+                self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+                self.assertEqual('verify_lift', cycle.last_stage)
+                self.assertEqual('unknown', cycle.state)
+                self.assertEqual((2, 510), self.bus.writes[-1])
+
+    def test_lift_needs_a_frame_after_the_last_servo_settles(self):
+        latest = self.latest
+        frozen = []
+        def stop_camera(goal):
+            if goal == self.profile['lift_q2']:
+                frozen.append(latest())
+        self.latest = lambda: dict(frozen[0]) if frozen else latest()
+        self.during_lift(stop_camera)
+        cycle = self.cycle()
+        self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+        self.assertEqual('verify_lift', cycle.last_stage)
+        self.assertEqual((2, 510), self.bus.writes[-1])
+        self.assertEqual('unknown', cycle.state)
+
+    def test_final_hold_must_still_have_the_lift_goal(self):
+        latest = self.latest
+        def changed_goal():
+            if self.bus.writes and self.bus.writes[-1] == (2, self.profile['lift_q2']) and \
+                    self.bus.rows[4]['goal'] == self.profile['grips']['milk']['goal']:
+                self.bus.rows[2]['goal'] -= 1
+            return latest()
+        self.latest = changed_goal
+        cycle = self.cycle()
+        self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+        self.assertEqual('verify_lift', cycle.last_stage)
+        self.assertEqual('unknown', cycle.state)
+
+    def test_grip_must_survive_processing_of_each_lift_frame(self):
+        observe = self.observe
+
+        def lose_contact(sample, cmd):
+            result = observe(sample, cmd)
+            if result['carrying'] == 'milk' and self.bus.rows[2]['goal'] == at_goal:
+                self.bus.rows[4]['position'] = self.profile['grips']['milk']['goal']
+            return result
+
+        self.observe = lose_contact
+        for at_goal, stage in [(366, 'lift'), (self.profile['lift_q2'], 'verify_lift')]:
+            with self.subTest(at_goal=at_goal):
+                self.bus = Bus()
+                cycle = self.cycle()
+                self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 1))
+                self.assertEqual(stage, cycle.last_stage)
+                self.assertEqual('unknown', cycle.state)
+                self.assertEqual((2, at_goal), self.bus.writes[-1])
+
     def test_same_cycle_selects_latest_measured_pose_for_each_slot(self):
         for slot, pan in enumerate([360, 484, 604, 729], 1):
             with self.subTest(slot=slot):
@@ -155,10 +298,12 @@ class ArcTests(unittest.TestCase):
         self.assertFalse(self.bus.writes)
 
     def test_closed_ticks_are_not_evidence_that_the_model_lifted(self):
-        self.evidence.update(carrying=None, state='milk')
+        self.evidence.update(carrying=None, state='milk', supported=True)
         cycle = self.cycle()
         self.assertEqual((False, 'arm_state_unknown'), self.run_cmd(cycle, 2))
         self.assertIn((4, 390), self.bus.writes)
+        self.assertEqual('verify_lift', cycle.last_stage)
+        self.assertEqual((2, 510), self.bus.writes[-1])
         self.assertEqual('unknown', cycle.state)
         prior = list(self.bus.writes)
         self.assertFalse(self.run_cmd(cycle, 2)[0])
@@ -265,6 +410,7 @@ class ArcTests(unittest.TestCase):
     def test_server_order_through_task_executor_and_threaded_grip(self):
         from agv import explore
         from agv.task.arc_shelf import ArcShelfController
+        self.profile['step_ticks'] = 5
         port = Mock()
         port.port.ser.fileno.return_value = 8
         self.profile['camera_poses'] = [[512, 710]]

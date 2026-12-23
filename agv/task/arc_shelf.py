@@ -24,6 +24,11 @@ def _interval(pair):
             all(type(v) is int for v in pair) and 0 <= pair[0] < pair[1] <= 1023)
 
 
+def _require_contact(rows, grip):
+    if rows[4]['goal'] != grip['goal'] or not _between(rows[4]['position'], grip['contact']):
+        raise ValueError('lost gripper contact')
+
+
 class ArcShelfController(OnboardServoStages):
     """One instance per servo owner, driven by one OnboardCommandCycle."""
 
@@ -87,6 +92,12 @@ class ArcShelfController(OnboardServoStages):
                 raise ValueError('axis not holding goal')
         return rows
 
+    def _check_lift_feedback(self, name, rows, grip):
+        _require_contact(rows, grip)
+        # _rows already checked that the shoulder is holding its reported goal.
+        if name == 'verify_lift' and rows[2]['goal'] != self.high:
+            raise ValueError('lift goal changed')
+
     def _evidence(self, name, cmd, sample, after_step=False):
         """Never reuse a pre-motion frame to certify a later waypoint."""
         frame = sample
@@ -101,12 +112,16 @@ class ArcShelfController(OnboardServoStages):
             self.sleep(.01)
             frame = sample['latest_frame']()
         obs = self.observe_target(frame, dict(cmd))
+        if name in ('lift', 'verify_lift'):
+            # The grip can slip while waiting for or processing the frame.
+            # Include this readback in the frame freshness budget below.
+            self._check_lift_feedback(name, self._rows(sample), self.grips[cmd['item']])
         cal = dict(self.calibration, sequence=frame['sequence'])
         self._sequence = frame['sequence']
-        # After the first increment, cargo may already have changed hands.
+        # An increment controls servo resolution, not the instant of separation.
         stage = name
         if after_step and name == 'lift':
-            stage = 'verify_lift'
+            stage = 'lift_progress'
         if after_step and name == 'release' and obs.get('carrying') is None:
             stage = 'verify_release'
         if (not validate_target(cmd, obs, cal, stage=stage) or
@@ -117,7 +132,8 @@ class ArcShelfController(OnboardServoStages):
             raise ValueError('alignment unconfirmed')
         if name in ('verify_support', 'release') and obs.get('supported') is not True:
             raise ValueError('support unconfirmed')
-        if stage in ('lift', 'verify_lift', 'verify_held', 'lower', 'verify_support', 'release'):
+        if stage in ('lift', 'lift_progress', 'verify_lift', 'verify_held',
+                     'lower', 'verify_support', 'release'):
             if obs.get('gripped') is not True:
                 raise ValueError('grip unconfirmed')
         elif stage != 'close' and (obs.get('gripped') is not False or obs['carrying'] is not None):
@@ -125,7 +141,7 @@ class ArcShelfController(OnboardServoStages):
         self._check(sample)
         return obs
 
-    def _move(self, rows, moves, sample, refresh, grip=None):
+    def _move(self, rows, moves, sample, refresh, grip=None, maintain_contact=False):
         """Ramp one axis at a time. A readback alone never verifies the cargo."""
         stepped = False
         for axis, goal in moves:
@@ -141,6 +157,8 @@ class ArcShelfController(OnboardServoStages):
                 stepped = True
                 self.sleep(.04)
                 after = self._rows(sample)
+                if maintain_contact:
+                    _require_contact(after, grip)
                 row = after[axis]
                 contact = (axis == 4 and goal == grip['goal'] and target <= grip['contact'][1]
                            and _between(row['position'], grip['contact']))
@@ -185,11 +203,11 @@ class ArcShelfController(OnboardServoStages):
                     raise ValueError('no taught destination')
             grip = self.grips[cmd['item']]
             rows = self._rows(sample)
+            if name in ('lift', 'verify_lift'):
+                self._check_lift_feedback(name, rows, grip)
+            elif name in ('verify_held', 'lower', 'verify_support', 'release'):
+                _require_contact(rows, grip)
             obs = self._evidence(name, cmd, sample)
-            if name in ('lift', 'verify_lift', 'verify_held', 'lower', 'verify_support', 'release'):
-                if (rows[4]['goal'] != grip['goal'] or
-                        not _between(rows[4]['position'], grip['contact'])):
-                    raise ValueError('lost gripper contact')
             high = [(2, self.high)]
             aim = [(1, pose['1']), (3, pose['3']), (5, pose['5'])]
             down = [(2, pose['2'])]
@@ -209,11 +227,20 @@ class ArcShelfController(OnboardServoStages):
             if name in ('close', 'release', 'verify_support', 'lift'):
                 if any(abs(rows[i]['position'] - p) > 5 for i, p in aim + down):
                     raise ValueError('not at taught pose')
+            separated = False
+
             def refresh(axis):
+                nonlocal separated
                 seen = self._evidence(name, cmd, sample, after_step=True)
+                if name == 'lift':
+                    # A return to the original state could mean the item slipped.
+                    if separated and seen['carrying'] is None:
+                        raise ValueError('lost cargo during lift')
+                    separated = seen['carrying'] is not None
                 if name == 'lower' and axis == 2 and seen.get('aligned') is not True:
                     raise ValueError('destination not aligned')
-            rows = self._move(rows, moves, sample, refresh, grip)
+
+            rows = self._move(rows, moves, sample, refresh, grip, maintain_contact=name == 'lift')
             if name == 'lower':
                 refresh(2)
                 self._move(rows, down, sample, refresh, grip)
