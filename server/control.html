@@ -20,6 +20,11 @@ svg text{font:bold 34px monospace;fill:#445975;text-anchor:middle;paint-order:st
 article{border-left:5px solid var(--accent);margin-top:12px;padding:14px 16px;overflow-wrap:anywhere}
 article b{font: bold 18px monospace}article em{font: bold 13px sans-serif;color:var(--accent);background:#eff4fa;padding:6px 10px;border-radius:6px}
 .line{margin:6px 0}.line span{color:#63758b}#log div{padding:9px 0;border-top:1px solid #edf1f6}#log time{margin-right:20px;font-family:monospace}
+#trial-history{margin-bottom:18px}#trial-history h2{flex-wrap:wrap;margin-bottom:6px}
+#trial-entries>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:10px 0;border-top:1px solid #edf1f6}
+#trial-entries time{font-variant-numeric:tabular-nums}#trial-entries b{color:#22549f}
+#trial-entries .ARRIVAL{color:#00765d}#trial-entries .ACTION{color:#935414}
+#trial-entries span{flex:1 1 260px;overflow-wrap:anywhere}
 input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#source{color:#91f2d2;font-size:13px;margin-left:12px}
 #vision{margin-bottom:18px}#vision h2{margin:0}#vision-state{font-weight:600;color:#935414}
 #vision-state.live{color:#00765d}.markers{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
@@ -31,6 +36,108 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
 #field .line{margin:14px 0 0}
 #field .markers div{display:grid;align-content:start;overflow-wrap:anywhere}
 #field .markers b{font-variant-numeric:tabular-nums}
+#transfer{margin-bottom:18px;border-top:4px solid #007c72;word-break:keep-all;overflow-wrap:anywhere}
+#transfer h2{flex-wrap:wrap;margin:0;justify-content:flex-start;gap:8px 14px}
+#transfer h3{font-size:14px;margin:10px 0 5px}
+#transfer-summary{color:#087268}
+#transfer [hidden]{display:none}
+#transfer :focus-visible{outline:3px solid #537fc3;outline-offset:2px}
+#transfer .transfer-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#transfer.unified .transfer-toolbar{position:sticky;top:0;z-index:4;background:white;padding:7px 0 9px;border-bottom:1px solid #deebef}
+.transfer-panel{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px}
+#transfer-hold{background:#b62330;min-height:44px}
+#transfer-hold:before{content:'';display:inline-block;width:11px;height:11px;margin-right:8px;background:currentColor;border-radius:2px}
+#transfer button:not(.transfer-slot):disabled{color:#5a6d7d;background:#e3eaf0;cursor:not-allowed}
+#transfer-robots{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#transfer-robots button{padding:12px 15px;border:2px solid transparent;background:#f0f4f8;color:#354a63;text-align:left}
+#transfer-robots button[aria-pressed=true]{border-color:#157c74;color:#064d46;background:#e7f7f4}
+#transfer-robots button[aria-pressed=true] b:after{content:'선택됨';margin-left:8px;padding:3px 8px;font-size:12px;color:white;background:#006f65;border-radius:5px}
+#transfer-robots b{font-size:16px}#transfer-robots span{display:block;margin-top:4px;font-weight:500}
+#transfer-robots small{display:block;font-size:12px;color:inherit;margin-top:3px;font-weight:400}
+#transfer-active{color:#15528b;font-weight:bold;margin-top:8px}
+#transfer .transfer-safety{font-weight:600;color:#922c21;margin:9px 0 13px}
+#transfer-targets{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;margin:6px 0 12px}
+#transfer-targets button{font:700 14px monospace;color:#173b63;background:#e9f0fa;min-height:41px;padding:7px 1px}
+#transfer-targets button[aria-pressed=true]{color:white;background:#154e9d}
+#transfer-review{padding:10px 12px;background:#eef7ff;border-radius:9px;color:#184676;margin-top:8px}
+#transfer-review p{color:#174269;font-weight:600;margin:4px 0}
+#transfer-review small{color:#305978}
+#transfer-status{background:#edf3fb;color:#134571;padding:10px 13px}
+#transfer-preview{background:#173b63}
+#transfer-log{max-height:190px;overflow:auto;margin:5px 0 0;padding:0;list-style:none}
+#transfer-log li{display:flex;flex-wrap:wrap;gap:3px 10px;border-top:1px solid #e1e9ef;padding:7px 0;font-size:13px}
+#transfer-log li span{flex:1 1 280px}
+#transfer-records{margin-top:10px;padding-top:8px;border-top:1px solid #deebef}
+#transfer-records summary{cursor:pointer;font-weight:700}
+@media(max-width:580px){#transfer-robots{grid-template-columns:minmax(0,1fr)}#transfer-targets{grid-template-columns:repeat(4,minmax(0,1fr))}#transfer-hold{width:100%}#transfer-command{flex-basis:100%}#transfer .drive-send{flex-wrap:wrap}}
+#transfer-slots{display:grid;grid-template-columns:auto repeat(4,minmax(0,1fr));gap:5px;align-items:center;margin:9px 0}
+#transfer-slots>b{font:700 14px monospace;margin-right:4px}
+#transfer-slots button{font-size:13px;padding:5px 2px;min-height:42px;background:#ebf3ff;color:#204e8e;border:1px solid #b7d0f3}
+#transfer-slots button.stock{background:#ddf6ec;color:#005b46;border-color:#a4decc}
+#transfer-slots button.unknown{background:#f2f4f7;color:#64738a;border-color:#e2e8ef}
+#transfer-slots button[aria-pressed=true]{background:#154e9d;color:white;border-color:#154e9d}
+#transfer-slots button:disabled{cursor:default}
+#transfer-slots button:not(:disabled):hover{outline:2px solid #3768ac}
+#transfer-slots small{font:bold 12px monospace;display:block;color:inherit}
+#transfer-path{font-weight:bold;color:#194475;margin:6px 0}
+#transfer-command{flex:1;min-width:0;max-width:none;border:1px solid #a9bed5;border-radius:8px;font:inherit}
+#transfer-send{background:#006f65}#transfer-send:disabled{background:#e5ebf2;color:#5f6f83;cursor:not-allowed}
+#transfer .drive-check{margin-top:9px;font-size:13px}
+#transfer-message,#transfer-reason{color:#8c3f17}
+#transfer-history{max-height:116px;overflow:auto;margin:0;padding:0;list-style:none}
+#transfer-history li{padding:6px 0;border-top:1px solid #e1e9ef;font-size:13px}
+@media(max-width:860px){.transfer-panel{grid-template-columns:minmax(0,1fr);gap:8px}}
+#drive-order{margin-bottom:18px;word-break:keep-all;overflow-wrap:anywhere;border-top:4px solid #1559da}
+#drive-order>.line{position:sticky;top:0;z-index:3;background:white;padding:7px 0;border-bottom:1px solid #e1e9ef}
+#drive-order h2{justify-content:flex-start;flex-wrap:wrap;gap:8px;margin:0}
+#drive-order h2 span{padding:4px 9px;border-radius:6px;background:#142c46;color:#b6f8dc;font:700 14px monospace}
+#drive-order p{color:#475d76}#drive-order button{min-height:44px}
+#drive-order button:disabled{background:#e5ebf2;color:#5f6f83;cursor:not-allowed}
+#drive-order :focus-visible{outline:3px solid #537fc3;outline-offset:3px}
+#drive-order .markers{margin:14px 0}#drive-order .markers div{display:grid;align-content:start}
+#drive-order .markers b{font-size:15px}
+#drive-stop{display:flex;align-items:center;justify-content:center;gap:9px;min-width:132px;background:#b62330;font-size:17px}
+#drive-stop:before{content:'';width:13px;height:13px;border-radius:2px;background:currentColor}
+#drive-retry{margin:10px 0 14px}#drive-reconnect{background:#eef4ff;color:#174898;border:1px solid #b5cbee;padding:7px 12px;margin-right:6px}
+#drive-next-panel{border:1px solid #b9cdef;border-radius:9px;padding:12px 14px;margin:10px 0 14px;background:#f3f7ff}
+#drive-next-panel p{margin-bottom:10px}#drive-next{background:#174da4}
+#drive-order .drive-warning{color:#8e2d1d;font-weight:bold;margin-top:6px}
+.drive-console{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px}
+.drive-console h3{font-size:15px;margin:0 0 8px}
+.drive-route,.drive-send,.drive-check{display:flex;align-items:center;gap:9px}
+.drive-route{margin-top:6px;color:#2459a1;font-weight:700;font-variant-numeric:tabular-nums}
+.drive-choice{display:grid;grid-template-columns:1fr 1.6fr;gap:10px;margin:12px 0}
+.drive-choice label,#drive-target-label{display:block;font-weight:700;font-size:14px}
+.drive-choice select{width:100%;min-width:0;background:white;border:1px solid #a9bed5;border-radius:8px;padding:8px;font:inherit;height:44px;margin-top:5px}
+.drive-choice select:disabled{background:#f3f6fa;color:#506481}
+#drive-targets{display:grid;grid-template-columns:repeat(auto-fit,minmax(54px,1fr));gap:5px;margin:6px 0 10px}
+#drive-targets button{padding:6px 4px;font:bold 15px monospace;color:#244771;background:#f2f7fe;border:1px solid #d5e0ed}
+#drive-order #drive-targets button[aria-pressed=true]{color:white;background:#174da4;border-color:#174da4}
+#drive-order #drive-targets button:disabled:not([aria-pressed=true]){color:#69788e;background:#edf1f6}
+#drive-plan{margin:0 6px 10px 0;background:#173b63}
+#drive-preflight{padding:12px 0 14px;margin-bottom:12px;border-bottom:1px solid #e1e9ef}
+.drive-check{align-items:flex-start;margin:0 0 9px;font-weight:600;cursor:pointer}
+.drive-check input{width:18px;height:18px;flex:none;accent-color:#1559da;margin:2px 0 0}
+#grip-test{margin:12px 0;padding:12px 14px;border:1px solid #d9c8b0;border-radius:9px;background:#fffbf4}
+#grip-test summary{font-weight:700;color:#744212;cursor:pointer}
+#grip-test p{margin:9px 0 12px}
+#grip-test .drive-check{font-size:14px;line-height:1.5}
+#grip-run{background:#8b4316}
+.drive-check[hidden]{display:none}#drive-approve{margin-top:10px;color:#8c381e}
+.drive-send{margin-top:9px}#drive-command{min-width:0;max-width:none;flex:1;border:1px solid #a9bed5;border-radius:8px;font:inherit;height:44px;padding:0 12px}
+#drive-send{min-width:100px}#drive-order #drive-feedback{font-weight:bold;color:#14508c;margin-top:8px}
+#drive-order #drive-feedback.warn,#drive-order #drive-reason{color:#983811}
+#drive-order #drive-reason:not(:empty){margin:5px 0}#drive-countdown{font-variant-numeric:tabular-nums;color:#226291}
+.drive-history{min-width:0;border-left:1px solid #e1e9ef;padding-left:20px}
+.drive-history h3{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.drive-history small{font-weight:400}
+#drive-timeline{list-style:none;margin:0;padding:0 6px 0 0;max-height:245px;overflow-y:auto;scrollbar-gutter:stable}
+#drive-timeline li{padding:0 0 10px 14px;border-left:2px solid #deebf8;margin-left:5px;position:relative}
+#drive-timeline li:before{content:'';position:absolute;left:-5px;top:6px;width:8px;height:8px;border-radius:50%;background:#4181ca}
+#drive-timeline .warn:before{background:#c13038}#drive-timeline b{font-size:13px;color:#234768}
+#drive-timeline time{font:12px monospace;margin-left:8px}#drive-timeline p{margin-top:2px}
+@media(max-width:860px){.drive-console{grid-template-columns:minmax(0,1fr);gap:15px}.drive-history{border-left:none;border-top:1px solid #e1e9ef;padding:12px 0 0}#drive-timeline{max-height:165px}}
+@media(max-width:540px){#drive-order>.line{align-items:flex-start;flex-direction:column}#drive-stop,#drive-prepare{width:100%}.drive-route{gap:6px;font-size:13px}#drive-send{min-width:84px;padding:10px 12px}}
 #preview-toggle[aria-pressed=true]{background:#943a30}
 #preview-toggle:disabled{cursor:wait;opacity:.6}
 #preview-video{width:100%;max-width:800px;height:auto;margin:14px auto 0;border-radius:8px}
@@ -38,7 +145,8 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
 .markers div{padding:11px;border-radius:8px;background:#f2f6fb;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px}
 .markers .ok{background:#e0f7ee;color:#076753}.markers .warn{background:#fff2de;color:#87510b}
 .inspection{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:14px 0}.inspection h3{font-size:14px;margin:0 0 8px}
-#vision.practice .inspection{grid-template-columns:1fr}#vision.practice .inspection>div:first-child{display:none}
+#vision.practice .inspection{grid-template-columns:1fr}
+#vision.practice #slots:empty{display:none}
 .markers b{font-size:14px}.markers span{font-size:13px}.markers small{color:inherit}
 #live-plan{margin:14px 0;padding:0;border:0;word-break:keep-all}
 #live-plan table{width:100%;text-align:center;border-spacing:0;margin:8px 0}
@@ -87,6 +195,8 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
 @media(max-width:580px){.markers{grid-template-columns:1fr 1fr;gap:6px}#vision h2{flex-wrap:wrap;gap:4px}}
 @media(max-width:850px){.view{grid-template-columns:1fr}.grid{gap:8px}section{padding:13px}.grid strong{font-size:15px}small{font-size:12px}}
 @media(max-width:540px){nav time{display:none}.grid:not(.view){grid-template-columns:1fr}.grid:not(.view) section{display:flex;align-items:center;justify-content:space-between;padding:8px 14px}.grid strong{margin:0}h1{font-size:21px}a{font-size:12px;padding:10px}.row{margin:16px 0}nav{height:58px}}
+/* On the dedicated empty-vehicle station, only the drive panel accepts commands. */
+#transfer:has(+ #drive-order:not([hidden])){display:none}
 </style>
 <header><nav><b><i>AGV</i>스마트 마트 <span id="source">연결 확인 중</span></b><time id="clock"></time></nav></header>
 <main>
@@ -95,8 +205,136 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
 <div class="grid">
 <section><small id="mqtt-label">MQTT 브로커</small><strong id="mqtt">확인 중</strong></section>
 <section><small id="count-label">최근 상태 수신 · 1초 이내</small><strong id="count">—</strong></section>
-<section><small id="socket-label">트윈 WebSocket</small><strong id="twin">확인 중</strong></section>
+<section><small id="socket-label">트윈 WebSocket</small><strong id="twin">확인 중</strong><button type="button" id="transfer-viewer" hidden>Unreal 다시 열기</button><small id="viewer-result" role="status"></small></section>
 </div>
+<section id="transfer" hidden aria-labelledby="transfer-heading">
+  <div class="transfer-toolbar">
+    <h2 id="transfer-heading"><span id="transfer-title">선반 현황 · 상품 운반</span> <small id="transfer-summary"></small></h2>
+    <button id="transfer-hold" type="button" hidden disabled>주행 정지 요청</button>
+  </div>
+  <div id="transfer-fleet" hidden>
+    <div id="transfer-robots" role="group" aria-label="제어할 차량 선택"></div>
+    <p id="transfer-active"></p>
+    <p class="transfer-safety">전방 자동 제동이 없습니다. 주행 정지 요청은 팔 동작 중단이나 즉시 제동을 보장하지 않습니다. 위험하거나 정지가 확인되지 않으면 현장에서 즉시 전원을 차단하세요.</p>
+  </div>
+  <div class="transfer-panel">
+    <div>
+      <p>출발할 상품 칸과 도착할 빈칸을 선택하거나 명령을 직접 입력하세요.</p>
+      <div id="transfer-slots" role="group" aria-label="선반 6개 · 24칸"></div>
+      <small>입고 N01 → 상품 선반 N02~N05 → 출고 N06 · 최근 확인한 칸만 선택할 수 있습니다.</small>
+    </div>
+    <div>
+      <div id="transfer-destinations" hidden>
+        <b>빈 차 이동 목적지</b>
+        <div id="transfer-targets" role="group" aria-label="이동 목적지 선택"></div>
+      </div>
+      <label for="transfer-command"><b id="transfer-label">운반 명령</b> <small id="transfer-hint">운반 07 21 형식으로 입력</small></label>
+      <div class="drive-send">
+        <input id="transfer-command" autocomplete="off" maxlength="18" placeholder="운반 07 21" spellcheck="false">
+        <button id="transfer-status" type="button" hidden>상태</button>
+        <button id="transfer-preview" type="button" hidden disabled>경로 미리보기</button>
+      </div>
+      <p id="transfer-path"></p>
+      <p id="transfer-reason"></p>
+      <div id="transfer-review" hidden>
+        <b id="transfer-review-title"></b>
+        <div id="transfer-paths"></div>
+        <small id="transfer-expiry"></small>
+      </div>
+      <div id="transfer-approval">
+        <label class="drive-check"><input id="transfer-confirm" type="checkbox" autocomplete="off" disabled>
+          <span id="transfer-confirm-text">현장에서 차량 위치와 상품, 빈칸을 확인했습니다. 이동 경로와 팔 동작 범위를 비웠고 즉시 전원을 차단할 수 있습니다. 이번 운반 출발을 승인합니다.</span></label>
+        <button id="transfer-send" type="button" disabled>운반 실행</button>
+      </div>
+      <p id="transfer-message" role="status"></p>
+      <h3>운반 이력</h3>
+      <ul id="transfer-history" aria-label="서버에 저장된 운반 이력" tabindex="0"></ul>
+    </div>
+  </div>
+  <details id="transfer-records" hidden>
+    <summary id="transfer-log-label">주행 · 운반 작업 기록</summary>
+    <ul id="transfer-log" aria-label="관제 작업 기록" tabindex="0"></ul>
+  </details>
+</section>
+<section id="drive-order" hidden aria-labelledby="drive-heading">
+  <div class="line">
+    <div><h2 id="drive-heading"><span>AGV_02</span> 실물 주행 관제 <small>빈 차 전용 · 주행 중 로봇 팔 동작 없음</small></h2>
+      <div class="drive-route" id="drive-route" role="status">출발 위치와 목적지를 선택하세요.</div>
+    </div>
+    <button type="button" id="drive-stop" disabled>정지</button>
+  </div>
+  <p class="drive-warning">전방 자동 제동이 없습니다. 이상이 있거나 정지가 확인되지 않으면 즉시 현장에서 전원을 차단하세요. 도착 위치와 정차는 실물로 확인하세요.</p>
+  <div class="markers">
+    <div><small>관제 단계</small><b id="drive-phase">연결 확인 중</b></div>
+    <div><small>Jetson 수신기</small><b id="drive-receipt">—</b></div>
+    <div><small>차량 보고 · 최근 노드</small><b id="drive-node">—</b></div>
+    <div><small>Unreal · MQTT</small><b id="drive-result">—</b></div>
+  </div>
+  <div class="drive-console">
+    <div>
+      <p id="drive-bridge"></p><p id="drive-reason" role="status"></p>
+      <div id="drive-retry" hidden>
+        <button type="button" id="drive-reconnect" disabled>Jetson 다시 연결</button>
+        <small>출발 전 SSH 인증 오류에만 사용하세요. 기존 AGV 창에서 로그인합니다. 이동을 재개하지 않습니다.</small>
+      </div>
+      <div id="drive-next-panel" hidden>
+        <p id="drive-next-reason" role="status"></p>
+        <label class="drive-check"><input id="drive-next-checked" type="checkbox" autocomplete="off" disabled>
+          현장에서 2호기의 차체와 팔이 완전히 멈췄고 다음 명령을 준비해도 안전한 상태임을 확인했습니다.</label>
+        <button type="button" id="drive-next" disabled>다음 명령 준비</button>
+        <small>이전 명령은 반복하지 않습니다. 새 경로와 출발 위치를 확인한 뒤 따로 출발을 승인하세요.</small>
+      </div>
+      <details id="grip-test" hidden>
+        <summary>정차 상태에서 빈 집게만 시험하기</summary>
+        <p>2호기 집게를 조금 닫았다가 엽니다. 4번 축만 651 → 621 → 651틱으로 움직이며, 속도 설정값은 20입니다. 상품은 집지 않습니다. 이 시험을 요청하면 이번 연결에서는 주행할 수 없습니다.</p>
+        <p class="drive-warning">시험 후에도 4번 축의 토크가 켜져 있습니다. 중단하면 집게가 원래 위치로 돌아오지 않을 수 있습니다. 손을 넣지 말고 이상이 있으면 즉시 전원을 차단하세요.</p>
+        <label class="drive-check"><input id="grip-empty" type="checkbox" autocomplete="off" disabled>
+          2호기가 멈춰 있고 주행과 다른 팔 제어를 차단했습니다. 집게에 물건이 없습니다.</label>
+        <label class="drive-check"><input id="grip-clear" type="checkbox" autocomplete="off" disabled>
+          차체와 팔을 안정적으로 지지했고 움직일 범위에서 손과 물체를 치웠습니다.</label>
+        <label class="drive-check"><input id="grip-range" type="checkbox" autocomplete="off" disabled>
+          이 기체에서 4번 축의 작동 범위를 실측해 621~651틱이 허용 범위 안에 있음을 확인했습니다. 이전에 걸림이 있었다면 원인을 해결했습니다.</label>
+        <label class="drive-check"><input id="grip-registers" type="checkbox" autocomplete="off" disabled>
+          장착된 서보의 제어 레지스터 주소와 데이터 바이트 순서를 확인했습니다.</label>
+        <label class="drive-check"><input id="grip-cutoff" type="checkbox" autocomplete="off" disabled>
+          현장에서 직접 지켜보고 있습니다. 정지 방법을 확인했고 즉시 전원을 차단할 수 있습니다.</label>
+        <label class="drive-check"><input id="grip-consent" type="checkbox" autocomplete="off" disabled>
+          4번 축의 토크를 켜고 시험 후에도 유지하는 데 동의하며 빈 집게 시험 1회를 승인합니다.</label>
+        <button type="button" id="grip-run" disabled>실제 집게 1회 작동</button>
+      </details>
+      <div class="drive-choice">
+        <label>출발 위치<select id="drive-origin" autocomplete="off" disabled><option value="">위치 선택</option></select></label>
+        <label>차체 방향<select id="drive-entry" autocomplete="off" disabled><option value="">방향 선택</option></select></label>
+      </div>
+      <p>본선에서는 이전 지점에서 출발 패치로 들어온 방향을 선택하세요. <b>D08</b>은 차체 앞끝이 가지선 끝에 있고 하늘색 N08을 바라보는 경우에만 선택하세요. 목적지는 N03입니다.</p>
+      <div id="drive-target-label">목적지</div>
+      <div id="drive-targets" role="group" aria-labelledby="drive-target-label"></div>
+      <button type="button" id="drive-plan" disabled>경로 미리보기</button>
+      <small>경로를 확인한 뒤 출발을 별도로 승인합니다.</small>
+      <p>D08 → N03은 최대 80초, N06 서쪽 출발 → N03은 최대 28초, 나머지 경로는 최대 110초입니다.</p>
+      <div id="drive-preflight" hidden>
+        <label class="drive-check"><input type="checkbox" id="drive-checked" autocomplete="off" disabled>
+          <span id="drive-location-check"></span></label>
+        <button type="button" id="drive-prepare" disabled>출발 위치 확인 요청</button>
+        <small>이 단계에서는 출발하지 않습니다.</small>
+      </div>
+      <h3><label for="drive-command">명령 입력</label> <small id="drive-countdown"></small></h3>
+      <p id="drive-help"><b>N01</b>부터 <b>N08</b>까지 번호만 입력하거나 앞에 <b>이동</b>을 붙이세요. <b>정지</b>와 <b>상태</b>도 입력할 수 있습니다.</p>
+      <div class="drive-send">
+        <input id="drive-command" type="text" maxlength="24" placeholder="명령을 직접 입력하세요" autocomplete="off" spellcheck="false" aria-describedby="drive-help">
+        <button type="button" id="drive-send" disabled>전송</button>
+      </div>
+      <label class="drive-check" id="drive-approve" hidden><input type="checkbox" id="drive-approved" autocomplete="off" disabled>
+        <span id="drive-move-check"></span></label>
+      <p id="drive-feedback" role="status" aria-live="polite"></p>
+    </div>
+    <div class="drive-history">
+      <h3>주행 작업 기록 <small>서버 저장 · 최신순</small></h3>
+      <p id="drive-empty">기록 확인 중</p>
+      <ol id="drive-timeline" tabindex="0" aria-label="서버 주행 작업 기록"></ol>
+    </div>
+  </div>
+</section>
 <section id="field" hidden>
   <h2>현장 장비 연결 <small>초음파가 UNKNOWN이면 거리를 측정하지 못한 상태입니다.</small></h2>
   <div class="markers">
@@ -128,7 +366,7 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
   <small id="practice-saved" hidden></small>
 </section>
 <section id="live-inventory" hidden>
-  <h2>재고 및 자동 보충 <small id="live-mode" role="status"></small></h2>
+  <h2><span id="live-title">재고 및 자동 보충</span> <small id="live-mode" role="status"></small></h2>
   <p id="live-capabilities"></p>
   <form id="live-plan">
     <div class="line"><b>창고 재고와 보충 목표</b><small id="plan-state"></small></div>
@@ -154,6 +392,11 @@ input{padding:9px;max-width:60%}form{margin-bottom:16px}#notice{color:#9c4900}#s
 <section><h2>로봇 상태 <small>MQTT 관측값</small></h2><div id="fleet"></div></section>
 </div>
 </div>
+<section id="trial-history" hidden>
+  <h2>2번 실물 주행 기록 <small>AGV_02 · 한국 시간 · 최근 10건</small></h2>
+  <p id="trial-note" role="status"></p>
+  <div id="trial-entries" aria-live="polite"></div>
+</section>
 <section><h2>상태 변경 기록 <small>현재 탭 · 최근 10건</small></h2><div id="log" aria-live="polite"></div></section>
 </main>
 <script>
@@ -239,6 +482,10 @@ async function pollField(){
       return
     }
     for(const name of ['pi','camera','sensor','unreal'])$('field-'+name).textContent=data[name]
+    // The integrated station prefixes the camera status with the sensor's physical ID.
+    if(data.camera?.startsWith('physical-2 · ') && /^\d+(?:\.\d+)? cm$/.test(data.sensor)){
+      $('field-sensor').textContent='후방 '+data.sensor
+    }
     $('field').hidden=false
   }catch{
     $('field').hidden=true
@@ -259,6 +506,873 @@ function changed(key,value){
   write(line,'span',key+' · '+value)
   $('log').prepend(line)
   if($('log').children.length>10)$('log').lastChild.remove()
+}
+const fieldSessionKey=(()=>{
+  const local=location.origin==='http://127.0.0.1:8790'
+  const storage='agv-field-session',keyPattern=/^[A-Za-z0-9_-]{32,128}$/
+  let key=''
+  if(location.hash.startsWith('#field-session=')){
+    const incoming=location.hash.slice('#field-session='.length)
+    history.replaceState(null,'',location.pathname+location.search)
+    if(local){
+      key=keyPattern.test(incoming)?incoming:''
+      try{if(key)sessionStorage.setItem(storage,key);else sessionStorage.removeItem(storage)}catch{}
+    }
+  }else if(local){
+    try{key=sessionStorage.getItem(storage)||''}catch{}
+  }
+  return local&&keyPattern.test(key)?key:''
+})()
+const pollDrive=(()=>{
+  const local=location.origin==='http://127.0.0.1:8790',key=fieldSessionKey
+  const card=$('drive-order'),input=$('drive-command'),checked=$('drive-checked'),approved=$('drive-approved')
+  const send=$('drive-send'),stop=$('drive-stop'),prepare=$('drive-prepare'),reconnect=$('drive-reconnect')
+  const next=$('drive-next'),nextChecked=$('drive-next-checked')
+  const origin=$('drive-origin'),entry=$('drive-entry'),plan=$('drive-plan'),route=$('drive-route')
+  const grip=$('grip-test'),gripRun=$('grip-run')
+  const gripChecks=[
+    [$('grip-empty'),['empty','stationary']],
+    [$('grip-clear'),['path_checked','supported']],
+    [$('grip-range'),['range_measured','prior_stall_resolved']],
+    [$('grip-registers'),['register_map_verified']],
+    [$('grip-cutoff'),['operator_present','stop_method_verified']],
+    [$('grip-consent'),['enable_axis4','grip_once']]
+  ]
+  let gripNonce='',gripAttempt=false
+  const phases={WAIT:'연결 대기',READY:'주문 대기',HOLDING:'정지 요청 중',HELD:'정지 유지',
+    LOCATING:'위치 확인',REPLAN:'경로 확인',RECOVERY:'연결 복구 대기',STOP:'관제 중지',
+    FAILED:'오류',DONE:'결과 확인 중',PARKED:'정차 보고 확인 중'}
+  const bridgeLabels={connecting:'연결 중',view_blocked:'연결됨 · 자세 확인 필요',standby:'로그인 완료',verifying:'카메라 확인 중',
+    ready:'주문 대기',running:'주행 관리 중',stopped:'제동 명령 전송',error:'오류',
+    gripping:'집게 시험 중',grip_done:'집게 복귀 신호 수신',grip_failed:'집게 상태 확인 필요'}
+  const messages={plan:'경로',prepare:'위치 확인',move:'이동 요청',stop:'정지 요청',error:'오류',
+    ready:'준비',start:'시작',arrival:'도착',state:'상태',bridge:'수신기',command:'명령',reconnect:'재연결',
+    running:'수락',progress:'주행',stopped:'제동',parked:'정차 보고',motion:'이동 감지',unreal:'Unreal',
+    session:'세션',next:'다음 명령',connecting:'접속',view_blocked:'자세 확인',standby:'대기',verifying:'위치 검사',reason:'중단 사유',mqtt:'MQTT',
+    grip:'집게 승인',gripping:'집게 시험',grip_done:'집게 응답',grip_failed:'집게 점검',arm_check:'팔 상태'}
+  const halt='정지',status='상태',node=/^N0[1-8]$/,point=/^(?:N0[1-8]|J\d{2})$/
+  const inward=['D08','N08','N06','J06','J07','N03']
+  let enabled=false,state=null,stamp=0,session='',lastLog='',expiry,revision=0
+  let reading=false,pending=false,stopping=false,locked=false,dashboard=false
+  let choices=[],destination='',preview=''
+  const targets=Array.from({length:8},(_,i)=>{
+    const button=write($('drive-targets'),'button','N0'+(i+1))
+    button.type='button'
+    button.disabled=true
+    button.onclick=()=>{
+      if(button.disabled)return
+      input.value='이동 '+button.textContent
+      input.oninput()
+    }
+    return button
+  })
+  function clean(value){
+    let text=typeof value==='string'?value:''
+    for(const secret of [key,token])if(secret)text=text.split(secret).join('•••')
+    return text.slice(0,500)
+  }
+  function feedback(text,warn=false){
+    $('drive-feedback').className=warn?'warn':''
+    $('drive-feedback').textContent=clean(text)
+  }
+  function clearGrip(){for(const [box] of gripChecks)box.checked=false}
+  function resetChecks(){checked.checked=approved.checked=nextChecked.checked=false;clearGrip()}
+  function gripConsent(){
+    const consent={robot:'physical-2'}
+    for(const [box,names] of gripChecks)for(const name of names)consent[name]=box.checked===true
+    return consent
+  }
+  function command(){
+    const text=input.value.trim()
+    const match=/^(?:이동\s+)?(N0[1-8])$/i.exec(text)
+    return match?'이동 '+match[1].toUpperCase():text===halt||text===status?text:''
+  }
+  function selected(){
+    return choices.find(c=>c.node===origin.value&&c.entry===entry.value)
+  }
+  function invalidate(){
+    preview=''
+    resetChecks()
+    feedback('')
+  }
+  function fillEntries(){
+    entry.replaceChildren()
+    write(entry,'option','방향 선택').value=''
+    for(const c of choices.filter(c=>c.node===origin.value))
+      write(entry,'option',c.node==='D08'?'D08 → N08 (본선 쪽)':c.from_node+' → '+c.node+' ('+c.entry+')').value=c.entry
+    entry.value=''
+  }
+  function updateChoices(data){
+    const options=Array.isArray(data.origins)?data.origins.filter(c=>c&&
+      (node.test(c.node)||c.node==='D08'&&c.from_node==='N08')&&
+      point.test(c.from_node)&&typeof c.entry==='string'&&c.entry.length>0):[]
+    if(JSON.stringify(choices)===JSON.stringify(options))return
+    choices=options
+    origin.replaceChildren()
+    write(origin,'option','위치 선택').value=''
+    for(const id of [...new Set(choices.map(c=>c.node))].sort())
+      write(origin,'option',id==='D08'?'D08 · 차체 앞끝 기준':id).value=id
+    origin.value=''
+    fillEntries()
+    invalidate()
+  }
+  function routeKey(data){
+    const path=data?.route
+    if(!(node.test(data?.origin)||data?.origin==='D08')||!node.test(data?.destination)||!data.entry||data.origin===data.destination||
+       !Array.isArray(path)||path.length<2||path[0]!==data.origin||path[path.length-1]!==data.destination||
+       !path.slice(1).every(n=>point.test(n))||new Set(path).size!==path.length||
+       data.origin==='D08'&&JSON.stringify(path)!==JSON.stringify(inward))return ''
+    return JSON.stringify([data.origin,data.entry,data.destination,path])
+  }
+  function matches(data){
+    return !!selected()&&data.origin===origin.value&&data.entry===entry.value&&data.destination===destination
+  }
+  function online(){
+    return enabled&&state!==null&&performance.now()-stamp<1800
+  }
+  function fresh(){
+    const row=state?.robot
+    return online()&&state.fresh===true&&row.link==='ONLINE'&&Number.isFinite(row.age)&&row.age>=0&&
+        row.age*1000+performance.now()-stamp<500
+  }
+  function controls(){
+    const active=online(),idle=active&&dashboard&&!pending&&!stopping&&!locked&&!document.hidden&&state.sent===false
+    const selectable=idle&&state.allow_plan===true
+    const choice=selected(),key=routeKey(state)
+    const planned=active&&!!preview&&preview===key&&matches(state)
+    const spur=origin.value==='D08'
+    const validTarget=node.test(destination)&&destination!==origin.value&&(!spur||destination==='N03')
+    origin.disabled=!selectable||!choices.length
+    entry.disabled=!selectable||!origin.value
+    plan.disabled=!selectable||!choice||!validTarget||planned
+    for(const b of targets){
+      const chosen=b.textContent===(active&&state.sent?state.destination:destination)
+      b.setAttribute('aria-pressed',String(chosen))
+      b.disabled=!(selectable||planned&&idle&&chosen)||b.textContent===origin.value||spur&&b.textContent!=='N03'
+    }
+    route.textContent=!active?'관제 연결 확인 중':key&&(planned||state.sent)?state.route.join(' → '):
+      state.sent?'주행 경로 확인 중':!state.allow_plan?'경로 선택 대기 중':!choice?'출발 위치와 차체 방향을 확인하세요.':
+      spur&&!validTarget?'D08에서는 N03만 선택할 수 있습니다.':
+      !validTarget?'출발 위치와 다른 목적지를 선택하세요.':'경로 미리보기를 눌러 이동 경로를 확인하세요.'
+    const canPrepare=idle&&planned&&state.allow_prepare===true
+    if(active&&dashboard&&state.phase==='WAIT'&&state.bridge?.state==='standby'&&state.sent===false){
+      $('count-label').textContent='Jetson 2번 SSH · 차량 위치'
+      metric('count','로그인 완료 · 위치 검사 전',true)
+    }
+    const canReconnect=idle&&state.allow_reconnect===true&&state.phase==='WAIT'&&state.bridge?.state==='error'
+    const canMove=idle&&planned&&state.allow_move===true&&fresh()&&state.phase==='READY'&&state.robot.node===state.origin&&
+      state.robot.status==='IDLE'&&state.broker===true&&state.editor===true&&state.viewer_ready===true&&
+      state.bridge?.state==='ready'&&state.last_confirmed?.node===state.origin&&state.last_confirmed?.entry===state.entry&&
+      Number.isFinite(state.remaining_s)&&state.remaining_s*1000>performance.now()-stamp
+    checked.disabled=!canPrepare
+    if(!canPrepare)checked.checked=false
+    prepare.disabled=!canPrepare||!checked.checked
+    $('drive-preflight').hidden=!planned||!state.allow_prepare||locked
+    if(planned)$('drive-location-check').textContent=(spur?
+      '빈 2호기의 차체 앞끝이 D08 가지선 끝에 있고 하늘색 N08을 향해 정차한 것을 직접 확인했습니다.':
+      '빈 2호기가 '+choice.node+' 중앙에 정차했고 차체가 '+choice.from_node+' → '+choice.node+' 방향을 향한 것을 직접 확인했습니다.')+
+      ' 경로 전체와 제자리 회전 범위를 비웠고 즉시 전원을 차단할 수 있습니다.'
+    $('drive-retry').hidden=!canReconnect
+    reconnect.disabled=!canReconnect
+    // Preparing the next mission never unlocks the old movement permit.
+    const nextOffer=active&&state.can_next===true
+    const canNext=nextOffer&&dashboard&&!pending&&!stopping&&!document.hidden
+    $('drive-next-panel').hidden=!nextOffer
+    $('drive-next-reason').textContent=nextOffer?clean(state.next_reason):''
+    nextChecked.disabled=!canNext
+    if(!canNext)nextChecked.checked=false
+    next.disabled=!canNext||!nextChecked.checked
+    const offer=idle&&state.allow_grip===true&&state.phase==='WAIT'&&state.bridge?.state==='standby'&&
+      state.broker===true&&state.editor===true&&state.viewer_ready===true&&
+      typeof state.grip_nonce==='string'&&/^[A-Za-z0-9_-]{24}$/.test(state.grip_nonce)?state.grip_nonce:''
+    if(offer!==gripNonce||!offer||!grip.open)clearGrip()
+    gripNonce=offer
+    grip.hidden=!offer
+    if(!offer)grip.open=false
+    for(const [box] of gripChecks)box.disabled=!offer||!grip.open
+    gripRun.disabled=!offer||!grip.open||!gripChecks.every(([box])=>box.checked===true)
+    stop.disabled=!(active||gripAttempt&&enabled)||stopping
+    stop.textContent=stopping?'요청 중':state?.bridge?.state==='gripping'?'집게 정지 요청':'정지'
+    const text=command(),move=planned&&text==='이동 '+destination
+    $('drive-approve').hidden=!move||!state.allow_move||locked
+    if(move)$('drive-move-check').textContent='지금도 경로가 비어 있습니다. 2호기를 '+destination+'까지 실제로 한 번 이동시키겠습니다.'
+    approved.disabled=!canMove||!move
+    if(!idle||!state.allow_move||!move)approved.checked=false
+    send.disabled=!(text===status||text===halt&&!stop.disabled||move&&canMove&&approved.checked)
+    send.textContent=move?'실제 출발':text===halt?'정지':text===status?'조회':'전송'
+    if(!fresh()){
+      $('drive-node').textContent=active?'새 보고 대기':'—'
+      $('drive-node').parentElement.className='warn'
+      if(active&&state.phase==='PARKED'){
+        $('drive-phase').textContent=phases.PARKED
+        $('drive-phase').parentElement.className='warn'
+      }
+    }
+  }
+  function offline(reason){
+    state=null
+    clearTimeout(expiry)
+    resetChecks()
+    $('drive-phase').textContent='관제 연결 미확인'
+    $('drive-receipt').textContent=$('drive-result').textContent='—'
+    $('drive-countdown').textContent=$('drive-bridge').textContent=''
+    $('drive-reason').textContent=reason
+    for(const id of ['drive-phase','drive-receipt','drive-result'])$(id).parentElement.className='warn'
+    if(!lastLog)$('drive-empty').textContent='서버 기록을 불러오지 못했습니다.'
+    controls()
+  }
+  function timeline(entries){
+    const items=Array.isArray(entries)?entries:[]
+    const signature=JSON.stringify(items)
+    if(lastLog===signature)return
+    lastLog=signature
+    const list=$('drive-timeline')
+    list.replaceChildren()
+    for(const entry of items.slice().reverse()){
+      if(!entry||typeof entry.message!=='string')continue
+      const li=write(list,'li','')
+      if(['error','stop'].includes(entry.kind))li.className='warn'
+      const label=Object.hasOwn(messages,entry.kind)?messages[entry.kind]:'기록'
+      write(li,'b',label+(entry.session&&entry.session!==session?' · 이전 세션':''))
+      write(li,'time',clean(entry.at||entry.ts).slice(0,19).replace('T',' '))
+      write(li,'p',clean(entry.message))
+    }
+    $('drive-empty').hidden=!!list.children.length
+    $('drive-empty').textContent='저장된 작업 기록이 없습니다.'
+  }
+  function show(data,started,advancing=false){
+    if(data?.ok!==true||data.robot?.id!=='AGV_02'||typeof data.session!=='string'||!data.session)throw Error('session')
+    if(!advancing&&session&&session!==data.session){
+      const error=Error('session changed')
+      error.detail='다른 주행 세션으로 전환됐습니다. 현장에서 정차를 확인하고 이 탭을 새로고침하세요.'
+      throw error
+    }
+    if(advancing){
+      if(!session||session===data.session||!/^[a-f0-9]{16}$/.test(data.session)||
+         data.phase!=='WAIT'||data.sent!==false||data.allow_move!==false||data.allow_prepare!==false||
+         data.origin||data.entry||data.destination||!Array.isArray(data.route)||data.route.length)throw Error('unsafe reset')
+      locked=false
+      gripAttempt=false
+      grip.open=false
+      gripNonce=lastLog=''
+      destination=input.value=origin.value=''
+      fillEntries()
+      invalidate()
+    }
+    session=data.session
+    state=data
+    stamp=started
+    updateChoices(data)
+    if(preview&&preview!==routeKey(data))invalidate()
+    const row=data.robot,link=data.bridge||{}
+    const poseBlocked=link.state==='view_blocked'||(link.state==='connecting'&&
+      typeof link.message==='string'&&link.message.startsWith('Jetson SSH·MQTT 연결 완료 · 주행 자세'))
+    const gripLabel=['gripping','grip_done','grip_failed'].includes(link.state)?bridgeLabels[link.state]:''
+    if(gripLabel){locked=true;gripAttempt=true}
+    const proof=data.route_check
+    const parked=data.phase==='PARKED'&&data.sent===true&&!!routeKey(data)&&proof?.verdict==='verified'&&
+      proof.patch===data.destination&&!!proof.entry&&data.last_confirmed?.entry===proof.entry&&
+      data.last_confirmed?.node===data.destination&&row.node===data.destination&&row.status==='IDLE'&&fresh()
+    const phase=/^TO_N0[1-8]$/.test(data.phase)?data.phase.slice(3)+' 도착 대기':phases[data.phase]
+    $('drive-phase').textContent=poseBlocked?'주행 자세 확인 필요':gripLabel||(parked?data.destination+' 정차 보고 확인':
+      data.phase==='WAIT'&&data.allow_plan?'경로 선택 가능':phase||'확인 필요')
+    $('drive-phase').parentElement.className=parked||data.allow_move?'ok':
+        ['HOLDING','FAILED','STOP','RECOVERY'].includes(data.phase)?'warn':''
+    $('drive-receipt').textContent=poseBlocked?bridgeLabels.view_blocked:bridgeLabels[link.state]||'연결 대기'
+    $('drive-receipt').parentElement.className=['error','grip_failed'].includes(link.state)?'warn':link.state==='ready'?'ok':''
+    const statusLabel={MOVING:'이동 보고',IDLE:'대기',WAITING:'대기',ERROR:'오류'}
+    $('drive-node').textContent=data.phase==='HOLDING'?'정차 미확인':
+      (statusLabel[row.status]||'상태 확인 중')+' · '+(/^[NDJ]\d{2}$/.test(row.node)?row.node:'—')
+    $('drive-node').parentElement.className=row.status==='ERROR'||data.phase==='HOLDING'?'warn':''
+    $('drive-result').textContent=(data.editor&&data.viewer_ready?'연결':'대기')+' · '+(data.broker?'연결':'끊김')
+    $('drive-result').parentElement.className=data.editor&&data.viewer_ready&&data.broker?'ok':'warn'
+    $('drive-bridge').textContent=clean(link.message)||(data.sent?'주문이 발행되었습니다. 차량 보고를 확인하세요.':
+      data.allow_move?'출발 위치를 확인했습니다. 이동 명령을 입력하세요.':'차량과 관제의 연결 상태를 확인하세요.')
+    $('drive-reason').textContent=poseBlocked?'자세 확인 전에는 위치 보고와 출발이 보류됩니다. 다시 로그인할 필요는 없습니다.':
+      parked?'관제와 경로 기록이 일치합니다. 현장에서 실제 위치와 정차를 확인하세요.':
+      data.phase==='HOLDING'?'정지 요청 중입니다. 현장에서 정차를 확인하세요.':clean(data.reason)
+    $('drive-countdown').textContent=Number.isFinite(data.remaining_s)&&data.remaining_s>0?
+        '확인 유효 시간 '+Math.ceil(data.remaining_s)+'초':''
+    timeline(data.history)
+    controls()
+    clearTimeout(expiry)
+    const delay=500-row.age*1000-(performance.now()-stamp)
+    expiry=setTimeout(function expire(){
+      if(!online()){offline('관제 응답 지연 · 현장에서 정차 상태를 직접 확인하세요.');return}
+      controls()
+      expiry=setTimeout(expire,Math.max(1,1800-(performance.now()-stamp)))
+    },fresh()?Math.ceil(delay):Math.max(1,1800-(performance.now()-stamp)))
+  }
+  async function request(action,body){
+    const headers={'X-Field-Session':key}
+    if(token)headers.Authorization='Bearer '+token
+    if(body)headers['Content-Type']='application/json'
+    if(body&&body.command!==halt)headers['X-Field-Mission']=state.session
+    const response=await fetch('/control/drive/'+action,{method:body?'POST':'GET',headers,
+      body:body?JSON.stringify(body):undefined,mode:'same-origin',credentials:'same-origin',
+      cache:'no-store',redirect:'error',referrerPolicy:'strict-origin',
+      signal:AbortSignal.timeout(body?5000:1500)})
+    if(response.status===401)$('auth').hidden=false
+    const data=await response.json()
+    if(!response.ok){
+      const error=Error('drive request')
+      if(response.status>=400&&response.status<500)error.detail=clean(data?.detail)||'관제가 요청을 거절했습니다.'
+      throw error
+    }
+    return data
+  }
+  async function refresh(){
+    if(!enabled||reading||!$('auth').hidden)return
+    const seq=revision,started=performance.now()
+    reading=true
+    try{
+      const data=await request('state')
+      if(seq===revision&&enabled)show(data,started)
+    }catch(error){
+      if(seq===revision)offline(error.detail||'관제 응답 미확인 · 차량이 멈췄는지 직접 확인하세요.')
+    }finally{reading=false}
+  }
+  async function submit(action){
+    controls()
+    const stoppingNow=action===halt,preparing=action==='prepare',retry=action==='reconnect',planning=action==='plan'
+    const gripping=action==='grip',advancing=action==='next'
+    if((!online()&&!(stoppingNow&&gripAttempt))||(stoppingNow?stop.disabled:gripping?gripRun.disabled:
+        planning?plan.disabled:preparing?prepare.disabled:retry?reconnect.disabled:advancing?next.disabled:
+        action!=='이동 '+destination||command()!==action||send.disabled))return
+    const body=gripping?{command:'empty_grip_02',confirmed:true,nonce:gripNonce,consent:gripConsent()}:
+      advancing?{session:state.session,confirmed:true}:
+      planning?{origin:origin.value,entry:entry.value,destination,confirmed:true}:
+      preparing||retry?{confirmed:true}:{command:action,confirmed:true}
+    if(gripping)gripAttempt=true
+    // A stop remains independent of any pending prepare or movement request.
+    if(stoppingNow)stopping=true
+    else pending=true
+    if(!preparing&&!retry&&!planning){locked=true;input.value=''}
+    resetChecks()
+    const seq=++revision,started=performance.now()
+    controls()
+    feedback(stoppingNow?'정지 요청 전송 중 · 실제 정차를 확인하세요.':retry?'Jetson 재연결 요청 중':
+      advancing?'다음 명령 준비 중':gripping?'빈 집게 시험 1회 요청 중':planning?'경로 확인 중':preparing?'출발 위치 확인 요청 중':'이동 요청 전송 중')
+    try{
+      const data=await request(preparing||retry||planning||advancing?action:'command',body)
+      if(seq!==revision||!enabled)return
+      show(data,started,advancing)
+      if(advancing){
+        feedback('이전 명령을 마쳤습니다. 수신기 준비 후 현재 출발 위치와 방향, 새 목적지를 선택하세요.')
+        return
+      }
+      if(planning){
+        if(!matches(data)||!routeKey(data)){
+          feedback('서버 경로와 선택한 위치가 일치하지 않습니다. 다시 확인하세요.',true)
+          return
+        }
+        preview=routeKey(data)
+        feedback('경로 확인 완료 · '+data.route.join(' → '))
+        return
+      }
+      feedback(stoppingNow?'정지를 요청했습니다. 현장에서 정차를 확인하세요.':retry?'기존 AGV 창에서 Jetson 로그인을 확인하세요.':
+        gripping?'집게 시험을 요청했습니다. 실물과 수신기 응답을 확인하세요.':
+        preparing?'위치 확인을 요청했습니다. 확인 결과를 기다리세요.':'이동을 요청했습니다. 관제 단계와 차량 보고를 확인하세요.')
+    }catch(error){
+      if(seq!==revision)return
+      if(error.detail){
+        feedback(error.detail,true)
+      }else if(planning){
+        invalidate()
+        feedback('경로 응답 미확인 · 출발하지 않았습니다. 연결을 확인한 뒤 경로를 다시 조회하세요.',true)
+      }else{
+        locked=true
+        feedback('요청 결과 미확인 · 자동으로 재전송하지 않습니다. 현장에서 정차를 확인하고 필요하면 전원을 차단하세요.',true)
+      }
+    }finally{
+      if(stoppingNow)stopping=false
+      else pending=false
+      if(seq===revision)revision++
+      controls()
+      refresh()
+    }
+  }
+  function sendInput(){
+    const text=command()
+    if(text===status){
+      feedback(online()?['관제', $('drive-phase').textContent,$('drive-receipt').textContent,
+        fresh()?$('drive-node').textContent:'새 차량 보고 대기'].join(' · '):'관제 연결 미확인',!online())
+      input.value=''
+      controls()
+    }else if(text===halt||text==='이동 '+destination)submit(text)
+  }
+  origin.onchange=()=>{
+    fillEntries()
+    invalidate()
+    if(destination===origin.value||origin.value==='D08'&&destination!=='N03'){destination='';input.value=''}
+    controls()
+  }
+  entry.onchange=()=>{invalidate();controls()}
+  input.oninput=()=>{
+    approved.checked=false
+    const text=command()
+    if(text.startsWith('이동 ')&&text!=='이동 '+destination){
+      if(online()&&state.allow_plan===true&&!pending&&!stopping&&!locked&&!state.sent){
+        destination=text.slice(3)
+        invalidate()
+      }else if(!locked)feedback('지금은 목적지를 변경할 수 없습니다. 확인된 목적지를 입력하세요.',true)
+    }
+    controls()
+  }
+  input.onkeydown=e=>{
+    if(e.key!=='Enter'||e.isComposing||e.repeat)return
+    e.preventDefault()
+    if(!command().startsWith('이동 '))sendInput()
+    else if(!approved.disabled)approved.focus()
+    else if(!plan.disabled)plan.focus()
+  }
+  checked.onchange=approved.onchange=nextChecked.onchange=controls
+  grip.ontoggle=controls
+  for(const [box] of gripChecks)box.onchange=controls
+  gripRun.onclick=()=>submit('grip')
+  plan.onclick=()=>submit('plan')
+  prepare.onclick=()=>submit('prepare')
+  reconnect.onclick=()=>submit('reconnect')
+  next.onclick=()=>submit('next')
+  send.onclick=sendInput
+  stop.onclick=()=>submit(halt)
+  document.addEventListener('visibilitychange',()=>{resetChecks();controls()})
+  if(local&&key)setInterval(refresh,400)
+  return data=>{
+    if(!data){
+      dashboard=false
+      resetChecks()
+      controls()
+      return
+    }
+    const profile=local&&data.field_phase&&data.live?.source==='live'&&data.live.dispatch_enabled===false&&
+      Array.isArray(data.robots)&&data.robots.every(row=>row.id==='physical-2'&&row.twin==='AGV_02')
+    if(!profile){
+      if(enabled){revision++;enabled=false;offline('주행 관제 상태를 확인하세요.')}
+      card.hidden=true
+      return
+    }
+    dashboard=true
+    if(enabled){controls();return}
+    card.hidden=false
+    if(!key){offline('조회 전용 탭입니다. 주소를 직접 열면 주행할 수 없습니다. 방금 자동으로 열린 2호기 주행 관제 탭을 선택하세요.');return}
+    enabled=true
+    resetChecks()
+    controls()
+    refresh()
+  }
+})()
+function startTransfer(){
+  const box=$('transfer'),input=$('transfer-command'),confirm=$('transfer-confirm'),send=$('transfer-send')
+  const board=$('transfer-slots'),history=$('transfer-history'),message=$('transfer-message')
+  const preview=$('transfer-preview'),hold=$('transfer-hold'),status=$('transfer-status')
+  const labels={reserved:'예약',carried:'집기 확인 · 차량에 적재 중',unknown:'상태 미확인 · 현장 점검 필요',
+    pending:'대기',queued:'대기',sent:'전송',running:'진행 중',moving:'이동 중',picking:'집기 중',
+    placing:'놓기 중',done:'완료',completed:'완료',failed:'실패',blocked:'보류',cancelled:'취소',stopped:'정지'}
+  const phases={move:'빈 차 이동',pick:'집기',place:'운반 · 놓기'}
+  const vehicleStatus={IDLE:'정차',MOVING:'이동 중',WORKING:'작업 중',WAITING:'대기',ERROR:'오류'}
+  const number=n=>String(n).padStart(2,'0'),shelf=n=>'N0'+Math.ceil(n/4)
+  const products=['milk','tissue','egg','juice']
+  const fleetIds=['physical-1','physical-2'],name=id=>id==='physical-1'?'1호기':id==='physical-2'?'2호기':'차량 미선택'
+  const buttons=new Map(),robots=new Map(),targets=new Map(),uncertain=new Set()
+  let slots=new Map(),state=null,source=0,destination=0,reading=false,pending='',generation=0
+  let selected='',unified=false,manual=false,started=0,dashboardAt=0,review=null,expiry=null,consentEpoch=0
+  let lastJobs='',lastLogs=''
+  const legacyConfirmation=$('transfer-confirm-text').textContent
+  const vehicle=()=>state?.fleet?.find(row=>row.robot===selected)
+  const online=()=>!!state&&!box.hidden&&$('auth').hidden&&performance.now()-started<2400
+  const authenticated=()=>online()&&manual&&!!fieldSessionKey&&performance.now()-dashboardAt<2200
+  const canEdit=()=>unified&&!pending&&!document.hidden&&!uncertain.has(selected)&&
+    authenticated()&&vehicle()?.configured===true&&!vehicle().active
+  const canTransfer=()=>canEdit()&&vehicle().transfer===true
+  const canMove=()=>canEdit()&&unified&&vehicle().move===true
+  const command=()=>{
+    const text=input.value.trim().replace(/\s+/g,' ')
+    if(unified&&/^(?:이동 )?N0[1-8]$/i.test(text))return '이동 '+text.slice(-3).toUpperCase()
+    return /^운반 \d{2} \d{2}$/.test(text)?text:''
+  }
+  function invalidate(reason=''){
+    consentEpoch++
+    const hadReview=!!review
+    clearTimeout(expiry)
+    review=null
+    confirm.checked=false
+    if(hadReview&&reason)message.textContent=reason
+  }
+  function resetInput(){
+    invalidate()
+    input.value=''
+    source=destination=0
+    message.textContent=''
+  }
+  for(const id of fleetIds){
+    const button=write($('transfer-robots'),'button','')
+    button.type='button'
+    button.disabled=true
+    write(button,'b',name(id)+' · AGV_0'+id.slice(-1))
+    const detail=write(button,'span',''),reason=write(button,'small','')
+    robots.set(id,{button,detail,reason})
+    button.onclick=()=>{
+      if(button.disabled||pending||selected===id)return
+      resetInput()
+      selected=id
+      draw()
+    }
+  }
+  for(let n=1;n<=8;n++){
+    const node='N0'+n,button=write($('transfer-targets'),'button',node)
+    button.type='button'
+    button.disabled=true
+    button.onclick=()=>{
+      if(!canMove()||button.disabled)return
+      input.value='이동 '+node
+      input.oninput()
+    }
+    targets.set(node,button)
+  }
+  for(let n=1;n<=24;n++){
+    if(n%4===1)write(board,'b',shelf(n))
+    const button=write(board,'button','')
+    button.type='button'
+    button.disabled=true
+    const id=write(button,'small','ID '+number(n)),title=write(button,'span','미확인')
+    buttons.set(n,{button,id,title})
+    button.onclick=()=>{
+      if(button.disabled||!canTransfer())return
+      if(isSource(n)){source=n;destination=0}
+      else if(permitted(source,n))destination=n
+      else return
+      input.value='운반 '+number(source)+' '+(destination?number(destination):'')
+      invalidate()
+      message.textContent=''
+      draw()
+    }
+  }
+  function isSource(n){
+    const s=slots.get(n),i=products.indexOf(s?.product_type)
+    return n>=1&&n<=20&&s?.fresh===true&&!s.claimed_by&&s.state==='occupied'&&i>=0&&
+      (n<=4||Math.ceil(n/4)===i+2)&&Array.isArray(s.allowed_destinations)&&s.allowed_destinations.length>0
+  }
+  function permitted(a,b){
+    if(!isSource(a))return false
+    const s=slots.get(a),d=slots.get(b),i=products.indexOf(s.product_type)
+    return d?.fresh===true&&!d.claimed_by&&d.state==='empty'&&s.allowed_destinations.includes(b)&&
+      (a<=4?Math.ceil(b/4)===i+2:b===21+i)
+  }
+  function binding(){
+    const poses=state?.fleet?.map(r=>[r.robot,r.configured,r.node,r.entry,r.status,r.carrying,r.active?.order_id])
+    return JSON.stringify([consentEpoch,selected,command(),poses,slots.get(source),slots.get(destination)])
+  }
+  function allowed(){
+    const text=command()
+    const row=vehicle()
+    if(!row?.node||!row.entry||row.status!=='IDLE'||row.carrying!==null)return false
+    if(text.startsWith('이동 '))return canMove()&&vehicle().node!==text.slice(-3)
+    return text==='운반 '+number(source)+' '+number(destination)&&canTransfer()&&permitted(source,destination)
+  }
+  function drawFleet(){
+    $('transfer-viewer').hidden=state?.reopen_viewer!==true||!fieldSessionKey
+    for(const [id,{button,detail,reason}] of robots){
+      const r=state?.fleet?.find(v=>v.robot===id)
+      button.disabled=!!pending||r?.configured!==true
+      button.setAttribute('aria-pressed',String(selected===id))
+      detail.textContent=!r?.configured?'미등록':[vehicleStatus[r.status]||'상태 미확인',r.node||'위치 미확인',
+        r.carrying?(planItems[r.carrying]||'상품')+' 적재':r.move&&r.status==='IDLE'?'빈 차':''].filter(Boolean).join(' · ')
+      reason.textContent=r?.active?(phases[r.active.phase]||'진행 중')+' · '+(r.active.nodes||[]).join(' → '):
+        r?.reason||r?.entry||''
+    }
+    const row=vehicle(),active=row?.active
+    const stage={published:'발행됨',blocked:'중단 · 현장 확인',uncertain:'결과 미확인'}
+    $('transfer-active').textContent=active?[name(selected),phases[active.phase],stage[active.state]||active.state,active.order_id].join(' · '):
+      row?.entry?name(selected)+' 진입 방향 · '+row.entry:''
+    hold.disabled=pending==='hold'||!online()||!fieldSessionKey||!active?.order_id||active.can_hold!==true
+    hold.textContent=pending==='hold'?'정지 요청 중':(selected?name(selected)+' ':'')+'주행 정지 요청'
+    for(const [node,b] of targets){
+      b.disabled=!canMove()||node===row?.node
+      b.setAttribute('aria-pressed',String(command()==='이동 '+node))
+    }
+  }
+  function draw(){
+    const text=command(),moving=text.startsWith('이동 '),valid=allowed()
+    if(review&&(!valid||review.binding!==binding()||performance.now()>=review.until)){
+      invalidate('위치, 재고 또는 승인 시간이 변경되었습니다. 경로를 다시 확인하세요.')
+    }
+    box.classList.toggle('unified',unified)
+    for(const id of ['fleet','hold','status','preview','destinations','records'])$('transfer-'+id).hidden=!unified
+    $('transfer-title').textContent=unified?'수동 통합 관제':'선반 현황 · 상품 운반'
+    $('transfer-label').textContent=unified?name(selected)+' 명령':'운반 명령'
+    $('transfer-hint').textContent=unified?'이동 N03 또는 운반 07 21':'운반 07 21 형식으로 입력'
+    input.placeholder=unified?'이동 N03 또는 운반 07 21':'운반 07 21'
+    if(unified)drawFleet()
+    let count=0
+    for(const [n,{button,id,title}] of buttons){
+      const s=slots.get(n),stock=s?.fresh===true&&s.state==='occupied'&&products.includes(s.product_type)
+      const empty=s?.fresh===true&&s.state==='empty'
+      const role=n===source?'출발':n===destination?'도착':'ID'
+      if(stock)count++
+      button.className='transfer-slot '+(stock?'stock':empty?'empty':'unknown')
+      button.disabled=!canTransfer()||!(isSource(n)||permitted(source,n))
+      button.setAttribute('aria-pressed',String(role!=='ID'))
+      id.textContent=role+' '+number(n)
+      title.textContent=(stock?planItems[s.product_type]:empty?'빈칸':'미확인')+(s?.claimed_by?' · 예약':'')
+    }
+    $('transfer-summary').textContent=(unified?'선반 현황':'조회 전용')+' · 상품 확인 '+count+'칸 / 24칸'
+    const row=vehicle()
+    $('transfer-reason').textContent=!online()?'관제 응답 미확인 · 장비 상태를 현장에서 확인하세요.':
+      unified&&!fieldSessionKey?'현재 탭에 실행 권한이 없습니다. 관제가 연 탭을 사용하세요.':
+      uncertain.has(selected)?'요청 결과 미확인 · 재전송하지 말고 실물과 이력을 확인하세요.':
+      unified&&!authenticated()?'관제 연결 확인 중':unified&&row?.reason?row.reason:state.reason||''
+    $('transfer-path').textContent=moving?name(selected)+' · '+(row?.node||'출발 미확인')+' → '+text.slice(-3)+' · 빈 차 이동':
+      !source?unified?'위에서 이동 목적지를 누르거나 선반에서 상품과 빈칸을 선택하세요.':'상품이 있는 출발 칸을 선택하세요.':
+      !isSource(source)?'출발 칸의 상품과 운반 가능 여부를 확인하세요.':
+      shelf(source)+' · '+number(source)+' '+planItems[slots.get(source).product_type]+' → '+
+      (permitted(source,destination)?shelf(destination)+' · '+number(destination):destination?'도착할 수 없는 칸입니다.':'허용된 빈칸을 선택하세요.')
+    input.disabled=!canEdit()
+    preview.disabled=!valid||!!review
+    preview.textContent=pending==='preview'?'확인 중':'경로 미리보기'
+    $('transfer-review').hidden=!review
+    $('transfer-approval').hidden=unified&&!review
+    if(review)$('transfer-expiry').textContent='승인 가능 시간 '+Math.ceil((review.until-performance.now())/1000)+'초 · 다른 선택을 하면 경로가 취소됩니다.'
+    $('transfer-confirm-text').textContent=unified?name(selected)+'의 출발 위치와 방향, 빈 차 상태를 직접 확인했습니다. '+
+      (moving?'팔을 접었고 ':'상품과 빈칸을 확인했고 ')+
+      '경로와 제자리 회전 공간, 팔 동작 범위를 비웠습니다. 즉시 전원을 차단할 수 있으며 이번 출발을 승인합니다.':legacyConfirmation
+    confirm.disabled=!valid||unified&&!review
+    if(confirm.disabled)confirm.checked=false
+    send.disabled=confirm.disabled||!confirm.checked
+    send.textContent=pending==='command'?'요청 중':(unified?name(selected)+' ':'')+(moving?'이동 실행':'운반 실행')
+  }
+  function renderHistory(data){
+    const key=JSON.stringify(data.jobs)
+    if(key!==lastJobs){
+      history.replaceChildren()
+      if(!data.jobs.length)write(history,'li','저장된 운반 이력이 없습니다.')
+      for(const j of data.jobs){
+        const li=write(history,'li','')
+        const stateName=String(j.status||'미확인')
+        write(li,'b',(j.robot?name(j.robot)+' · ':'')+number(j.source)+' → '+number(j.destination)+' · '+
+          (planItems[j.product]||j.product||'상품 미확인')+' · '+(labels[stateName.toLowerCase()]||stateName))
+        write(li,'p',[j.id,j.reason].filter(Boolean).join(' · '))
+      }
+      lastJobs=key
+    }
+    const logs=Array.isArray(data.logs)?data.logs:[]
+    const logKey=JSON.stringify(logs)
+    if(logKey===lastLogs)return
+    lastLogs=logKey
+    const list=$('transfer-log')
+    list.replaceChildren()
+    $('transfer-log-label').textContent='주행 · 운반 작업 기록 '+logs.length+'건 · 최신순'
+    for(const item of logs){
+      const li=write(list,'li','')
+      write(li,'time',String(item.timestamp||'').slice(0,19).replace('T',' '))
+      write(li,'b',[item.agv_id,item.event_type].filter(Boolean).join(' · '))
+      write(li,'span',item.message||'')
+    }
+    if(!logs.length)write(list,'li','저장된 작업 기록이 없습니다.')
+  }
+  function renderTransfer(data,stamp){
+    if(!Array.isArray(data?.slots)||!Array.isArray(data.jobs)||typeof data.enabled!=='boolean')throw Error()
+    const next=new Map()
+    for(const s of data.slots){
+      const id=s.slot_id
+      if(!Number.isInteger(id)||id<1||id>24||s.shelf_id!==shelf(id)||next.has(id))throw Error()
+      next.set(id,s)
+    }
+    if(data.unified===true){
+      if(!Array.isArray(data.fleet)||data.fleet.some(r=>!fleetIds.includes(r.robot))||
+         new Set(data.fleet.map(r=>r.robot)).size!==data.fleet.length)throw Error()
+      if(!selected)selected=data.fleet.find(r=>r.configured===true)?.robot||''
+    }
+    if(unified!==(data.unified===true))resetInput()
+    unified=data.unified===true
+    slots=next
+    state=data
+    started=stamp
+    box.hidden=false
+    renderHistory(data)
+    draw()
+  }
+  async function request(action,body){
+    const headers={}
+    if(token)headers.Authorization='Bearer '+token
+    if(fieldSessionKey)headers['X-Field-Session']=fieldSessionKey
+    if(body)headers['Content-Type']='application/json'
+    const res=await fetch('/control/transfer/'+action,{
+      method:body?'POST':'GET',mode:'same-origin',cache:'no-store',credentials:'same-origin',headers,
+      redirect:'error',referrerPolicy:'strict-origin',body:body?JSON.stringify(body):undefined,
+      signal:AbortSignal.timeout(body?5000:1800)})
+    if(!res.ok){
+      const error=Error('transfer request')
+      error.code=res.status
+      const data=await res.json().catch(()=>null)
+      if(typeof data?.detail==='string')error.detail=data.detail
+      throw error
+    }
+    return res.json()
+  }
+  function disconnect(){
+    state=null
+    slots.clear()
+    invalidate('관제 상태를 확인할 수 없어 승인을 취소했습니다.')
+    draw()
+  }
+  async function refresh(){
+    if(reading||!$('auth').hidden||document.hidden)return
+    const stamp=performance.now(),seq=generation
+    reading=true
+    try{
+      const data=await request('state')
+      if(seq===generation)renderTransfer(data,stamp)
+    }catch(error){
+      if(seq===generation){
+        if([401,403,404,405].includes(error.code))box.hidden=true
+        if([404,405].includes(error.code))clearInterval(timer)
+        disconnect()
+      }
+    }finally{reading=false}
+  }
+  function validatePreview(data,stamp,expected){
+    const move=command().startsWith('이동 '),paths=data?.paths
+    const goals=move?[command().slice(-3)]:[source,destination].map(n=>'D'+shelf(n).slice(1))
+    const row=vehicle(),until=stamp+Math.min(60,data?.expires_in)*1000
+    if(!allowed()||binding()!==expected||typeof data?.ticket!=='string'||!data.ticket||
+       !Number.isFinite(data.expires_in)||until<=performance.now()||
+       typeof data.entry!=='string'||!data.entry||data.entry!==row.entry||
+       data.product!==(move?null:slots.get(source).product_type)||
+       !Array.isArray(paths)||paths.length!==goals.length||
+       paths.some((p,i)=>!Array.isArray(p)||p.length<2||new Set(p).size!==p.length||
+         !p.every(n=>typeof n==='string'&&/^[NDJ]\d{2}$/.test(n))||
+         p[0]!== (i?goals[i-1]:row.node)||p[p.length-1]!==goals[i]))return false
+    review={ticket:data.ticket,binding:expected,until}
+    $('transfer-review-title').textContent=name(selected)+' · '+command()+' · 진입 '+data.entry
+    const list=$('transfer-paths')
+    list.replaceChildren()
+    paths.forEach((path,i)=>write(list,'p',(move?'이동':i?'놓기':'집기')+' · '+path.join(' → ')))
+    expiry=setTimeout(()=>{invalidate('승인 시간이 지났습니다. 경로를 다시 확인하세요.');draw()},Math.ceil(until-performance.now()))
+    return true
+  }
+  async function post(action){
+    draw()
+    const checking=action==='preview',stopping=action==='hold'
+    if(!unified||(stopping?hold.disabled:checking?preview.disabled:send.disabled||!review))return
+    const robot=selected,stamp=performance.now()
+    const body=stopping?{robot,order_id:vehicle().active.order_id}:{robot,command:command()}
+    if(action==='command')Object.assign(body,{ticket:review.ticket,confirmed:true})
+    invalidate()
+    const expected=binding()
+    pending=action
+    const seq=++generation
+    draw()
+    message.textContent=stopping?'주행 정지 요청 중':checking?'경로 확인 중':'작업 요청 전송 중'
+    try{
+      const data=await request(action,body)
+      if(seq!==generation)return
+      pending=''
+      if(checking){
+        message.textContent=validatePreview(data,stamp,expected)?'출발 전 경로와 현장을 직접 확인하세요.':
+          '현재 차량 상태와 경로가 일치하지 않습니다. 다시 확인하세요.'
+      }else{
+        resetInput()
+        renderTransfer(data,stamp)
+        message.textContent=stopping?'주행 정지를 요청했습니다. 차량과 팔이 실제로 멈췄는지 확인하세요.':
+          name(robot)+'에 '+body.command+' 작업을 요청했습니다. 진행 상태를 확인하세요.'
+      }
+    }catch(error){
+      if(seq!==generation)return
+      if([401,403].includes(error.code))disconnect()
+      if(!checking&&(!error.code||error.code>=500))uncertain.add(robot)
+      message.textContent=error.detail||(checking?'경로 확인 실패 · 상태를 확인한 뒤 다시 조회하세요.':
+        '요청 결과 미확인 · 재전송하지 말고 현장에서 확인하세요. 이상 시 전원을 차단하세요.')
+    }finally{
+      if(seq===generation){
+        generation++
+        pending=''
+        draw()
+        refresh()
+      }
+    }
+  }
+  input.oninput=()=>{
+    invalidate()
+    const match=/^운반 (\d{2}) (\d{2})$/.exec(command())
+    source=match?Number(match[1]):0
+    destination=match?Number(match[2]):0
+    message.textContent=command()||!input.value?'':'이동 N03 또는 운반 07 21 형식으로 입력하세요.'
+    draw()
+  }
+  input.onkeydown=e=>{
+    if(e.key!=='Enter'||e.isComposing||e.repeat)return
+    e.preventDefault()
+    if(!preview.disabled)preview.focus()
+    else if(!confirm.disabled)confirm.focus()
+  }
+  confirm.onchange=draw
+  preview.onclick=()=>post('preview')
+  send.onclick=()=>post('command')
+  hold.onclick=()=>post('hold')
+  $('transfer-viewer').onclick=async e=>{
+    const button=e.currentTarget, result=$('viewer-result')
+    if(button.hidden||button.disabled||!unified||!fieldSessionKey||state?.reopen_viewer!==true)return
+    button.disabled=true
+    invalidate()
+    result.textContent='Unreal 실행 중'
+    try{
+      await request('viewer',{})
+      result.textContent='Unreal 실행 요청 완료'
+    }catch(error){
+      result.textContent=error.detail||'Unreal 실행 상태를 확인하세요.'
+    }finally{button.disabled=false;refresh()}
+  }
+  status.onclick=async()=>{
+    await refresh()
+    const row=vehicle()
+    message.textContent=online()&&row?[name(selected),vehicleStatus[row.status]||'상태 미확인',
+      row.node||'위치 미확인',row.reason].filter(Boolean).join(' · '):'차량의 현재 상태를 확인할 수 없습니다.'
+  }
+  document.addEventListener('visibilitychange',()=>{
+    invalidate('관제 화면을 벗어나 승인을 취소했습니다.')
+    draw()
+    if(!document.hidden)refresh()
+  })
+  const timer=setInterval(refresh,700)
+  refresh()
+  return data=>{
+    manual=data?.live?.source==='live'&&data.live.manual_transfer===true&&!data.field_phase
+    dashboardAt=performance.now()
+    if(!manual)invalidate('현재 관제 연결과 권한을 다시 확인하세요.')
+    if(!box.hidden)draw()
+  }
+}
+let trialCursor=0,trialPending=false,trialNext=0
+async function pollTrialHistory(data){
+  const section=$('trial-history'),list=$('trial-entries'),note=$('trial-note')
+  section.hidden=!(data.live?.source==='live'&&data.live.dispatch_enabled===false&&!data.field_phase)
+  if(section.hidden||trialPending||Date.now()<trialNext)return
+  trialPending=true
+  trialNext=Date.now()+1000
+  try{
+    const result=await get('/logs?agv_id=AGV_02&limit=200&after_id='+trialCursor)
+    if(section.hidden)return
+    for(const item of result.logs){
+      if(!Number.isSafeInteger(item.id)||item.id<=trialCursor)continue
+      trialCursor=item.id
+      if(item.source!=='physical_observation'||item.agv_id!=='AGV_02'||
+          !['MOVE','ARRIVAL','ACTION'].includes(item.event_type))continue
+      const row=document.createElement('div')
+      const stamp=new Date(item.timestamp)
+      write(row,'time',stamp.toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}))
+      write(row,'b',({MOVE:'이동',ARRIVAL:'도착·정차',ACTION:'상태 확인'})[item.event_type]).className=item.event_type
+      write(row,'span',item.message)
+      write(row,'small','시험 '+item.run_id.slice(0,8))
+      list.prepend(row)
+      if(list.children.length>10)list.lastChild.remove()
+    }
+    if(result.has_more)trialNext=0
+    note.textContent=result.has_more?'이전 기록을 불러오고 있습니다.':
+      list.children.length?'':'아직 기록된 실물 주행 관측이 없습니다.'
+  }catch{
+    note.textContent='작업 기록을 갱신할 수 없습니다. 잠시 후 다시 조회합니다.'
+  }finally{trialPending=false}
 }
 function metric(id,value,good=false){
   $(id).textContent=value
@@ -294,7 +1408,7 @@ function drawCamera(v,sample){
   const state=v?.state||'disconnected',live=state==='live'
   const practice=live?v.mode==='products':!!sample||$('vision').classList.contains('practice')
   $('vision').classList.toggle('practice',practice)
-  $('vision-title').textContent=practice?'연습용 카메라 · 선반 미지정':'N02 · 우유 선반 카메라'
+  $('vision-title').textContent=practice?'Pi 카메라 · 선반과 상품 인식':'N02 · 우유 선반 카메라'
   const status={waiting:'카메라 발행 대기',offline:'카메라 응답 없음',live:'수신 중',stale:'프레임 지연',invalid:'형식 오류',disconnected:'구독 끊김'}[state]
   const labels={ok:'정상',small:'작음',duplicate:'ID 중복',missing:'미검출',unknown:'크기 미상'}
   $('vision-state').textContent=status+(live&&v.fps!=null?' · '+v.fps.toFixed(1)+' fps':'')
@@ -302,12 +1416,25 @@ function drawCamera(v,sample){
   $('valid').textContent=live?'40 px 이상 '+v.slots.filter(s=>s==='ok').length+' / 4':'40 px 기준'
   $('slots').replaceChildren()
   $('products').replaceChildren()
+  const ids=live&&practice&&Array.isArray(v.shelf_marker_ids)?v.shelf_marker_ids:null
+  if(practice){
+    $('valid').textContent=!live?'영상 대기':ids===null?'선반 신호 대기':ids.length?'검출 ID '+new Set(ids).size+'개':'현재 화면에서 미검출'
+    for(const id of new Set(ids||[])){
+      const marker=write($('slots'),'div','')
+      const n=ids.filter(m=>m===id).length
+      marker.className=n===1?'ok':'warn'
+      write(marker,'small','N0'+Math.ceil(id/4)+' · '+((id-1)%4+1)+'번 칸')
+      write(marker,'b','ID '+id+(n>1?' · 중복 '+n+'개':''))
+    }
+  }
   for(let i=0;i<4;i++){
-    const marker=write($('slots'),'div','')
-    const slot=live?v.slots[i]:null
-    marker.className=live?(slot==='ok'?'ok':'warn'):''
-    write(marker,'small','ID '+(5+i))
-    write(marker,'b',labels[slot]||'—')
+    if(!practice){
+      const marker=write($('slots'),'div','')
+      const slot=live?v.slots[i]:null
+      marker.className=live?(slot==='ok'?'ok':'warn'):''
+      write(marker,'small','ID '+(5+i))
+      write(marker,'b',labels[slot]||'—')
+    }
     const product=write($('products'),'div','')
     write(product,'span',['우유','휴지','계란','주스'][i]+(practice?' · ID '+(30+i):''))
     write(product,'b',live?v.counts[i]:'—')
@@ -320,15 +1447,16 @@ function drawCamera(v,sample){
     disconnected:'관제 서버와 카메라 토픽의 연결을 확인하세요.',
     live:'가려진 상품은 검출되지 않을 수 있습니다. 검출 수로 재고를 변경하거나 로봇을 배차하지 않습니다.'
   }[state]
-  if(practice&&live)$('vision-tip').textContent='연습용 상품 마커 '+v.counts.reduce((sum,n)=>sum+n,0)+'개 검출 · 실물 재고와 보충 작업에는 반영하지 않습니다.'
+  if(practice&&live)$('vision-tip').textContent='상품 마커 '+v.counts.reduce((sum,n)=>sum+n,0)+'개 검출 · 칸별 재고와 보충 작업은 변경하지 않습니다.'
   changed('N02',practice?'연습용 카메라 · '+status:status)
 }
 const patchColors={orange:'#ec7915',blue:'#195cde',red:'#df3047',purple:'#7c43c6',green:'#008666',yellow:'#edb600',pink:'#ec70b1',skyblue:'#47c6ea'}
 const patchNames={orange:'주황',blue:'파랑',red:'빨강',purple:'보라',green:'초록',yellow:'노랑',pink:'분홍',skyblue:'하늘색'}
 const mapLegend=$('legend').textContent
-const poseSources={node:'최근 확인 노드',patch:'최근 색 패치',pose:'주행 추정 위치'}
+const poseSources={node:'최근 확인 노드',patch:'최근 색 패치',pose:'주행 추정 위치',trial_estimate:'실물 주행 추정'}
 const vehicleColors={AGV_01:'#1758d8',AGV_02:'#007e72'}
 const trackingTtlMs=1200
+const stopHistoryMs=2*60*60*1000
 let expireTracking
 function drawPatches(){
   for(const node of layout.nodes.filter(n=>/^N0[1-8]$/.test(n.id))){
@@ -351,6 +1479,29 @@ function drawReaders(readers){
     }else write(row,'span','색 패치 미검출')
   }
 }
+function drawLastStop(d,t,now){
+  const p=t.last_stop
+  if(t.state!=='stopped'||t.robots?.length||t.patch_readers?.length||
+     d.robots.some(r=>r.fresh)||d.live?.source==='simulation'||
+     p?.source!=='confirmed_stop'||p.robot_id!=='physical-2'||p.agv_id!=='AGV_02'||
+     !['N02','N03','N06'].includes(p.current_node)||![0,180,null].includes(p.yaw)||
+     ![p.x,p.y,p.captured_at].every(Number.isFinite))return false
+  const remaining=stopHistoryMs-(now-p.captured_at*1000)
+  if(remaining<=0||remaining>stopHistoryMs)return false
+  const node=layout.nodes.find(n=>n.id===p.current_node)
+  if(!node||node.x!==p.x||node.y!==p.y)return false
+  // A past field confirmation belongs to the map history, never the live fleet.
+  const x=p.x*1000,y=p.y*1000
+  svg('patch-pins','circle',{cx:x,cy:y,r:45,fill:'#fff2de',stroke:'#935414','stroke-width':8,'stroke-dasharray':'15 8'})
+  svg('patch-pins','text',{x,y:y+13,style:'fill:#824608;stroke:none;font-size:38px'},'02')
+  const stamp=new Date(p.captured_at*1000).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false})
+  const label='AGV_02 · '+p.current_node+' 과거 정차 기록'
+  metric('tracking-state',label)
+  $('tracking-tip').textContent=stamp+' (한국 시간) 현장 확인 · 점선은 마지막 정차 지점입니다. 현재 위치는 미확인입니다.'
+  changed('지도 추적',label)
+  expireTracking=setTimeout(()=>render(d),Math.ceil(remaining))
+  return true
+}
 function drawTracking(d,t,readers,receivedAt){
   clearTimeout(expireTracking)
   drawReaders(readers)
@@ -366,11 +1517,14 @@ function drawTracking(d,t,readers,receivedAt){
   const available=d.field_phase||d.connected&&(d.ready||readers.length)
   let state=available?t.state:'disconnected'
   const now=Date.now()
+  if(t.state==='stopped'&&drawLastStop(d,t,now))return positions
   let nextExpiry=readers.length?receivedAt+trackingTtlMs-now:Infinity
   if(state==='live'){
     // A stalled HTTP request must not keep an old location on the map.
     for(const p of t.robots){
       if(!d.field_phase&&!d.ready&&!(p.source==='patch'&&readers.some(r=>r.robot_id===p.robot_id&&r.color)))continue
+      if(p.source==='trial_estimate'&&(p.robot_id!=='physical-2'||p.agv_id!=='AGV_02'||
+         d.live?.source==='simulation'||positions.has(p.robot_id)))continue
       const age=now-p.captured_at*1000
       if(![p.x,p.y,p.captured_at].every(Number.isFinite)||age< -250||age>=trackingTtlMs||
          p.x<0||p.x>1.982||p.y<0||p.y>1.016||!p.robot_id||
@@ -382,12 +1536,14 @@ function drawTracking(d,t,readers,receivedAt){
   }
   if(Number.isFinite(nextExpiry))expireTracking=setTimeout(()=>render(d,receivedAt),Math.ceil(nextExpiry))
   if(readers.length&&state==='waiting')state='reading'
+  const trial=positions.get('physical-2')?.source==='trial_estimate'
   const [label,hint]=({
     waiting:['Jetson 상태 대기 · agv/{id}/state','차량이 보낸 위치를 지도에 표시합니다. 선반 카메라는 별도로 동작합니다.'],
     reading:['Jetson 패치 관측 연결 · '+readers.length+'대','검은 선만으로는 위치를 알 수 없습니다. 색 패치가 보이면 해당 지점에 차량을 표시합니다.'],
     stale:['JETANK 신호 지연 · 위치 숨김',d.field_phase?'차량 수신기와 주행 서버의 연결을 확인하세요.':'관측 창에서 카메라와 SSH 연결을 확인하세요. 다른 프로그램이 같은 카메라를 열면 수신이 멈출 수 있습니다.'],
     disconnected:d.field_phase?['차량 위치 수신 대기','차량 수신기와 주행 서버의 연결을 확인하세요.']:['Jetson 구독 끊김','관제 서버의 MQTT 연결을 확인하세요.'],
-    live:['Jetson 위치 수신 · '+positions.size+'대','노드와 색 패치는 마지막으로 확인한 지점입니다. 주행 중인 차량과 위치가 다를 수 있습니다.']
+    live:trial?['AGV_02 · 실물 주행 추정','선로 위의 추정 위치입니다. 실제 위치와 다를 수 있으며 정차 여부는 현장에서 확인해야 합니다.']
+      :['Jetson 위치 수신 · '+positions.size+'대','노드와 색 패치는 마지막으로 확인한 지점입니다. 주행 중인 차량과 위치가 다를 수 있습니다.']
   })[state]||['차량 위치 확인 필요','Jetson이 보낸 지도 ID와 노드, 좌표를 확인하세요.']
   metric('tracking-state',label,state==='live'||state==='reading')
   $('tracking-tip').textContent=hint
@@ -467,6 +1623,7 @@ $('live-plan').oninput=()=>{planDirty=true;$('plan-result').textContent='수정 
 $('plan-reload').onclick=()=>{planDirty=false;planRevision=undefined;$('plan-result').textContent='';poll()}
 $('live-plan').onsubmit=async event=>{
   event.preventDefault()
+  if($('live-plan').hidden)return
   if(planSaving||$('plan-save').disabled||planRevision==null)return
   const body={revision:planRevision,initial:{},targets:{},customer:{}}
   for(const key of Object.keys(planItems)){
@@ -505,14 +1662,17 @@ function drawLive(live){
   $('live-inventory').hidden=!live
   if(!live)return
   const slots=live.inventory?.slots||[], jobs=live.inventory?.jobs||[]
-  drawPlan(live,slots)
+  const manual=live.source==='live'&&live.manual_transfer===true
+  $('live-title').textContent=manual?'선반 재고 및 작업 현황':'재고 및 자동 보충'
+  if(!manual)drawPlan(live,slots)
   const empty=slots.filter(s=>s.state==='empty').length, occupied=slots.filter(s=>s.state==='occupied').length
   const unknown=slots.length-empty-occupied
   $('live-mode').textContent=live.source==='simulation'?'가상 카메라 · 가상 로봇'
+    :manual?'수동 통합 관제 · 출발 승인 필요'
     :live.dispatch_enabled?(live.mqtt?.ready?'자동 배차 활성':'자동 배차 대기 · 통신 미준비')
     :live.manual_drive_enabled===true?'수동 주행 관제 · 자동 배차 꺼짐'
     :live.manual_drive_enabled===false?'차량 상태 확인 필요 · 자동 배차 꺼짐':'관측 중'
-  $('live-plan').hidden=live.source==='simulation'
+  $('live-plan').hidden=manual||live.source==='simulation'
   $('live-capabilities').textContent=Object.entries(live.robots||{}).map(([id,robot])=>{
     if(!robot)return `${id} · 상태 대기`
     const capabilities=robot.task_capabilities||{}
@@ -565,9 +1725,11 @@ function render(d,receivedAt=Date.now()){
   metric('mqtt',!mqtt.connected?'연결 끊김':mqtt.ready?'구독 중':!liveNative&&readers.length?'패치 관측 연결':'구독 대기',mqtt.ready)
   const positions=drawTracking(d,tracking,readers,receivedAt)
   if(tracking)$('source').textContent='실물 관제 · 조회 전용'
-  if(d.live)$('source').textContent=d.live.dispatch_enabled?(d.live.mqtt?.ready?'실물 관제 · 자동 보충':'실물 관제 · 자동 보충 대기'):'실물 관제 · 재고 확인'
+  if(d.live)$('source').textContent=d.live.manual_transfer===true?'실물 관제 · 수동 통합 관제':
+    d.live.dispatch_enabled?(d.live.mqtt?.ready?'실물 관제 · 자동 보충':'실물 관제 · 자동 보충 대기'):'실물 관제 · 재고 확인'
   if(d.live?.source==='simulation')$('source').textContent='격리 MQTT 시연 · 가상 장비'
-  if(d.field_phase)$('source').textContent='실물 관제 · 차량 및 재고'
+  if(d.field_phase)$('source').textContent=location.origin==='http://127.0.0.1:8790'&&d.live?.dispatch_enabled===false?
+    (fieldSessionKey?'2호기 주행 관제':'2호기 조회 전용'):'실물 관제 · 차량 및 재고'
   document.title=$('source').textContent+' | AGV 관제실'
   $('count-label').textContent=tracking?'JETANK 신호 · 위치 확인':'최근 상태 수신 · 1초 이내'
   const reporting=new Set([...readers.map(r=>r.robot_id),...positions.keys()])
@@ -604,7 +1766,7 @@ function render(d,receivedAt=Date.now()){
     const s=r.state,p=tracking?positions.get(r.id):r.position
     const name=tracking?p?.agv_id||r.id:r.twin||r.id
     const color=tracking?(vehicleColors[p?.agv_id]||'#63758b'):['#1758d8','#007e72','#8649b5'][i%3]
-    const patchOnly=!r.fresh&&readers.some(reader=>reader.robot_id===r.id)
+    const patchOnly=!r.fresh&&p?.source!=='trial_estimate'&&readers.some(reader=>reader.robot_id===r.id)
     const status=r.fresh?({IDLE:'대기',MOVING:'이동 중',WAITING:'작업 대기',ERROR:'오류'}[s.status]||String(s.status||'미보고'))
       :patchOnly?'패치 관측':p?'위치 수신':'수신 지연'
     const card=write($('fleet'),'article','')
@@ -617,7 +1779,7 @@ function render(d,receivedAt=Date.now()){
     }
     line(name,status,true)
     if(d.field_phase){
-      const phases={WAIT:'연결 대기',READY:'주문 대기',PARKED:'정차 완료',HOLDING:'정지 요청',RECOVERY:'연결 복구 대기',LOCATING:'위치 확인',REPLAN:'경로 재계산',STOP:'중지',FAILED:'실패'}
+      const phases={WAIT:'연결 대기',READY:'주문 대기',PARKED:'정차 보고 · 실물 확인 필요',HOLDING:'정지 요청',RECOVERY:'연결 복구 대기',LOCATING:'위치 확인',REPLAN:'경로 재계산',STOP:'중지',FAILED:'실패'}
       line('주행 단계',d.field_phase.startsWith('TO_')?d.field_phase.slice(3)+' 이동':phases[d.field_phase]||d.field_phase)
     }
     const node=tracking?p?.current_node:s.last_node
@@ -668,9 +1830,14 @@ async function poll(){
     const data=await get('status')
     if(requestedRevision!==planRevision)return
     render(data)
+    pollDrive(data)
+    transferDashboard(data)
+    pollTrialHistory(data)
     $('notice').textContent=''
   }catch(err){
     layout=null
+    pollDrive(null)
+    transferDashboard(null)
     render({robots:[]})
     $('notice').textContent=$('auth').hidden?'통신 오류 · 자동으로 다시 연결합니다.':err.message
   }finally{busy=false}
@@ -678,6 +1845,7 @@ async function poll(){
 $('auth').onsubmit=e=>{e.preventDefault();token=e.target.elements[0].value;e.target.reset();e.target.hidden=true;poll()}
 setInterval(()=>{$('clock').textContent=clock();poll()},400)
 const fieldTimer=setInterval(pollField,2000)
+const transferDashboard=startTransfer()
 pollField()
 poll()
 </script>

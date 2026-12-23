@@ -48,7 +48,7 @@ def read_patch(image, analyze, tracker, cfg, measure=False):
     return report
 
 
-def main():
+def main(on_camera=None):
     from agv.hw import open_camera
     from agv.linecam import DEFAULT_CONFIG, PatchTracker, analyze
     try:
@@ -74,6 +74,8 @@ def main():
     signal.alarm(25)
     camera = open_camera('gst', cfg['camera'])
     try:
+        if on_camera is not None:
+            on_camera(camera, cfg)
         print('AGV_READY', flush=True)
         while True:
             signal.alarm(15)
@@ -92,4 +94,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(globals().get('check_track_02'))

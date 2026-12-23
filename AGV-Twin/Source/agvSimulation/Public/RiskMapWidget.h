@@ -32,6 +32,14 @@ private:
     UPROPERTY()
     TObjectPtr<ARiskMapManager> RiskMapManager;
 
+    struct FMapPatch
+    {
+        FString Id;
+        FVector2D Position;
+        FLinearColor Color;
+    };
+
+    TArray<FMapPatch> MapPatches;
     TArray<TArray<FVector2D>> MapPaths;
 
     bool LoadMapPaths();

@@ -15,6 +15,8 @@ from server.control import router as control_router, vision_router
 from server.live_api import router as live_router
 from server.field_preview import router as preview_router
 from server.integrated_station import configured_station, router as station_router
+from server.field_console import router as field_console_router
+from server.manual_transfer import router as transfer_router
 
 
 def load_live_runtime():
@@ -141,6 +143,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="스마트 마트 관제 서버", lifespan=lifespan)
 app.include_router(sim_router)
 app.include_router(twin_router)
+app.include_router(field_console_router)
+app.include_router(transfer_router)
 app.include_router(control_router)
 app.include_router(vision_router)
 app.include_router(live_router)

@@ -5,6 +5,7 @@ import time
 
 from server.live_twin import state_message
 from server.map_tracking import robot_mapping
+from server.mqtt_client import physical_risk_robot
 from server.ultrasonic_risk import risk_message
 
 
@@ -13,25 +14,31 @@ def _fresh(now, stamp):
 
 
 class LiveRisk:
-    def __init__(self, runtime, service, tracking):
+    def __init__(self, runtime, service, tracking, *, supervised=False):
         self.read = None
-        if (os.getenv('AGV_RISK_PHYSICAL') != '1' or os.getenv('AGV_SIM_CONFIG')
+        if (os.getenv('AGV_SIM_CONFIG')
                 or os.getenv('AGV_LIVE_DEMO') == '1'
                 or getattr(getattr(runtime, 'operation_logs', None), 'source', None) != 'live'
                 or not callable(getattr(service, 'risk_observation', None))):
             return
-        self.robot = os.getenv('AGV_JETSON_01', 'physical-1')
         try:
-            if robot_mapping().get(self.robot) != 'AGV_01':
+            self.robot = physical_risk_robot()
+            if self.robot is None:
                 return
-        except ValueError:
+            self.agv = robot_mapping()[self.robot]
+        except (ValueError, KeyError):
+            return
+        # The supervised overlay is valid only for its explicitly bound vehicle.
+        if supervised and self.agv != 'AGV_' + os.getenv('AGV_TRANSIT_SLOT', '01'):
+            return
+        if self.agv == 'AGV_02' and getattr(runtime, 'dispatch_enabled', None) is not False:
             return
         self.tracking = tracking
         self.runtime = runtime
         if runtime.robots:
-            if self.robot not in runtime.robots or runtime.twin.mapping.get(self.robot) != 'AGV_01':
+            if self.robot not in runtime.robots or runtime.twin.mapping.get(self.robot) != self.agv:
                 return
-        elif tracking is None or tracking.mapping.get(self.robot) != 'AGV_01':
+        elif tracking is None or tracking.mapping.get(self.robot) != self.agv:
             return
         self.read = service.risk_observation
         # Never replay a measurement already present when this viewer connected.
@@ -51,11 +58,11 @@ class LiveRisk:
                 projected = state_message(self.robot, state, runtime.twin.mapping, runtime.twin.layout)
                 return projected and projected['data']
         # Only use the pose accepted by this viewer's TrackingProjection.
-        captured = self.tracking.sent.get('AGV_01')
+        captured = self.tracking.sent.get(self.agv)
         if not _fresh(time.time(), captured):
             return None
         return next((p for p in (snapshot or {}).get('robots', [])
-                     if p.get('robot_id') == self.robot and p.get('agv_id') == 'AGV_01'
+                     if p.get('robot_id') == self.robot and p.get('agv_id') == self.agv
                      and p.get('source') in ('patch', 'node', 'pose')
                      and p.get('captured_at') == captured), None)
 
@@ -80,7 +87,7 @@ class LiveRisk:
                          for k in ('x', 'y'))):
             yaw = pose.get('yaw')
             if yaw is None or type(yaw) in (int, float) and math.isfinite(yaw):
-                message = risk_message('AGV_01', distance, dict(pose, yaw=yaw))
+                message = risk_message(self.agv, distance, dict(pose, yaw=yaw))
                 message['schema_version'] = '1.0'
                 message['data']['source'] = 'ultrasonic'
                 self.next_send = now + .3

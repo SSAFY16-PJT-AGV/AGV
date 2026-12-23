@@ -51,6 +51,9 @@ ExploreRunner가 탐색 정책(topo/explorer.py)과 똑같이 부른다(on_patch
 """
 import collections
 import math
+import re
+import time
+from typing import NamedTuple
 
 from .navmap import FWD, REV
 
@@ -74,7 +77,50 @@ Hyp = collections.namedtuple("Hyp", "edge s0 cost last came")   # came: last 노
 Hyp.__new__.__defaults__ = (None,)
 
 
+class ConfirmedStart(NamedTuple):
+    """Current Jetson observation of an independently verified eastbound stop.
+
+    The operator and the image verifier supply the evidence. observed_at is
+    the local monotonic capture time, never the historical log's timestamp.
+    """
+    robot_id: str
+    node: str
+    incoming_edge: str
+    trial_id: str
+    reference_sha256: str
+    operator_confirmed: bool
+    image_verified: bool
+    stationary: bool
+    observed_at: float
+
+
+class ConfirmedWestStart(NamedTuple):
+    """Separate operator and live-photo evidence of west orientation at N06.
+
+    E6 describes the equivalent heading, not a claim that N08 was visited.
+    Neither elapsed pivot time nor the earlier eastbound view is evidence.
+    """
+    robot_id: str
+    node: str
+    incoming_edge: str
+    trial_id: str
+    reference_sha256: str
+    operator_confirmed: bool
+    image_verified: bool
+    stationary: bool
+    observed_at: float
+
+
 class Navigator(object):
+    @classmethod
+    def from_confirmed_start(cls, navmap, proof):
+        """Initialize a verified physical-2 N06 stop with a direction-specific proof."""
+        if cls is not Navigator:
+            raise ValueError("confirmed start requires the mainline navigator")
+        if type(proof) is ConfirmedWestStart:
+            return _ConfirmedWestN06(navmap, proof)
+        return _ConfirmedN06(navmap, proof)
+
     def __init__(self, navmap, goal=None, start=None, stop_offset_mm=80.0, hold_at_end=False,
                  log=None, default_side="left", start_dir=FWD):
         """start: 처음 보게 될 노드(그 노드 조금 앞에 로봇을 놓음). None이면 위치를 모르는 채로
@@ -1136,3 +1182,100 @@ class Navigator(object):
         return {"target": self.target, "final": self.final, "where": self.where(),
                 "spur": None if self.spur is None else self.spur["state"],
                 "relocalized": self.relocalized, "observations": self.n_obs}
+
+
+class _ConfirmedN06(Navigator):
+    """Restore a stop, without replaying a patch or producing arrival events."""
+
+    _assigned = set()  # Process-local. The field launcher owns durable trial consumption.
+    _proof_type = ConfirmedStart
+    _arrival = Hyp("E6~r", 0., 0., "N06", "E7~r")
+    _approach_spec = (REV, "right", "J06", "E7", "N08")
+
+    @classmethod
+    def _validate(cls, proof, now):
+        if (type(proof) is not cls._proof_type
+                or any(type(s) is not str for s in proof[:3])
+                or (proof.robot_id, proof.node, proof.incoming_edge) != ("physical-2", "N06", cls._arrival.came)
+                or type(proof.trial_id) is not str or not re.fullmatch("[0-9a-f]{32}", proof.trial_id)
+                or type(proof.reference_sha256) is not str
+                or not re.fullmatch("[0-9a-f]{64}", proof.reference_sha256)
+                or proof.operator_confirmed is not True or proof.image_verified is not True
+                or proof.stationary is not True or type(proof.observed_at) is not float
+                or not 0 <= proof.observed_at <= now or now - proof.observed_at >= .5):
+            raise ValueError("invalid or expired N06 stop evidence")
+
+    def __init__(self, navmap, proof):
+        self._validate(proof, time.monotonic())
+        if proof.trial_id in self._assigned:
+            raise ValueError("N06 stop already assigned")
+        entry = navmap.entry_at("N06", incoming_edge=proof.incoming_edge)
+        direction, spur, origin, reverse, destination = self._approach_spec
+        if (navmap.map_id != "mat_ssafy_v3" or type(navmap.version) is not int or navmap.version != 0
+                or navmap.kind("N06") != "patch" or navmap.by_color.get("yellow") != "N06"
+                or navmap.nodes["N06"]["crossing"] or not navmap.uturn_ok("N06")
+                or navmap.spur_side_at("N06", direction) != spur or entry["from"] != origin
+                or entry["dir"] != direction or entry["spur"] or entry["rev"] != reverse
+                or navmap.next_edges(proof.incoming_edge) != [self._arrival.edge]
+                or navmap.edges[self._arrival.edge]["to"] != destination):
+            raise ValueError("wrong N06 mainline approach")
+        super().__init__(navmap, start="N06", start_dir=direction, hold_at_end=True, stop_offset_mm=75.)
+        self.hyps = [self._arrival]
+        self.at_node = "N06"
+        self._controller = None
+        self._proof = proof
+        self._assigned.add(proof.trial_id)
+
+    @property
+    def confirmed_start_pending(self):
+        return self._proof is not None
+
+    @property
+    def confirmed_start_edge(self):
+        """Original heading reference only. Never used as a new arrival."""
+        return self._arrival.came
+
+    def _check_start(self, now=None):
+        try:
+            self._validate(self._proof, time.monotonic() if now is None else now)
+            if (self.hyps != [self._arrival] or self.at_node != "N06" or self.spur is not None
+                    or self.route is not None or self.target is not None or self._stop is not None
+                    or self.relocalized or self.n_obs):
+                raise ValueError("N06 start state changed")
+        except ValueError:
+            self._proof = None
+            raise
+
+    def refresh_confirmed_start(self, proof):
+        """Require continuous fresh frames from the same stop until the first route."""
+        now = time.monotonic()
+        self._check_start(now)
+        old, self._proof = self._proof, None
+        self._validate(proof, now)
+        if proof[:-1] != old[:-1] or proof.observed_at <= old.observed_at:
+            raise ValueError("changed or repeated N06 stop evidence")
+        self._proof = proof
+
+    def set_goal(self, node):
+        raise ValueError("confirmed start requires a server route")
+
+    def set_route(self, nodes, release=None):
+        if self.route is None:
+            if self._controller is None or self._controller.here() != "N06":
+                raise ValueError("confirmed N06 stop is not ready")
+            self._check_start()
+            self._proof = None
+        super().set_route(nodes, release)
+
+
+class _ConfirmedWestN06(_ConfirmedN06):
+    _proof_type = ConfirmedWestStart
+    _arrival = Hyp("E7", 0., 0., "N06", "E6")
+    _approach_spec = (FWD, "left", "N08", "E6~r", "J06")
+
+    @classmethod
+    def _validate(cls, proof, now):
+        super()._validate(proof, now)
+        # Never reuse the known eastbound reference in field02/n06_stop_proof.py.
+        if proof.reference_sha256 == "d96662f3838e0eba670d343e72beaa17ecf37455ba596385cddb26874ffc334b":
+            raise ValueError("eastbound photograph cannot establish a westbound stop")

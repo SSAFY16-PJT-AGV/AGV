@@ -5,6 +5,7 @@
 #include "ObjectInteractionHUD.generated.h"
 
 class AAGVRobot;
+class AWarehouseMapLoader;
 
 UCLASS()
 class AGVSIMULATION_API AObjectInteractionHUD : public AHUD
@@ -18,8 +19,11 @@ protected:
     virtual void BeginPlay() override;
 
 private:
+    void DrawFloorDots();
+    TWeakObjectPtr<AWarehouseMapLoader> FloorMap;
     void DrawObservation();
     void UpdateObservation(const FString& Body);
+    void SelectObservedRobot(const FString& Id);
 
     bool bShowObservation = false;
     bool bObservationPending = false;
@@ -28,7 +32,9 @@ private:
     double CameraExpires = 0.0;
     FString CameraLine;
     TWeakObjectPtr<AAGVRobot> ObservedRobot;
+    FString ObservedId;
     FString LastObservedNode;
+    bool bPositionSeen = false;
     FString ServerNode;
     double ServerNodeExpires = 0.0;
     double NextRobotSearch = 0.0;

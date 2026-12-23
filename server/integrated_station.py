@@ -13,13 +13,16 @@ from fastapi.responses import JSONResponse
 
 from server.field_monitor import FieldMonitor
 from server.field_station import FieldStation, guard_broker
+from server.map_tracking import robot_mapping
 from server.observation_access import require_local_observation_access
+from server.transit_identity import check_acl, check_binding, transit_robot
 
 
 router = APIRouter()
 
 
-def _check_session(folder, cfg):
+def _check_session(folder, cfg, slot='01'):
+    check_binding(cfg, slot)
     if any((folder / name).exists() for name in
            ('local.key', 'STOP', 'submitted.json', 'arrivals.jsonl', 'broker.log')):
         raise ValueError('a fresh transit folder is required')
@@ -35,34 +38,32 @@ def _check_session(folder, cfg):
                 'tls_version tlsv1.2', 'require_certificate true',
                 'use_identity_as_username true', 'acl_file transit.acl']:
         raise ValueError('expected a dedicated field broker')
-    acl = []
-    for user, read, write in [('server', 'read', 'write'), ('receiver', 'write', 'read')]:
-        acl.append('user ' + user)
-        for access, channels in [(read, ('state', 'event', 'obs', 'conn')), (write, ('order', 'hold'))]:
-            acl.extend(f'topic {access} agv/physical-1/{channel}' for channel in channels)
-    if (folder / 'transit.acl').read_text('utf-8-sig').strip().splitlines() != acl:
-        raise ValueError('expected a TeamServe ACL for physical-1')
+    check_acl(folder, slot)
 
 
 def configured_station(runtime):
     raw = os.getenv('AGV_TRANSIT_FOLDER')
     if raw is None:
         return None
+    slot = os.getenv('AGV_TRANSIT_SLOT', '01')
+    robot = transit_robot(slot)
     if (not raw or os.getenv('AGV_FIELD_SESSION') != '1' or os.getenv('AGV_SIM_CONFIG')
-            or os.getenv('AGV_JETSON_01') != 'physical-1' or runtime is None
+            or os.getenv('AGV_JETSON_' + slot) != robot or robot_mapping().get(robot) != 'AGV_' + slot
+            or os.getenv('AGV_RISK_SLOT', '01') != slot or runtime is None
+            or (slot == '02' and os.getenv('AGV_RISK_PHYSICAL') != '1')
             or runtime.robots != {} or runtime.dispatch_enabled is not False
             or runtime.auto_observe is not False or runtime.operation_logs.source != 'live'):
-        raise ValueError('integrated driving requires passive tower configuration and physical-1')
+        raise ValueError(f'integrated driving requires passive tower configuration and {robot}')
     folder = Path(raw).resolve(strict=True)
     cfg = json.loads((folder / 'session.json').read_bytes())
-    _check_session(folder, cfg)
-    station = IntegratedStation(folder, cfg['session'], choose='stops' not in cfg)
+    _check_session(folder, cfg, slot)
+    station = IntegratedStation(folder, cfg['session'], choose='stops' not in cfg, slot=slot)
     station.config = cfg
     station.broker_path = Path(os.getenv('AGV_TRANSIT_MOSQUITTO') or
                                Path(__file__).resolve().parents[1] / '.venv/mqtt-tools/mosquitto.exe')
     if not station.broker_path.is_absolute() or not station.broker_path.is_file():
         raise ValueError('missing Mosquitto executable for the dedicated field connection')
-    station.view = FieldMonitor(cfg['editor_port'])
+    station.view = FieldMonitor(cfg['editor_port'], slot=slot)
     return station
 
 
@@ -123,8 +124,15 @@ async def command(request: Request):
             raise ValueError('invalid command')
         text = data['command']
         if text == '정지':
+            console = getattr(request.app.state, 'field_console', None)
+            if console is not None:
+                with svc.lock:
+                    console.stop(svc)
+                return {'phase': svc.m.phase}
             svc.operator_stop()
             return {'phase': svc.m.phase}
+        if getattr(request.app.state, 'field_console', None) is not None:
+            raise HTTPException(409, '2호기 관제 화면에서만 명령을 입력하세요.')
         keys = request.headers.getlist('x-transit-key')
         if (len(keys) != 1 or not keys[0].isascii() or not secrets.compare_digest(
                 keys[0], (svc.folder / 'local.key').read_text('ascii').strip())):

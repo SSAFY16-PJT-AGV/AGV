@@ -1,0 +1,11 @@
+{
+  "_note": "로봇 physical-2에서 잰 값. agv/config/explore.json(공통)을 덮어쓴다. camtool arm 저장, autocolor --write, calib --write가 이 파일을 고친다.",
+  "arm": {
+    "servo_angles": {
+      "1": -3.8,
+      "2": -29.6,
+      "3": 5.3,
+      "5": 37.9
+    }
+  }
+}

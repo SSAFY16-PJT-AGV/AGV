@@ -8,6 +8,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "AGVPathActor.h"
 #include "EngineUtils.h"
+#include "AGVNodeStyle.h"
+#include "Components/TextRenderComponent.h"
 
 AWarehouseMapLoader::AWarehouseMapLoader()
 {
@@ -17,6 +19,50 @@ AWarehouseMapLoader::AWarehouseMapLoader()
 void AWarehouseMapLoader::BeginPlay()
 {
     Super::BeginPlay();
+
+    // The Blueprint loads the graph and spawns an identical cube for every
+    // node in ReceiveBeginPlay. Keep every node and edge for navigation.
+    if (Nodes.IsEmpty()) return;
+    int32 HiddenMarkers = 0;
+    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+    {
+        if (It->GetClass()->GetFName() == TEXT("BP_NodeMarker_C"))
+        {
+            It->SetActorHiddenInGame(true);
+            ++HiddenMarkers;
+        }
+    }
+
+    int32 Count = 0;
+    for (const FWarehouseNode& Node : Nodes)
+    {
+        FLinearColor Color;
+        if (!AGVNodeStyle::FindColor(Node.Id, Color)) continue;
+
+        // Place flat lettering in the empty quadrant beside each branch.
+        // Offsets are in map centimetres, independent of the current camera.
+        const bool bSide = Node.Id == TEXT("N07") || Node.Id == TEXT("N08");
+        const bool bLeft = Node.Id == TEXT("N01") || Node.Id == TEXT("N04")
+            || Node.Id == TEXT("N06") || Node.Id == TEXT("N07");
+        const bool bTop = Node.Id == TEXT("N01") || Node.Id == TEXT("N04") || Node.Id == TEXT("N05");
+        const double OffsetX = (bLeft ? -1.0 : 1.0) * (bSide ? 11.0 : 8.5);
+        const double OffsetY = bTop ? -7.0 : 7.0;
+        UTextRenderComponent* Label = NewObject<UTextRenderComponent>(this);
+        Label->SetText(FText::FromString(Node.Id));
+        Label->SetHorizontalAlignment(EHTA_Center);
+        Label->SetVerticalAlignment(EVRTA_TextCenter);
+        Label->SetTextRenderColor(FColor(8, 14, 24));
+        Label->SetWorldSize(5.2f * MapScale);
+        Label->SetYScale(1.20f);
+        Label->SetCastShadow(false);
+        Label->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Label->SetCanEverAffectNavigation(false);
+        Label->SetWorldRotation(FRotator(90.0, 90.0, 0.0));
+        Label->SetWorldLocation(Node.Position + FVector(OffsetX * MapScale, OffsetY * MapScale, 1.0));
+        Label->RegisterComponent();
+        ++Count;
+    }
+    UE_LOG(LogTemp, Display, TEXT("[FloorMap] %d N floor labels, %d legacy markers hidden"), Count, HiddenMarkers);
 }
 
 bool AWarehouseMapLoader::LoadMap()

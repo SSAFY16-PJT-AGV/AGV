@@ -101,6 +101,33 @@ def plan_occurrence_segment(map_data, nodes, start_index):
     return _segment(route, waiting, shared, start_index)
 
 
+def plan_patch_segment(map_data, nodes):
+    """Reserve one simple empty leg ending at a v3 mainline patch.
+
+    The caller still validates the incoming edge and exact directed route.
+    A parked vehicle can leave a spur only through its parent and on to a
+    mainline edge. No other spur or intermediate release is allowed.
+    """
+    route, waiting, shared = _validated(map_data, nodes, 0)
+    index = {row['id']: row for row in map_data['nodes']}
+    patches = {f'N{i:02d}' for i in range(1, 9)}
+    origin, target = route[0], route[-1]
+    if (map_data.get('map_id') != 'mat_ssafy_v3' or map_data.get('version') != 0
+            or len(set(route)) != len(route) or target not in patches
+            or index[target].get('kind') != 'patch' or waiting.intersection(route[1:])
+            or any(index[n].get('kind') not in ('patch', 'split', 'merge') for n in route[1:])):
+        raise ValueError('expected one empty mainline release ending at N01 through N08')
+    if index[origin].get('kind') == 'spur_end':
+        if (origin not in waiting or len(route) < 3 or route[1] not in patches
+                or route[1] != index[origin].get('spur_of')):
+            raise ValueError('spur departure requires an exit beyond its parent')
+    elif origin not in patches or index[origin].get('kind') != 'patch':
+        raise ValueError('empty transit must begin at a patch or parked spur')
+    # Limit the special stopping rule to this leg; do not change the map's
+    # waiting zones used by pick/place, observation and reposition orders.
+    return _segment(route, {target}, shared, 0)
+
+
 def occurrence_clearance(map_data, nodes, start_index):
     """Return candidates to release only after independently proved clearance.
 

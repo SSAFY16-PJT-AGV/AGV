@@ -22,6 +22,7 @@ XY = {n['id']:(n['x'],n['y']) for n in RAW['nodes']}
 
 
 class Mission:
+    robot_index = 0
     command = COMMAND
 
     def __init__(self,session, *, defer_route=False):
@@ -64,7 +65,8 @@ class Mission:
         def blank(k):
             return dict(id='AGV_0'+str(k),link='OFFLINE',status=None,node=None,position=None,
                         battery=None,age=None,risk=None,plan=[],held=None,waiting_for=None,reason=None)
-        row=blank(1)
+        robots = [blank(1), blank(2)]
+        row = robots[self.robot_index]
         if age is not None:
             row.update(age=age,link='STALE')
             if age<=.8:
@@ -83,7 +85,7 @@ class Mission:
                         row['plan']=['J07','N03','N02']
                     row.update(node=node,position=dict(x=x,y=y,yaw=None))
         return dict(type='editor.v1',mode='PHYSICAL',map_id=MAP,sent_at=time.time(),
-                    robots=[row,blank(2)])
+                    robots=robots)
 
 
 class Service:
@@ -107,7 +109,7 @@ class Service:
         with self.lock:
             now = time.monotonic()
             packet = self.m.frame(now)
-            robot = packet['robots'][0]
+            robot = packet['robots'][self.m.robot_index]
             captured = None if robot['age'] is None else packet['sent_at'] - robot['age']
             return dict(phase=self.m.phase, reason=self.m.reason, sent=self.m.sent, broker=self.link,
                         editor=self.watching(now), last=self.m.last, robot=robot, captured_at=captured,

@@ -29,7 +29,8 @@ class IntegratedLauncherTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AGV_TRANSIT_MOSQUITTO=str(self.broker),
                                      AGV_TRANSIT_FOLDER='inherited'))
         self.env = {**os.environ, 'AGV_SESSION_SSH': 'test-ssh', 'SSH_AUTH_SOCK': 'test-agent'}
-        self.devices = {'PI_SSH_TARGET': 'unit@pi.invalid', 'PI_MQTT_PORT': '1883'}
+        self.devices = {'PI_SSH_TARGET': 'unit@pi.invalid', 'PI_MQTT_PORT': '1883',
+                        'JETSON_01_SSH_TARGET': 'unit@one.invalid'}
         self.spawn = self.enterContext(patch.object(subprocess, 'Popen'))
         self.settings = self.enterContext(patch.object(field.session_ssh, 'load_settings',
                                                        return_value=self.devices))

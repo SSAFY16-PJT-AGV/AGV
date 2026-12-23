@@ -11,6 +11,57 @@ from server.tools import jetson_patch as bridge, jetson_reader, jetson_twin
 
 
 class PassiveTests(unittest.TestCase):
+    def test_integrated_release_selects_only_the_staged_second_robot(self):
+        release = '910536f-ab12_345'
+        args = bridge.command('unit@two.invalid', 128, release=release)
+        self.assertIn('StrictHostKeyChecking=yes', args)
+        self.assertNotIn('StrictHostKeyChecking=ask', args)
+        self.assertEqual(args[-2], 'unit@two.invalid')
+        self.assertIn('cd "$HOME/AGV-Integrated-02/' + release + '" && ', args[-1])
+        self.assertIn('test "$(cat agv/config/robot_id)" = physical-2', args[-1])
+        self.assertIn('AGV_ROBOT_ID', args[-1])
+        self.assertIn('unset PYTHONPATH PYTHONHOME && python3 -Bu', args[-1])
+        self.assertNotIn('cd "$HOME/AGV"', args[-1])
+        with self.assertRaises(ValueError):
+            bridge.command('unit@two.invalid', 128, release=release, session=True)
+        for bad in ('', '../' + release, '/tmp/' + release, release + '/other', release + '"',
+                    release + '\n', '910536f-abc', 'zzz536f-ab12_345', release + '; true'):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                bridge.command('unit@two.invalid', 128, release=bad)
+
+    def test_integrated_launcher_requires_verified_slot_two_without_session(self):
+        from field02 import probe
+
+        script = (bridge.ROOT / '08-OBSERVE-INTEGRATED-02.cmd').read_text('utf8')
+        self.assertIn('-m server.tools.jetson_patch --slot 02 --integrated-02', script)
+        settings = dict(AGV_JETSON_02='physical-2', JETSON_02_SSH_TARGET='unit@two.invalid')
+        report = dict(robot='physical-2', revision='910536f', path='910536f-ab12_345',
+                      imports={'ok': True}, drive={'ok': True}, grip={'ok': True})
+        self.enterContext(patch.object(bridge, 'dotenv_values', return_value=settings))
+        self.enterContext(patch.object(probe, 'dotenv_values', return_value=settings))
+        state = self.enterContext(patch.object(probe, 'STATE'))
+        read = (state / 'release.json').read_text
+        self.enterContext(patch('sys.stderr', io.StringIO()))
+        self.enterContext(patch('sys.stdout', io.StringIO()))
+        # Stop at the command boundary, before console input, MQTT, SSH or log writes.
+        command = self.enterContext(patch.object(bridge, 'command', side_effect=RuntimeError('command ready')))
+        for flags in ([], ['--slot', '01'], ['--slot', '02', '--session']):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                bridge.main(['--integrated-02', *flags])
+        read.assert_not_called()
+        argv = ['--slot', '02', '--integrated-02']
+        for bad in (None, dict(report, robot='physical-1'), dict(report, drive={'ok': False}),
+                    dict(report, imports=None), dict(report, path=''), {k:v for k,v in report.items() if k != 'path'}):
+            read.return_value = json.dumps(bad)
+            with self.subTest(report=bad), self.assertRaises(SystemExit):
+                bridge.main(argv)
+        command.assert_not_called()
+        read.return_value = json.dumps(report)
+        with self.assertRaisesRegex(RuntimeError, 'command ready'):
+            bridge.main(argv)
+        command.assert_called_once_with('unit@two.invalid', len(Path(jetson_reader.__file__).read_bytes()),
+                                        session=False, release=report['path'])
+
     def test_only_camera_reader_sent_and_compatible_with_python36(self):
         code = Path(jetson_reader.__file__).read_text('utf8')
         tree = ast.parse(code, feature_version=(3, 6))

@@ -204,6 +204,12 @@ RECOVER_DEFAULT = {
 class ExploreRunner(object):
     route_observations = None  # 빈 차 주문만. 영상 처리 중에는 발행하지 않는다.
 
+    # Partial observation replays created without a drive session have no visual stop.
+    _exit_fault = _visual_stops = False
+    _patch_exit = _exit_advance = None
+    _record_turns = False
+    _turn_trace = None
+
     def __init__(self, cfg, logger, mode="drive", explorer=None, ask_fn=None,
                  speed_mm_s=150.0, robot_id="agv1", map_hint=None, trace_path=None, lap_side="left",
                  speedcal=None):
@@ -259,6 +265,12 @@ class ExploreRunner(object):
         self._parked = None         # 스퍼 끝에 서 있음 {j, side} (재개하면 후진해 나옴)
         self.hold_reason = None
         self._stop_req = None       # 이동 정책이 요청한 정지 {pos, reason, hold, node}
+        self._record_turns = (mode == "drive" and robot_id == "physical-2"
+                              and cfg.get("robot", {}).get("id", robot_id) == robot_id)
+        self._visual_stops = self._record_turns and cfg["patch"].get("stop_on_exit") is True
+        self._patch_exit = None
+        self._exit_advance = None
+        self._exit_fault = False
         self._unstarted_disconnect_guard = None
         self._resume_split = None   # 갈림길 앞에서 대기 중이면 그 갈림길 시작 (t, odo)
         self._resume_vee = None     # V자 앞에서 대기 중이면 그 판정
@@ -349,13 +361,113 @@ class ExploreRunner(object):
         self._poll_policy()
 
     # ---------- 정지·대기(이동 정책) ----------
+    def _visual_destination(self, req):
+        node = req.get("node")
+        graph = getattr(self.ex, "m", None)
+        return (self._visual_stops and req.get("type") is None
+                and req.get("reason") in ("nav_arrived", "nav_hold")
+                and node in ("N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08")
+                and graph is not None and node in graph.nodes and graph.kind(node) == "patch")
+
+    def _block_exit(self, reason):
+        # nav_hold would acknowledge rear_clear to the server. A visual fault
+        # is a latched navigation error, even if the estimated stop was reached.
+        self._exit_fault = True
+        self.ex.at_node = None
+        self.v_plan = None
+        self.log.log("note", self._odo(), msg="patch_exit_blocked", reason=reason)
+        self._do_stop({"reason": "nav_off_route", "hold": True})
+        return 0.0, 0.0
+
+    def _step_patch_exit(self, frame, an, dt):
+        req, detector = self._stop_req, self._patch_exit
+        if not 0.0 < dt < .15 or self.stall.stalled:
+            return self._block_exit("stale motion interval or stall")
+        if not self.odo < req["pos"]:
+            return self._block_exit("distance limit before confirmed exit")
+        if (self.v_plan or self.choice or self.search_side or self._dead_end_seen(an, dt)
+                or self.ex.target not in (None, req["node"])):
+            return self._block_exit("conflicting route or recovery")
+        if self._exit_advance is not None:
+            return self._step_exit_advance(frame, an, dt)
+        try:
+            status = detector.update(frame, analysis=an)
+        except Exception as exc:
+            return self._block_exit("detector: " + str(exc))
+        if status == "tracking":
+            return self._drive(an, dt)
+        if status not in ("observe", "hold", "arrived"):
+            return self._block_exit(detector.reason)
+        # The first low frame brakes immediately. Keep the stop pending
+        # throughout stationary confirmation, without entering nav_hold.
+        self.t += dt
+        self.last_cmd = (0.0, 0.0)
+        self.cal.reset()
+        if status == "arrived":
+            self._flush_pending()
+            if self._patch_exit is detector:
+                self.log.log("note", self._odo(), msg="patch_exit", node=req["node"],
+                             color=detector.color, fraction=round(detector.fraction, 4))
+                offset = self.cfg["patch"].get("exit_offset_mm", 0.)
+                if (type(offset) not in (float, int) or not 0 <= offset <= 75
+                        or offset >= req["pos"] - self.odo):
+                    return self._block_exit("invalid or unreachable exit offset")
+                if offset:
+                    self.follow.reacquire()
+                    self._exit_advance = dict(end=self.odo+offset, elapsed=0., prev=frame.copy())
+                else:
+                    self._do_stop(req)
+        return 0.0, 0.0
+
+    def _step_exit_advance(self, frame, an, dt):
+        """A configured straight offset remains part of the original destination command."""
+        from .patch_exit import offset_analysis
+        an = offset_analysis(frame, an, self.cfg)
+        stage = self._exit_advance
+        stage["elapsed"] += dt
+        stripe = an.rows[an.ctrl_idx-3:an.ctrl_idx+2]
+        if (np.array_equal(stage["prev"], frame) or len(stripe) != 5
+                or max(an.patch_fracs.values()) >= .04 or self.ex.spur or self.crossing
+                or any(len(xs) != 1 or abs(xs[0]-an.w/2.) >= 44 for _,xs in stripe)):
+            return self._block_exit("exit offset image changed or unclear")
+        stage["prev"] = frame.copy()
+        xs = [p[0] for _,p in stripe]
+        if max(xs)-min(xs) >= 16:
+            return self._block_exit("exit offset requires a straight stripe")
+        if self.odo >= stage["end"]-1.:
+            self.last_cmd = (0., 0.)
+            self._do_stop(self._stop_req)
+            return 0., 0.
+        if stage["elapsed"] > .60:
+            return self._block_exit("unconfirmed exit offset before timeout")
+        return self._drive(an, dt)
+
     def _poll_policy(self):
         pop = getattr(self.ex, "pop_stop", None)
-        if pop is None or self.mode == "passive" or self.finished:
+        if pop is None or self.mode == "passive" or self.finished or self._exit_fault:
             return
         req = pop()
         if req is None:
             return
+        if self._patch_exit is not None:
+            # Never let a turn, changed release or later stop replace this limit.
+            if req.get("reason") in ("nav_off_route", "nav_spur_missed", "nav_gave_up", "line_lost"):
+                self._do_stop(req)
+            else:
+                self._block_exit("stop replaced while approaching patch")
+            return
+        if self._visual_destination(req):
+            if (self._stop_req is not None or self.state != "follow"
+                    or req.get("pos") is None or not self.odo < req["pos"]):
+                self._block_exit("missing, conflicting or expired distance limit")
+                return
+            try:
+                from .patch_exit import PatchExit
+                direction = 'f' if (self.ex.where() or {}).get("dir") == 'fwd' else None
+                self._patch_exit = PatchExit.for_node(self.cfg, self.ex.m, req["node"], direction=direction)
+            except (ImportError, KeyError, ValueError) as exc:
+                self._block_exit(str(exc))
+                return
         if req.get("type") == "enter_spur":
             self._enter_spur(req)
             return
@@ -378,6 +490,11 @@ class ExploreRunner(object):
                          reason=req.get("reason") or req.get("type"), node=req.get("node"))
 
     def _do_stop(self, req):
+        self._end_turn(False, req.get("reason"))
+        if self._patch_exit is not None and req is not self._stop_req:
+            self.ex.at_node = None
+        self._patch_exit = None
+        self._exit_advance = None
         self._stop_req = None
         if req.get("hold"):
             self.state = "hold"
@@ -398,7 +515,21 @@ class ExploreRunner(object):
             self.decision = {"pos": j, "side": side, "kind": "spur", "seq": None}
             self.vee_mute_until = j + 120.0     # 회전 전까지 갈림길 판정 쉼
 
+    def _end_turn(self, success, reason):
+        trace, self._turn_trace = self._turn_trace, None
+        if trace is not None:
+            self.log.log("note", self._odo(), **trace.report(success, reason))
+
     def _start_uturn(self, side, prefer=None):
+        if self._record_turns:
+            from .turn_profile import TurnTrace, verified_profile
+            self._end_turn(False, "replaced")
+            self._turn_trace = TurnTrace(side, self.rc["pivot_speed"])
+            try:
+                self._turn_trace.profile = verified_profile(self.cfg, side, self.rc)
+            except ValueError as exc:
+                self._finish(str(exc))
+                return
         self.state = "pivot"
         self.v_plan = None
         self.choice = None
@@ -487,7 +618,7 @@ class ExploreRunner(object):
 
     def resume(self):
         """대기를 풀고 다시 따라간다. 대기 중이 아니면 False."""
-        if self.state != "hold" or self.finished:
+        if self.state != "hold" or self.finished or self._exit_fault:
             return False
         if self._parked is not None:
             hook = getattr(self.ex, "resumed", None)
@@ -562,6 +693,7 @@ class ExploreRunner(object):
 
     def _finish(self, reason):
         if not self.finished:
+            self._end_turn(False, reason)
             self._flush_pending()
             self.finished = True
             self.finish_reason = reason
@@ -578,6 +710,7 @@ class ExploreRunner(object):
         if guard is not None and guard():
             self.cancel_unstarted_motion("link_lost")
             return 0.0, 0.0
+        trace = self._turn_trace
         result = self._step_unfenced(frame, dt)
         if guard is not None:
             if guard():
@@ -585,14 +718,35 @@ class ExploreRunner(object):
                 return 0.0, 0.0
             if any(result):
                 self._unstarted_disconnect_guard = None
+        if trace is not None and trace is self._turn_trace and self.state == "pivot":
+            trace.issued(result)
         return result
 
     def _step_unfenced(self, frame, dt):
         """프레임 하나 처리. 반환: (left, right) 모터 명령."""
         if self.finished:
             return 0.0, 0.0
+        if self._patch_exit is not None and (
+                self.state != "follow" or getattr(self.ex, "departure", None) is not None
+                or not isinstance(frame, np.ndarray) or frame.shape != (240, 320, 3)
+                or frame.dtype != np.uint8):
+            self._sent = self._block_exit("invalid approach state or camera image")
+            return self._sent
         was_pivot = self.state == "pivot"
+        learned = self._turn_trace if self._turn_trace and self._turn_trace.profile else None
+        if learned:
+            fault = learned.frame_fault(frame, dt)
+            if fault or not was_pivot:
+                self._finish(fault or "uturn_profile_changed")
+                self._sent = (0., 0.)
+                return self._sent
         boost = self.stall.update(frame, self._sent) if self.mode != "passive" else 1.0
+        if learned:
+            boost = self.stall.boost = 1.0
+            if self.stall.stalled:
+                self._finish("uturn_profile_stall")
+                self._sent = (0., 0.)
+                return self._sent
         if self.stall.stalled and not self._stall_logged and boost >= 1.2:
             self._stall_logged = True
             self.log.log("note", self._odo(), msg="stall_boost", boost=round(boost, 2), cmd=[round(v, 2) for v in self._sent])
@@ -608,7 +762,7 @@ class ExploreRunner(object):
                 self.pivot_yaw_mm += dy
         self._write_trace()
         self._sent = (left, right)
-        if boost > 1.0 and (left or right):
+        if boost > 1.0 and (left or right) and self._patch_exit is None:
             m = self.stall.c["max_out"]
             return max(-m, min(m, left * boost)), max(-m, min(m, right * boost))
         return left, right
@@ -655,6 +809,8 @@ class ExploreRunner(object):
             # 판정은 버리되 억제 종료 후에도 두 띠가 계속 벌어지는지 확인한다.
             pivot = getattr(self, "_piv", None)
             self.junc.reset(keep_opening=bool(self.choice and pivot and pivot.get("kind") == "uturn"))
+            if self._patch_exit is not None:
+                return self._step_patch_exit(frame, an, dt)
             if self._stop_req is not None and self.odo >= self._stop_req["pos"]:
                 self._do_stop(self._stop_req)
             if self.finished or self.state == "hold":
@@ -762,6 +918,8 @@ class ExploreRunner(object):
             self.choice = None
             self.crossing = None
 
+        if self._patch_exit is not None:
+            return self._step_patch_exit(frame, an, dt)
         if self.mode != "passive" and self._dead_end_seen(an, dt):
             self._start_recover()
             return 0.0, 0.0
@@ -906,10 +1064,16 @@ class ExploreRunner(object):
         self._emit(ev)
 
     def _drive(self, an, dt):
+        if self._turn_trace is not None and self._turn_trace.profile:
+            # A policy callback may have selected a pivot during this frame.
+            # Wait for a fresh pivot view instead of sending a follow command.
+            return 0.0, 0.0
         self.t += dt
         x = self.follow.target(an, self.choice, self.junc.lw, near_only=bool(self.search_side))
         fc = self.cfg["follow"]
         if x is None:
+            if self._patch_exit is not None:
+                return self._block_exit("no line for approach")
             if self.lost_s == 0.0 and self.mode != "passive":
                 # 급커브로 라인이 화면 옆으로 나갔으면 그쪽으로 제자리 회전하며 찾는다
                 self.search_side = self.follow.search_direction()
@@ -952,6 +1116,17 @@ class ExploreRunner(object):
             left, right = self.last_cmd[0] * 0.8, self.last_cmd[1] * 0.8  # 잠깐 놓치면 관성 유지
         else:
             left, right = self.follow.command(x, an.w, dt)
+        if self._patch_exit is not None:
+            advance = self.speed_mm_s * ((left + right) / 2.0 / fc["base_speed"] * dt)
+            if (not (0 < left <= .45 and 0 < right <= .45)
+                    or not 0 < advance < self._stop_req["pos"] - self.odo):
+                return self._block_exit("unsafe command or distance limit")
+            if self._exit_advance is not None:
+                if not (.10 <= left <= .40 and .10 <= right <= .40 and abs(left-right) < .20):
+                    return self._block_exit("unsafe steering during exit offset")
+                remaining = self._exit_advance["end"] - self.odo
+                if advance > remaining:
+                    left, right = left*remaining/advance, right*remaining/advance
         self._integrate(left, right, dt)
         return left, right
 
@@ -1095,6 +1270,19 @@ class ExploreRunner(object):
                 return 0.0, 0.0
         p["t"] += dt
         self.t += dt
+        trace = self._turn_trace
+        if trace is not None and trace.profile:
+            action = trace.check(an, p, self.rc, dt)
+            if action == "turn":
+                return trace.nominal
+            if action == "brake":
+                p["n"] = 1
+            elif action == "rejoin":
+                p["n"] = 2
+                self._rejoin(an, an.rows[an.ctrl_idx][1][0])
+            else:
+                self._finish(action)
+            return 0.0, 0.0
         segs = [_c for _c in an.rows[an.ctrl_idx][1]]
         c = an.w / 2.0
         best = min(segs, key=lambda v: abs(v - c)) if segs else None
@@ -1154,6 +1342,7 @@ class ExploreRunner(object):
         self.choice = None
         self.split_onset = None
         if kind == "uturn":
+            self._end_turn(True, "visual_rejoin")
             # A pre-turn spur decision cannot describe a post-turn junction.
             self.split_as_tee = None
         if self._piv.get("prefer") in ("left", "right"):

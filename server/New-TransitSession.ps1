@@ -3,8 +3,10 @@ using namespace System.Security.Cryptography.X509Certificates
 param([Parameter(Mandatory)][string]$OutputDir,
       [string]$BrokerIP='127.0.0.1', [int]$Port=28949, [int]$EditorPort=18766,
       [string]$ReceiverCsr, [DateTimeOffset]$DeviceTime=[DateTimeOffset]::UtcNow,
-      [switch]$TeamServe, [string[]]$Stops)
+      [switch]$TeamServe, [string[]]$Stops, [ValidateSet('01','02')][string]$Slot='01')
 $ErrorActionPreference='Stop'
+if (!$TeamServe -and $PSBoundParameters.ContainsKey('Slot')) {throw 'Use -Slot with -TeamServe only'}
+$robotId='physical-' + $Slot.Substring(1)
 if (($BrokerIP -ne '127.0.0.1') -and !$ReceiverCsr) {throw 'Field sessions require the device CSR'}
 if (Test-Path -LiteralPath $OutputDir) {throw 'Use a fresh folder'}
 if ($PSBoundParameters.ContainsKey('Stops') -and (!$TeamServe -or $Stops.Count -lt 1 -or $Stops.Count -gt 2)) {
@@ -51,6 +53,7 @@ foreach ($name in 'broker','server','receiver') {
 }
 $ca.Dispose()
 $settings=@{host=$ip.ToString();port=$Port;editor_port=$EditorPort;session=$session}
+if ($TeamServe) { $settings.slot=$Slot; $settings.robot_id=$robotId }
 if ($Stops) { $settings.stops=$Stops }
 Save-TransitFile session.json ($settings|ConvertTo-Json -Compress)
 Save-TransitFile mosquitto.conf @"
@@ -68,19 +71,19 @@ acl_file transit.acl
 if ($TeamServe) {
     Save-TransitFile transit.acl @"
 user server
-topic read agv/physical-1/state
-topic read agv/physical-1/event
-topic read agv/physical-1/obs
-topic read agv/physical-1/conn
-topic write agv/physical-1/order
-topic write agv/physical-1/hold
+topic read agv/$robotId/state
+topic read agv/$robotId/event
+topic read agv/$robotId/obs
+topic read agv/$robotId/conn
+topic write agv/$robotId/order
+topic write agv/$robotId/hold
 user receiver
-topic write agv/physical-1/state
-topic write agv/physical-1/event
-topic write agv/physical-1/obs
-topic write agv/physical-1/conn
-topic read agv/physical-1/order
-topic read agv/physical-1/hold
+topic write agv/$robotId/state
+topic write agv/$robotId/event
+topic write agv/$robotId/obs
+topic write agv/$robotId/conn
+topic read agv/$robotId/order
+topic read agv/$robotId/hold
 "@
     $relay=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'tools/charge_tls.py')
     Save-TransitFile relay.py ($relay.Replace('__BROKER_IP__',$ip.ToString()).Replace('__BROKER_PORT__',[string]$Port))

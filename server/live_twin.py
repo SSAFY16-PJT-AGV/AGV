@@ -51,7 +51,7 @@ class TrackingProjection:
                 agv = self.mapping.get(pose.get('robot_id'))
                 captured = pose.get('captured_at')
                 if (not agv or agv != pose.get('agv_id') or agv in current
-                        or pose.get('source') not in ('patch', 'node', 'pose')
+                        or pose.get('source') not in ('patch', 'node', 'pose','trial_estimate')
                         or type(captured) not in (int, float) or not -.25 <= now - captured < TTL
                         or not all(type(pose.get(k)) in (int, float) and math.isfinite(pose[k])
                                    for k in ('x', 'y'))):
@@ -64,6 +64,22 @@ class TrackingProjection:
                     current_node=pose['current_node'],
                     x=pose['x'], y=pose['y'], yaw=pose.get('yaw'), position_valid=True,
                     battery=None, battery_known=False)))
+        if tracking and tracking.get('map_id')==MAP_ID and tracking.get('state')=='stopped':
+            stop=tracking.get('last_stop') or {}
+            agv=self.mapping.get(stop.get('robot_id'))
+            stamp=stop.get('captured_at')
+            if (agv=='AGV_02' and stop.get('agv_id')==agv and stop.get('robot_id')=='physical-2'
+                    and stop.get('source')=='confirmed_stop' and stop.get('current_node') in ('N02','N03','N06')
+                    and type(stamp) in (int,float) and 0<=now-stamp<7200
+                    and all(type(stop.get(k)) in (int,float) and math.isfinite(stop[k]) for k in ('x','y'))):
+                # Negative key deduplicates a historical stop without making
+                # it a current camera observation in the risk projection.
+                current[agv]=-stamp
+                if self.sent.get(agv)!=-stamp:
+                    messages.append(_message('robot.state',dict(agv_id=agv,mode='external',
+                        status='confirmed_stop',current_node=stop['current_node'],
+                        x=stop['x'],y=stop['y'],yaw=stop.get('yaw'),position_valid=True,
+                        battery=None,battery_known=False)))
         for agv in self.sent.keys() - current.keys():
             messages.append(_message('robot.state', dict(
                 agv_id=agv, mode='external', status='stale', current_node='', position_valid=False,
@@ -176,10 +192,14 @@ class LiveTwin:
         self._state_floor = dict.fromkeys(self.mapping.values(), 0)
         self._slots = {}
         self._actions = {}
+        self._observations = {}
+        self._confirmed_cargo = {}
+        self._pending_slots = {}
 
-    def _append(self, message):
+    def _append(self, message, *, received=None):
         self._revision += 1
-        self._history.append((self._revision, self._clock(), copy.deepcopy(message)))
+        stamp = self._clock() if received is None else received
+        self._history.append((self._revision, stamp, copy.deepcopy(message)))
 
     def robot_state(self, robot_id, payload):
         message = state_message(robot_id, payload, self.mapping, self.layout)
@@ -188,9 +208,20 @@ class LiveTwin:
                 status = 'error' if payload.get('status') == 'ERROR' or payload.get('error') else 'unknown'
                 self._mark_unavailable(robot_id, status)
                 return False
+            now = self._clock()
+            self._expire_states(now)
             self._unavailable.pop(robot_id, None)
-            self._states[robot_id] = (self._clock(), message)
-            self._append(message)
+            # A robot may report the new load before its task and after-view
+            # are committed. Never turn that report alone into a visible item.
+            observed = (payload.get('robot_session'), payload['carrying']) if 'carrying' in payload else None
+            self._observations[robot_id] = (payload.get('order_id'), observed)
+            confirmed = observed is not None and self._confirmed_cargo.get(robot_id) == observed
+            if not confirmed:
+                self._confirmed_cargo.pop(robot_id, None)
+                message['data']['carrying'] = None
+            message['data']['carrying_confirmed'] = confirmed
+            self._states[robot_id] = (now, message)
+            self._append(message, received=now)
             return True
 
     def inventory_snapshot(self, snapshot):
@@ -204,6 +235,7 @@ class LiveTwin:
             parsed[row['slot_id']] = inventory_message(row)
         with self._lock:
             for slot_id, message in sorted(parsed.items()):
+                self._pending_slots.pop(slot_id, None)
                 previous = self._slots.get(slot_id)
                 self._slots[slot_id] = message
                 if message is not None and previous != message:
@@ -218,13 +250,38 @@ class LiveTwin:
         if not isinstance(event_id, str) or not event_id or not isinstance(session, str) or not session:
             raise ValueError('committed action identity is required')
         key = robot_id, session, event_id
+        slot_id = payload['slot_id']
+        row = next(row for row in payload['shelf_state']['slots']
+                   if isinstance(row, dict) and row.get('slot_id') == slot_id)
+        after = inventory_message(row)
         with self._lock:
             if key in self._actions:
                 if self._actions[key] != message:
                     raise ValueError('conflicting duplicate physical task result')
                 return False
+            self._expire_states(self._clock())
+            order_id = payload.get('order_id')
+            evidence = (session, payload.get('carrying'))
             self._actions[key] = message
+            if (robot_id in self._unavailable or robot_id in self._states and
+                    (not order_id or 'carrying' not in payload or self._observations[robot_id] != (order_id, evidence))):
+                # Never animate a late result on an unavailable or different
+                # vehicle session. Stock is projected independently by the caller.
+                return False
             self._append(message)
+            # A viewer may connect between this commit and the ensuing stock
+            # projection. Mask the old slot with the verified after-view only
+            # for snapshots; normal viewers still see action before inventory.
+            self._pending_slots[slot_id] = after
+            if robot_id in self._states:
+                received, state = self._states[robot_id]
+                self._confirmed_cargo[robot_id] = evidence
+                # Do not renew the position TTL or rewrite the pre-commit
+                # state in history. The correction follows the action.
+                data = dict(state['data'], carrying=PRODUCTS.get(evidence[1]), carrying_confirmed=True)
+                state = _message('robot.state', data)
+                self._states[robot_id] = (received, state)
+                self._append(state, received=received)
             return True
 
     def invalidate(self):
@@ -244,9 +301,11 @@ class LiveTwin:
     def _mark_unavailable(self, robot_id, status):
         """Invalidate coordinates and report status without inventing a pose."""
         self._states.pop(robot_id, None)
+        self._observations.pop(robot_id, None)
+        self._confirmed_cargo.pop(robot_id, None)
         message = _message('robot.state', {'agv_id': self.mapping[robot_id], 'mode': 'external',
                                             'status': status, 'current_node': '', 'position_valid': False,
-                                            'battery': None, 'battery_known': False})
+                                            'battery': None, 'battery_known': False, 'carrying_confirmed': False})
         if message != self._unavailable.get(robot_id):
             self._state_floor[self.mapping[robot_id]] = self._revision
             self._unavailable[robot_id] = message
@@ -264,7 +323,8 @@ class LiveTwin:
             now = self._clock()
             self._expire_states(now)
             if revision is None:
-                messages = [m for _slot_id, m in sorted(self._slots.items()) if m is not None]
+                slots = {**self._slots, **self._pending_slots}
+                messages = [m for _slot_id, m in sorted(slots.items()) if m is not None]
                 for robot_id in sorted(self.mapping):
                     if robot_id in self._states:
                         messages.append(self._states[robot_id][1])
@@ -276,9 +336,16 @@ class LiveTwin:
             else:
                 live_ids = {self.mapping[robot] for robot, (received, _message) in self._states.items()
                             if 0 <= now - received <= TTL}
-                messages = [m for seq, received, m in self._history
-                            if seq > revision and (m['type'] != 'robot.state'
-                            or m['data'].get('position_valid') is False
-                            or (0 <= now - received <= TTL and m['data']['agv_id'] in live_ids
-                                and seq > self._state_floor[m['data']['agv_id']]))]
+                messages = []
+                for seq, received, message in self._history:
+                    if seq <= revision:
+                        continue
+                    data = message['data']
+                    if message['type'] == 'robot.action' or data.get('position_valid') is True:
+                        agv = data['agv_id']
+                        if seq <= self._state_floor[agv]:
+                            continue
+                        if message['type'] == 'robot.state' and (agv not in live_ids or not 0 <= now - received <= TTL):
+                            continue
+                    messages.append(message)
             return self._revision, copy.deepcopy(messages)

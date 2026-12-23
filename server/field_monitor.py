@@ -9,6 +9,7 @@ from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 from server.empty_trip import MAP
+from server.transit_identity import transit_robot
 
 
 def _number(value, lo, hi):
@@ -39,7 +40,9 @@ def _validate_robot(row, index):
 class FieldMonitor:
     """Only fresh round-tripped frames from this server can authorize supervision."""
 
-    def __init__(self, port):
+    def __init__(self, port, *, slot='01'):
+        transit_robot(slot)
+        self.robot = 'AGV_' + slot
         self.port = port
         self.token = secrets.token_hex(32)
         self.slot = None
@@ -52,6 +55,8 @@ class FieldMonitor:
             raise ValueError('stale or foreign frame')
         for index, row in enumerate(packet['robots'], 1):
             _validate_robot(row, index)
+            if row['id'] != self.robot and row['link'] != 'OFFLINE':
+                raise ValueError('foreign robot in dedicated field monitor')
         self.slot = (now - max(0., wall - packet['sent_at']), packet)
 
     def latest(self, now):

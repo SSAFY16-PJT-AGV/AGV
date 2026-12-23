@@ -3,6 +3,7 @@ import ast
 import io
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 from types import SimpleNamespace
 import unittest
@@ -35,6 +36,41 @@ class SensorSessionTests(unittest.TestCase):
     def input_lines(self, *rows):
         self.ssh.stdout = io.BytesIO(b''.join(
             b'ESP32 ' + json.dumps(row).encode('ascii') + b'\n' for row in rows))
+
+    def test_locked_snapshot_does_not_stop_mqtt_or_refresh_stale_data(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / '.venv').mkdir()
+            previous = root / '.venv/esp32-01.json'
+            previous.write_text('{"timestamp":1}', encoding='ascii')
+            self.clock.time.return_value = 20
+            self.input_lines(dict(ports=[PORT]), dict(value='15.52'), dict(value='UNKNOWN'))
+            client = self.client.return_value
+            client.is_connected.return_value = True
+            client.publish.return_value.rc = 0
+            with patch.object(sensor, 'ROOT', root), patch.object(
+                    Path, 'replace', side_effect=PermissionError('locked')):
+                with self.assertRaisesRegex(RuntimeError, 'USB/SSH'):
+                    sensor.main([])
+            self.assertEqual(client.publish.call_count, 2)
+            self.assertEqual(json.loads(previous.read_text())['timestamp'], 1)
+            self.assertEqual(list(previous.parent.glob('*.tmp')), [])
+
+    def test_snapshot_recovers_after_sharing_violation(self):
+        with TemporaryDirectory() as folder:
+            stage = Path(folder) / 'esp32-02.json'
+            self.clock.time.return_value = 42
+            original = Path.replace
+            calls = []
+            def replace(src, dst):
+                calls.append(dst)
+                if len(calls) == 1:
+                    raise PermissionError('locked')
+                return original(src, dst)
+            with patch.object(Path, 'replace', replace):
+                self.assertTrue(sensor.write_status(stage, {'value': '17.00'}))
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(json.loads(stage.read_text()), {'timestamp': 42, 'value': '17.00'})
 
     def test_sensor_only_session_has_no_mqtt_or_interactive_auth(self):
         self.input_lines(dict(ports=[PORT]), dict(value='12.34'), dict(value='UNKNOWN'))
@@ -76,6 +112,54 @@ class SensorSessionTests(unittest.TestCase):
             self.assertEqual(sent.kwargs, dict(qos=0, retain=False))
         client.disconnect.assert_called_once()
         client.loop_stop.assert_called_once()
+
+    def test_second_slot_uses_its_own_target_and_nonretained_topic(self):
+        self.input_lines(dict(ports=[PORT]), dict(value='15.52'))
+        client = self.client.return_value
+        client.is_connected.return_value = True
+        client.publish.return_value.rc = 0
+        with patch.object(sensor, 'dotenv_values', return_value={
+                'JETSON_01_SSH_TARGET': TARGET, 'JETSON_02_SSH_TARGET': 'user@second'}):
+            with self.assertRaisesRegex(RuntimeError, 'USB/SSH'):
+                sensor.main(['--slot', '02'])
+        self.assertEqual(self.popen.call_args.args[0][-2], 'user@second')
+        self.assertNotIn('sudo', self.popen.call_args.args[0][-1])
+        client.publish.assert_called_once_with('agv/physical-2/risk_sensor',
+            json.dumps({'distance_cm': '15.52'}), qos=0, retain=False)
+
+    def test_second_slot_never_falls_back_to_first_or_borrows_its_session(self):
+        with self.assertRaises(ValueError):
+            sensor.main(['--slot', '02'])
+        with patch.object(sensor, 'dotenv_values', return_value={
+                'JETSON_02_SSH_TARGET': TARGET, 'AGV_JETSON_02': 'physical-1'}):
+            with self.assertRaises(ValueError):
+                sensor.main(['--slot', '02'])
+        for mode in ('--session', '--usb-group-once'):
+            with self.assertRaises(SystemExit):
+                sensor.main(['--slot', '02', mode])
+        self.popen.assert_not_called()
+
+    def test_supervised_second_slot_pins_the_registered_address_on_restarts(self):
+        settings = dict(JETSON_02_SSH_TARGET='unit@two.invalid', AGV_JETSON_02='physical-2')
+        self.enterContext(patch.object(sensor, 'dotenv_values', return_value=settings))
+        self.enterContext(patch.dict(sensor.os.environ, AGV_SENSOR_SLOT='02', AGV_SENSOR_TARGET='unit@two.invalid'))
+        for change in (dict(JETSON_02_SSH_TARGET='unit@one.invalid'), dict(AGV_JETSON_02='physical-1')):
+            with patch.dict(settings, change), self.assertRaises(SystemExit):
+                sensor.main(['--session', '--slot', '02'])
+        with self.assertRaises(SystemExit):
+            sensor.main(['--session'])
+        self.popen.assert_not_called()
+        self.input_lines(dict(ports=[PORT]), dict(value='25'))
+        client = self.client.return_value
+        client.is_connected.return_value = True
+        client.publish.return_value.rc = 0
+        with self.assertRaisesRegex(RuntimeError, 'USB/SSH'):
+            sensor.main(['--session', '--slot', '02'])
+        args = self.popen.call_args.args[0]
+        self.assertEqual((args[0], args[-2]), ('session-ssh', 'unit@two.invalid'))
+        self.assertNotIn('sudo', args[-1])
+        client.publish.assert_called_once_with('agv/physical-2/risk_sensor',
+            json.dumps({'distance_cm': '25'}), qos=0, retain=False)
 
     def test_silent_reader_exits_but_unknown_is_an_input(self):
         self.input_lines(dict(ports=[PORT]), dict(value='UNKNOWN'), dict(status='silent'))

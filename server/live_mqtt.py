@@ -432,6 +432,19 @@ class LiveMqtt:
     def publish_order(self, robot_id, order, *, timeout=5.0, expected_generation=None, can_publish=None,
                       publish_guard=None):
         """Send once on a fresh client, and require PUBACK in the same generation."""
+        validate_field_robot_order(order)
+        return self._publish(robot_id, order, 'order', _payload(order), timeout, expected_generation,
+                             can_publish, publish_guard)
+
+    def publish_hold(self, robot_id, command, *, expected_generation, can_publish, publish_guard):
+        if (not isinstance(command, dict) or set(command) != {'map_id','robot_session','order_id','seq'}
+                or not all(_identifier(command[k]) for k in ('map_id','robot_session','order_id'))
+                or type(command['seq']) is not int or command['seq'] != 1):
+            raise ValueError('invalid hold identity')
+        return self._publish(robot_id, command, 'hold', json.dumps(command).encode('utf8'), 2.0,
+                             expected_generation, can_publish, publish_guard)
+
+    def _publish(self, robot_id, order, topic, payload, timeout, expected_generation, can_publish, publish_guard):
         if robot_id not in self.robots:
             raise ValueError('robot is not in the live allowlist')
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 30:
@@ -442,9 +455,7 @@ class LiveMqtt:
             raise ValueError('invalid live publication guard')
         if publish_guard is not None and not callable(publish_guard):
             raise ValueError('invalid live publication guard context')
-        validate_field_robot_order(order)
-        payload = _payload(order)
-        key = (robot_id, order['order_id'], order['seq'])
+        key = (topic, robot_id, order['order_id'], order['seq'])
         with self._lock:
             generation = self._generation
             if not self.ready or (expected_generation is not None and expected_generation != generation):
@@ -482,7 +493,7 @@ class LiveMqtt:
                 with self._lock:
                     if not self.ready or self._generation != generation or lost.is_set():
                         raise LivePublishError('live MQTT generation changed before enqueue')
-                    info = client.publish(f'agv/{robot_id}/order', payload, qos=1, retain=False)
+                    info = client.publish(f'agv/{robot_id}/{topic}', payload, qos=1, retain=False)
                     if info.rc != mqtt.MQTT_ERR_SUCCESS:
                         raise LivePublishError('order enqueue outcome is uncertain')
             info.wait_for_publish(timeout=timeout)

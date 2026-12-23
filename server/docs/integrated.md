@@ -12,15 +12,15 @@
 
 ## 준비
 
-1. [장비 등록](one_click.md)을 마친다. 통합 주행은 현재 `physical-1` 한 대의 빈 차 이동을 지원한다. 이 경로에서 팔, 집게, 자동 배차는 작동하지 않는다. Pi와 Jetson에 이 브랜치와 호환되는 코드와 장비별 보정값이 있어야 한다.
+1. [장비 등록](one_click.md)을 마친다. 한 세션은 선택한 차량 한 대의 빈 차 이동만 허용한다. 이 경로에서 팔, 집게, 자동 배차는 작동하지 않는다. Pi와 Jetson에 이 브랜치와 호환되는 코드와 장비별 보정값이 있어야 한다. 기본값은 1번이다. 2번은 `.\AGV.cmd register --slot 02`로 등록한다. PC의 `.env.pi`에 `AGV_JETSON_02=physical-2`, `JETSON_02_SSH_TARGET`, `PI_SSH_TARGET`, `PI_MQTT_PORT`가 필요하다. 장비마다 다른 호스트를 지정하고 2번 Jetson 계정의 USB 직렬 장치 읽기 권한을 확인한다.
 2. PC에 PowerShell 7.4 이상과 Mosquitto를 준비한다. 기본 경로는 `.venv/mqtt-tools/mosquitto.exe`다. 다른 곳에 설치했다면 실행 창에서 `$env:AGV_TRANSIT_MOSQUITTO`에 실행 파일의 절대 경로를 지정한다. `START-LIVE.cmd`나 별도 주행 서버가 같은 장비 또는 포트를 사용 중이면 먼저 종료한다.
-3. Jetson에서 개인 키와 이름이 `CN=receiver`인 인증서 서명 요청서(CSR)를 만든다. 개인 키는 Jetson에만 두고 공개 요청서를 PC로 옮긴다. PC와 장비 시각을 확인한다. PC의 PowerShell 7에서 다음을 실행한다.
+3. 선택한 Jetson에서 개인 키와 이름이 `CN=receiver`인 인증서 서명 요청서(CSR)를 만든다. 개인 키는 해당 Jetson에만 두고 공개 요청서를 PC로 옮긴다. PC와 장비 시각을 확인한다. 다음은 PC의 PowerShell 7에서 2번 세션을 준비하는 예시다. 1번은 `-Slot 02`를 생략한다.
 
 ```powershell
 $pc = Read-Host "Jetson에서 접속할 PC의 IPv4 주소"
 $csr = Read-Host "차량이 만든 CSR의 로컬 경로"
 $session = Join-Path $PWD (".field/" + [guid]::NewGuid().ToString("N"))
-.\server\New-TransitSession.ps1 -OutputDir $session -TeamServe -EditorPort 8790 -BrokerIP $pc -ReceiverCsr $csr
+.\server\New-TransitSession.ps1 -OutputDir $session -TeamServe -Slot 02 -EditorPort 8790 -BrokerIP $pc -ReceiverCsr $csr
 Get-FileHash "$session/tls.zip" -Algorithm SHA256
 $session
 ```
@@ -31,14 +31,14 @@ $session
 
 ## 실행과 확인
 
-1. Jetson에 `tls.zip`만 전달해 SHA-256을 비교하고 새 폴더에 푼다. 세션 폴더 전체나 PC의 키 파일을 전달하지 않는다. PC의 **AGV.cmd 9번**에 새 세션 경로를 입력하거나 다음 명령을 실행한다. 시작만으로 차량이 움직이지 않는다.
+1. 선택한 Jetson에 `tls.zip`만 전달해 SHA-256을 비교하고 새 폴더에 푼다. 세션 폴더 전체나 PC의 키 파일을 전달하지 않는다. 아래는 2번 실행 명령이다. 1번은 기존 **AGV.cmd 9번** 또는 `.\START-INTEGRATED.cmd "$session"`을 사용한다. 실행기와 세션 파일, MQTT 접근 권한에 적힌 기체가 다르면 중단한다. 차량이 바뀌면 새 세션을 만든다.
 
    ```powershell
-   .\START-INTEGRATED.cmd "$session"
+   .\AGV.cmd integrated --transit-folder "$session" --slot 02
    ```
 
 2. PC 창을 유지한다. Jetson에서 압축을 푼 폴더를 작업 위치로 두고 `python3 relay.py <차량 개인 키 경로>`를 실행한다. 중계기는 차량 내부의 `127.0.0.1:28959`만 연다. 이 세션에서 차량 카메라는 주행 수신기가 전담한다.
-3. 처음에는 가지 끝에서 본선을 향해 정렬하고 정지 영상에서 T자와 세로선, 패치를 확인한다. [차량 수신기](../../agv/README.md#서버-주문으로-움직이기-serve) `agv.explore`에 `--mode serve --robot physical-1 --map maps/mat_ssafy_v3.json --no-arm --mqtt-host 127.0.0.1 --mqtt-port 28959`와 실제 배치에 맞는 `--start` 가지 끝 ID, 시간 제한을 지정한다. 본선의 패치 ID만 `--start`로 주면 정차 증거가 없어 새 주문을 시작할 수 없다. 실물 모터는 별도 활성화가 필요하다. 현장에서 회전·정지 공간과 전원 차단 수단을 확보한 상태에서만 활성화한다. 관제 프로세스는 차량 수신기를 자동 실행하지 않는다.
+3. [2번 전용 주행 절차](../../agv/DRIVE_02.md)에 따라 실제로 정차한 가지 끝 ID를 확인한다. 예를 들어 2번 차량이 `D08`에서 `N08`을 향할 때만 `python3 -B -m agv.tools.drive_02 check --start D08`로 설정을 확인한다. 이 검사는 장비를 열지 않는다. 실측 보정, 차량 ID, 정지 영상과 카메라 자세를 검증하고 회전·정지 공간과 전원 차단 수단을 확보한다. 현장 주행 승인을 받은 뒤에만 같은 위치에서 `python3 -B -m agv.tools.drive_02 serve --start D08 --max-time 120 --enable-motors`로 수신기를 실행한다. 다른 가지 끝이면 두 명령에 해당 ID를 지정한다. 1번은 [기존 차량 수신기](../../agv/README.md#서버-주문으로-움직이기-serve)에서 `--robot physical-1 --no-arm`을 사용한다. 관제 프로세스는 수신기를 자동 실행하지 않는다.
 4. PC에서 두 번째 PowerShell 창을 열고 저장소 루트에서 상태를 읽는다.
 
    ```powershell
@@ -46,7 +46,7 @@ $session
    .\server\Send-Transit.ps1 -Folder $session -Command 상태
    ```
 
-   관제 웹에서 Pi 연결과 차량 위치를 확인한다. 첫 출발 전에 `broker`와 `editor`가 참이고 `phase=READY`, `last.status=IDLE`, `last.hold_ready=true`여야 한다. `editor`는 내부 감시 스트림의 수신 상태다. Unreal 화면 표시는 별도로 확인한다. 실제 차체 위치와 방향이 일치할 때만 주문한다.
+   관제 웹에서 Pi 연결과 차량 위치를 확인한다. 2번 세션은 `robot.id=AGV_02`, 관제 웹 위치 표시는 `physical-2`여야 한다. 첫 출발 전에 `broker`와 `editor`가 참이고 `phase=READY`, `last.status=IDLE`, `last.hold_ready=true`여야 한다. `editor`는 내부 감시 스트림의 수신 상태다. Unreal 화면 표시는 별도로 확인한다. 실제 차체 위치와 방향이 일치할 때만 주문한다.
 5. 목적지 선택 모드에서 출발 지시를 받으면 다음 명령을 한 번 실행한다.
 
    ```powershell

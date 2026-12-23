@@ -105,6 +105,12 @@ public:
 
     void ResetExternalPoseInitialization();
 
+    // Only the read-only, external twin may reconcile server-confirmed cargo.
+    void HideExternalCargo();
+    void ClearExternalCargo();
+    bool RestoreExternalCargo(EProductType ProductType);
+    bool HasAttachedCargo(EProductType ProductType) const;
+
     UFUNCTION(BlueprintCallable, Category = "AGV|External")
     bool ApplyExternalGrabSuccess(EProductType ProductType);
 

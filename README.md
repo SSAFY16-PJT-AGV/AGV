@@ -1,5 +1,7 @@
 # 스마트 마트 통합 관제 · final/one-click
 
+> [2호기 주행 관제와 검사 방법](FIELD-02.md) · **AGV.cmd → 02**에서 N01~N08 목적지를 선택합니다. 장비 없이 확인하려면 **02T**, 기체별 준비 상태는 **I**를 선택하세요.
+
 관제 서버, 관제탑, AGV 주행 코드, ESP32 펌웨어와 [Unreal 5.7 프로젝트](AGV-Twin/)를 `final/one-click` 한 브랜치에서 관리합니다. PC의 `server.main:app` 하나가 관제 웹과 트윈에 같은 관측 결과를 전달합니다.
 
 * [설치와 장비 등록](server/docs/one_click.md)을 마친 뒤 관측만 하려면 `START-LIVE.cmd`를 사용합니다.

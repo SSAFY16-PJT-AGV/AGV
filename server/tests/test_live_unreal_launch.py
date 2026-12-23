@@ -3,10 +3,32 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from server.tools import live_unreal
 from server.tools.check_twin_assets import check_assets
+
+
+class LiveRiskLaunchTests(unittest.TestCase):
+    def test_risk_slot_requires_explicit_pi_mode_with_the_bundled_twin(self):
+        args = ['--editor', 'UnrealEditor.exe', '--risk-slot', '02']
+        project = MagicMock()
+        level = project.parent.__truediv__.return_value
+        level.stat.return_value.st_size = 1024
+        self.enterContext(patch.dict(os.environ, {'AGV_LIVE_CONFIG': 'dispatch.json'}, clear=True))
+        validate = self.enterContext(patch.object(live_unreal, 'validate_paths', return_value=(None, project, None)))
+        pi = self.enterContext(patch('server.tools.pi_control.run'))
+        with patch('sys.stderr'):
+            for mode in ('connect', 'demo', 'logistics'):
+                with self.subTest(mode=mode), self.assertRaises(SystemExit):
+                    live_unreal.main(args + ['--mode', mode])
+        validate.assert_not_called()
+        pi.assert_not_called()
+        self.assertEqual(live_unreal.main(args + ['--mode', 'pi']), 0)
+        self.assertEqual(validate.call_args.args[1], live_unreal.ROOT / 'AGV-Twin/agvSimulation.uproject')
+        self.assertEqual(os.environ['AGV_LIVE_CONFIG'], 'server/examples/live_two_towers.json')
+        self.assertTrue(pi.call_args.kwargs['live'])
+        self.assertEqual(pi.call_args.kwargs['risk_slot'], '02')
 
 
 class LiveUnrealLaunchTest(unittest.TestCase):

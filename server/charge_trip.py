@@ -17,6 +17,7 @@ from server.empty_trip import MAP, RAW, Mission, Service
 from server.field_map_planner import plan_field_route
 from server.field_robot_contract import validate_field_robot_order
 from server.route_evidence import RouteEvidence, recovery_path
+from server.transit_identity import check_binding, transit_robot
 
 END = ('FAILED', 'STOP', 'DONE')
 ROUTE_HOLD = ('LOCATING', 'REPLAN')
@@ -106,8 +107,11 @@ def plan_trip(session, current, entry, stops):
 
 
 class ChargeMission(Mission):
-    def __init__(self, session, stops=None):
+    def __init__(self, session, stops=None, *, slot='01'):
         super().__init__(session, defer_route=True)
+        self.robot_id = transit_robot(slot)
+        self.slot = slot
+        self.robot_index = int(slot) - 1
         if not re.fullmatch('[a-f0-9]{16}', session):
             raise ValueError('bad session')
         self.map, self.geom = NavMap(RAW), MapGeometry(RAW)
@@ -330,7 +334,7 @@ class ChargeMission(Mission):
 
     def frame(self, now):
         packet = super().frame(now, fixed_route=False)
-        row = packet['robots'][0]
+        row = packet['robots'][self.robot_index]
         packet.update(route_check=self.route_check, replan=self.replan)
         anchor = self.last_confirmed or self.origin
         packet['last_confirmed'] = dict(node=anchor[0], entry=anchor[1]) if anchor else None
@@ -686,11 +690,14 @@ class ChargeService(Service):
     # Single-trip callers retain their original end-of-session watchdogs.
     persistent = False
 
-    def __init__(self, folder, session):
+    def __init__(self, folder, session, *, slot='01'):
         settings = Path(folder) / 'session.json'
         config = json.loads(settings.read_text('utf8')) if settings.is_file() else {}
-        super().__init__(folder, session, mission=ChargeMission(session, config.get('stops')))
-        self.base = 'agv/physical-1/'
+        check_binding(config, slot)
+        if config.get('session', session) != session:
+            raise ValueError('transit session changed')
+        super().__init__(folder, session, mission=ChargeMission(session, config.get('stops'), slot=slot))
+        self.base = 'agv/' + self.m.robot_id + '/'
         self.broker = None
         self._monitor = None
 
@@ -766,6 +773,22 @@ class ChargeService(Service):
                     stream.write(json.dumps(dict(received=now, phase=self.m.phase,
                         route_check=self.m.route_check, replan=self.m.replan)) + '\n')
 
+    def _on_message(self, client, userdata, msg):
+        if client is not self.client or msg.retain or msg.dup or not msg.topic.startswith(self.base):
+            return
+        kind = msg.topic[len(self.base):]
+        if kind not in self._reports:
+            return
+        try:
+            data = msg.payload.decode() if kind == 'conn' else json.loads(msg.payload)
+            if isinstance(data, dict) and data.get('robot_id', self.m.robot_id) != self.m.robot_id:
+                raise ValueError('wrong reporting vehicle')
+            self.receive(kind, data, time.monotonic())
+        except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
+            self._fault('invalid telemetry: '+str(exc)[:100])
+
+    _reports = ('conn', 'event', 'state', 'obs')
+
     def connect(self, host, port):
         exe = getattr(self, 'broker_path', None) or Path(__file__).resolve().parents[1] / '.venv/mqtt-tools/mosquitto.exe'
         if self.broker is not None and self.broker.poll() is None:
@@ -780,7 +803,7 @@ class ChargeService(Service):
             client_id='pc-'+self.m.session, reconnect_on_failure=False)
         cl.tls_set(*(str(self.folder/n) for n in ('ca.crt', 'server.crt', 'server.key')))
 
-        topics = ('conn', 'event', 'state', 'obs')
+        topics = self._reports
 
         def connected(c, u, flags, code, props):
             if code == 0:
@@ -789,22 +812,12 @@ class ChargeService(Service):
         def subscribed(c, u, mid, codes, props):
             self.link = len(codes) == len(topics) and all(code == 1 for code in codes)
 
-        def message(c, u, msg):
-            if msg.retain or msg.dup:
-                return
-            try:
-                k = msg.topic[len(self.base):]
-                self.receive(k, msg.payload.decode() if k == 'conn' else json.loads(msg.payload),
-                             time.monotonic())
-            except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
-                self._fault('invalid telemetry: '+str(exc)[:100])
-
         def disconnected(c, *_):
             with self.lock:
                 if c is self.client:
                     self.stop('broker disconnected')
 
-        cl.on_connect, cl.on_subscribe, cl.on_message = connected, subscribed, message
+        cl.on_connect, cl.on_subscribe, cl.on_message = connected, subscribed, self._on_message
         cl.on_disconnect = disconnected
         cl.connect(host, port, keepalive=6)
         cl.loop_start()

@@ -1,0 +1,17 @@
+{
+  "_note": "로봇 physical-2에서 잰 값(2026-12-17, 처음엔 physical-1로 잼). agv/config/perception.json(공통)을 덮어쓴다. tcp_offset_mm은 [앞, 위, 왼쪽] mm(benchgrip reach로 맞춤).",
+  "arm": {
+    "gripper_open_deg": 30.0,
+    "tcp_offset_mm": [
+      0.0,
+      10.0,
+      0.0
+    ]
+  },
+  "robot_geom": {
+    "tilt_offset_deg": -4.0,
+    "camera_z_mm": 140.0,
+    "_geom_note": "2026-12-17 받침 146mm(줄자), 박스 앞면 179·198mm 두 자리 사진으로 영점·렌즈 높이를 맞춤(계산 151/140mm, 마커 기울기 -1/+2도로 남음). camera_z_mm은 관측 자세(5번 약 -23도)에서의 렌즈 높이. camera_x_from_s1_mm 60: 45(어림값)로는 정면 물체가 15mm 가깝게, 측면 물체는 팔이 과회전해서 실물로 맞춤",
+    "camera_x_from_s1_mm": 60.0
+  }
+}

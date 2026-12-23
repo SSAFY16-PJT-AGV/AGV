@@ -96,11 +96,11 @@ def run_session(args, editor, project, settings):
         if args.web_port != pi_control.WEB:
             raise ValueError('Pi SSH 실행은 8788 포트를 사용합니다.')
         # Always monitor the two towers, even if another shell selected a dispatch configuration.
-        os.environ['AGV_LIVE_CONFIG'] = 'server/examples/live_two_towers.json'
+        os.environ['AGV_LIVE_CONFIG'] = pi_control.OBSERVER_CONFIG
         os.environ['AGV_TWIN_UNREAL_TOKEN'] = env['AGV_TWIN_UNREAL_TOKEN'] = secrets.token_urlsafe(32)
         if 'AGV_OBSERVATION_API_TOKEN' in env:
             os.environ['AGV_OBSERVATION_API_TOKEN'] = env['AGV_OBSERVATION_API_TOKEN']
-        pi_control.run(live=True, on_ready=start)
+        pi_control.run(live=True, on_ready=start, risk_slot=args.risk_slot)
         return
 
     # Do not forward operational tokens to any simulation process.
@@ -119,14 +119,17 @@ def run_session(args, editor, project, settings):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--editor', type=Path)
-    parser.add_argument('--project', type=Path, default=ROOT.parent / 'AGV-Twin/agvSimulation.uproject')
+    parser.add_argument('--project', type=Path, default=ROOT / 'AGV-Twin/agvSimulation.uproject')
     parser.add_argument('--mode', choices=('connect', 'demo', 'logistics', 'pi'), default='connect')
     parser.add_argument('--play', action='store_true', help='open NewMap directly in game mode when connecting')
     parser.add_argument('--show-observations', action='store_true',
                         help='show the local control status overlay in connect mode')
     parser.add_argument('--settings', type=Path, help='controller settings containing any local observation tokens')
     parser.add_argument('--web-port', type=int, default=8788)
+    parser.add_argument('--risk-slot', choices=('01', '02'), help='observe one physical ultrasonic sensor in Pi mode')
     args = parser.parse_args(argv)
+    if args.risk_slot is not None and args.mode != 'pi':
+        parser.error('--risk-slot requires --mode pi')
     try:
         editor, project, _ = validate_paths(args.editor or _default_editor(), args.project, None)
         settings = dotenv_values(args.settings.resolve(strict=True), interpolate=False) if args.settings else {}

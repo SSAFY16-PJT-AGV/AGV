@@ -77,7 +77,7 @@ def load_live_runtime():
     path = Path(path).resolve()
     cfg = _read(path)
     required = {'map_file', 'route_database', 'inventory_database', 'robots', 'cameras'}
-    allowed = required | {'dispatch_enabled', 'stock_target', 'state_max_age', 'leg_timeout', 'inventory_max_age', 'auto_observe'}
+    allowed = required | {'dispatch_enabled', 'stock_target', 'state_max_age', 'leg_timeout', 'inventory_max_age', 'auto_observe', 'manual_transfer'}
     if (not isinstance(cfg, dict) or not required.issubset(cfg) or set(cfg) - allowed
             or type(cfg.get('dispatch_enabled', False)) is not bool or type(cfg.get('auto_observe', True)) is not bool):
         raise ValueError('invalid live configuration')
@@ -95,13 +95,27 @@ def load_live_runtime():
                        dispatch_enabled=cfg.get('dispatch_enabled', False),
                        stock_target=cfg.get('stock_target', 4), state_max_age=cfg.get('state_max_age', 3),
                        leg_timeout=cfg.get('leg_timeout', 180), inventory_max_age=cfg.get('inventory_max_age', 5),
-                       auto_observe=cfg.get('auto_observe', True))
+                       auto_observe=cfg.get('auto_observe', True), manual_transfer=cfg.get('manual_transfer',False))
 
 
 class LiveRuntime:
     def __init__(self, route_db, inventory_db, map_data, robots, cameras, *, dispatch_enabled=False,
                  stock_target=4, state_max_age=3, leg_timeout=180, inventory_max_age=5,
-                 auto_observe=True, clock=time.time, monotonic=time.monotonic, transport_factory=None):
+                 auto_observe=True, clock=time.time, monotonic=time.monotonic, transport_factory=None,
+                 manual_transfer=False):
+        identities = {'physical-1': 'AGV_01', 'physical-2': 'AGV_02'}
+        if type(manual_transfer) is not bool or manual_transfer and (
+                not dispatch_enabled or auto_observe or not isinstance(robots, dict) or not robots
+                or any(r not in identities or not isinstance(spec, dict) or spec.get('twin_id') != identities[r]
+                       for r, spec in robots.items())):
+            raise ValueError('attended operation requires matching physical robot and twin identities')
+        self.manual_transfer=manual_transfer
+        self.manual_job=None
+        self.manual_preview=None
+        self.hold_attempts=set()
+        if manual_transfer:
+            from agv.link import MapGeometry
+            self.geometry = MapGeometry(map_data)
         if (type(dispatch_enabled) is not bool or type(stock_target) is not int or not 1 <= stock_target <= 4
                 or not _finite(state_max_age) or not 0 < state_max_age <= 10
                 or not _finite(leg_timeout) or not 10 <= leg_timeout <= 600 or type(auto_observe) is not bool):
@@ -187,7 +201,7 @@ class LiveRuntime:
 
     def _block(self, leg, reason, *, failed=False):
         self.routes.block(leg['order_id'], failed=failed)
-        if leg['phase'] != 'observe' and self.inventory.get_job(leg['job_id'])['state'] in ('picking', 'carried', 'placing', 'unknown'):
+        if leg['phase'] not in ('observe', 'move') and self.inventory.get_job(leg['job_id'])['state'] in ('picking', 'carried', 'placing', 'unknown'):
             self.inventory.mark_unknown(leg['job_id'], reason)
 
     def _project_inventory(self, confirmed_slots=()):
@@ -200,6 +214,7 @@ class LiveRuntime:
 
     def on_disconnect(self, generation):
         with self.lock:
+            self.manual_preview = None
             self.states.clear()
             self.online.clear()
             self.inventory.invalidate_observations()
@@ -214,6 +229,7 @@ class LiveRuntime:
         self.wake.set()
 
     def _invalidate_robot(self, robot, reason, *, connection=False, status='unknown'):
+        self.manual_preview = None
         self.states.pop(robot, None)
         if connection:
             self.online.pop(robot, None)
@@ -325,6 +341,17 @@ class LiveRuntime:
                 and (state['seq'] is None and state['released_until'] is None if expected_order is None
                      else type(state['seq']) is int and state['seq'] == 1 and state['released_until'] == node))
 
+    def _direction_matches(self, state, node, incoming):
+        if not self.manual_transfer or not node.startswith('N'):
+            return True
+        pose = state.get('pose') if state else None
+        if not isinstance(pose,dict) or pose.get('src') not in ('start','node'):
+            return False
+        heading = self.geometry.heading_at_end(incoming)
+        return (node in self.geometry.nodes and _finite(heading) and _finite(pose.get('th'))
+                and (pose.get('x'),pose.get('y')) == tuple(round(x,1) for x in self.geometry.nodes[node])
+                and (round(heading,1) - pose['th']) % 360 == 0)
+
     def _register_robots(self):
         parked = self.routes.idle()
         active = {leg['robot'] for leg in self.routes.active()}
@@ -337,11 +364,13 @@ class LiveRuntime:
             if robot in parked:
                 row = parked[robot]
                 if (not self._at_idle(state, row['node'], row['last_order'], carried.get(robot))
+                        or not self._direction_matches(state, row['node'], row['incoming'])
                         or state['robot_session'] != row['session']):
                     self.last_error = 'physical idle state differs from stored parked position; position retained'
                     return False
                 continue
-            if not self._at_idle(state, spec['start_node'], None, None):
+            if (not self._at_idle(state, spec['start_node'], None, None)
+                    or not self._direction_matches(state, spec['start_node'], spec['incoming_edge'])):
                 return False
             if not self.routes.park(robot, state['robot_session'], spec['start_node'], spec['incoming_edge']):
                 return False
@@ -379,9 +408,14 @@ class LiveRuntime:
                 continue
             if leg['state'] != 'published':
                 continue
+            if leg['phase'] == 'move':
+                if state.get('task') is not None or state.get('carrying') is not None:
+                    self._block(leg, 'unexpected load or arm task during empty movement')
+                    continue
+                self.routes.note_movement(leg, state)
             events = self.routes.evidence(leg, 'event')
             results = self.routes.evidence(leg, 'task')
-            if (len(events) > 1 or len(results) > 1
+            if (len(events) > 1 or len(results) > 1 or leg['phase']=='move' and results
                     or events and not self.routes.valid_clearance(leg, events[0])):
                 self._block(leg, 'conflicting physical completion evidence')
                 continue
@@ -393,9 +427,11 @@ class LiveRuntime:
             expected = leg['order']['action_at_end']['product_type'] if leg['phase'] == 'pick' else None
             if not events or not self._at_idle(state, leg['order']['released_until'], leg['order_id'], expected):
                 continue
-            if leg['phase'] == 'reposition':
+            if leg['phase'] in ('reposition', 'move'):
                 if results:
                     self._block(leg, 'unexpected shelf action during repositioning')
+                elif not self._direction_matches(state, order['released_until'], leg['incoming']):
+                    self._block(leg, 'arrival heading differs from route')
                 elif not self._same_generation(leg):
                     self._block(leg, 'physical connection changed during repositioning')
                 else:
@@ -574,7 +610,7 @@ class LiveRuntime:
             return robot, order, generation
         return None
 
-    def _publication(self, command):
+    def _publication(self, command, *, authorized=None):
         robot, order, generation = command
         def still_ready():
             with self.lock:
@@ -583,13 +619,17 @@ class LiveRuntime:
                 state = self._current(robot)
                 if leg is None:
                     return False
+                if authorized is not None and not authorized():
+                    return False
                 carrying = order['action_at_end'].get('product_type') if leg['phase'] == 'place' else None
                 capability = 'observe' if leg['phase'] == 'observe' else 'pick_place'
                 if not (self.dispatch_enabled and not self.stopped.is_set() and leg['state'] == 'uncertain'
                         and parked and self.mqtt.generation == generation
                         and self._at_idle(state, parked['node'], parked['last_order'], carrying)
                         and state['robot_session'] == leg['session']
-                        and (state.get('task_capabilities') or {}).get(capability) is True):
+                        and self._direction_matches(state, parked['node'], parked['incoming'])
+                        and (leg['phase'] == 'move' or (state.get('task_capabilities') or {}).get(capability) is True)
+                        and (not self.manual_transfer or state.get('hold_ready') is True and self._register_robots())):
                     return False
                 # Camera or shelf evidence can change while the fresh MQTT
                 # publisher is connecting. Recheck the exact physical claims
@@ -602,6 +642,8 @@ class LiveRuntime:
                                 robot=robot, session=leg['session'], generation=generation))
                     elif leg['phase'] == 'place':
                         self.inventory.verify_delivery_claim(leg['job_id'], robot, leg['session'], leg['order_id'])
+                        if self.manual_transfer:
+                            self.inventory.verify_fresh_destination(leg['job_id'])
                     elif leg['phase'] == 'reposition':
                         self.inventory.verify_pickup_claim(leg['job_id'])
                 except ValueError as exc:
@@ -618,9 +660,11 @@ class LiveRuntime:
                         or self._current(robot) is None or leg['state'] != 'uncertain'):
                     raise AllocationConflict('physical generation changed while waiting for PUBACK')
                 self.routes.acknowledged(order['order_id'])
+                return True
         except Exception:
             with self.lock:
                 self._block(self.routes.leg(order['order_id']), 'physical order delivery outcome uncertain')
+            return False
 
     def tick(self):
         command = None
@@ -637,11 +681,22 @@ class LiveRuntime:
                     or any(leg['state'] == 'blocked' for leg in self.routes.active())):
                 return
             for job in self.inventory.snapshot()['jobs']:
+                if self.manual_transfer and job['job_id']!=self.manual_job:
+                    continue
                 if job['state'] == 'carried':
+                    if self.manual_transfer:
+                        try:
+                            self.inventory.verify_fresh_destination(job['job_id'])
+                        except ValueError:
+                            self.inventory.mark_unknown(job['job_id'],'destination no longer confirmed empty')
+                            return
                     command = self._prepare(job, 'place', job['robot_id'])
+                    if self.manual_transfer and not command:
+                        self.inventory.mark_unknown(job['job_id'],'delivery route unavailable')
+                        return
                     if command:
                         break
-            if not command:
+            if not command and not self.manual_transfer:
                 pending = self.inventory.pending_jobs()
                 active_repositions = {leg['job_id'] for leg in self.routes.active() if leg['phase'] == 'reposition'}
                 for job in pending:
@@ -707,13 +762,14 @@ class LiveRuntime:
 
     def configure_plan(self, **values):
         with self.lock:
-            if self.routes.active():
+            if self.manual_transfer or self.routes.active():
                 raise PlanConflict('robot route is active')
             return self.inventory.configure_plan(**values)
 
     def snapshot(self):
         with self.lock:
             return dict(dispatch_enabled=self.dispatch_enabled, stock_target=self.target, mqtt=self.mqtt.snapshot(),
+                        manual_transfer=self.manual_transfer,
                         source=self.operation_logs.source,
                         last_error=self.last_error, map_id=self.map_ref,
                         robots={r: self._current(r) for r in self.robots},

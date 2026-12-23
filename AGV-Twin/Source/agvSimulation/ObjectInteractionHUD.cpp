@@ -1,6 +1,8 @@
 #include "ObjectInteractionHUD.h"
 
 #include "AGVRobot.h"
+#include "AGVNodeStyle.h"
+#include "WarehouseMapLoader.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/Canvas.h"
@@ -22,6 +24,7 @@ void AObjectInteractionHUD::DrawHUD()
         return;
     }
 
+    DrawFloorDots();
     DrawObservation();
 
     APlayerController* PC = GetOwningPlayerController();
@@ -120,6 +123,62 @@ void AObjectInteractionHUD::BeginPlay()
 #endif
 }
 
+void AObjectInteractionHUD::DrawFloorDots()
+{
+    APlayerController* PC = GetOwningPlayerController();
+    if (!PC) return;
+    if (!FloorMap.IsValid())
+    {
+        for (TActorIterator<AWarehouseMapLoader> It(GetWorld()); It; ++It)
+        {
+            if (!It->Nodes.IsEmpty())
+            {
+                FloorMap = *It;
+                break;
+            }
+        }
+    }
+
+    const AWarehouseMapLoader* Map = FloorMap.Get();
+    if (!Map) return;
+
+    // Only the small swatch is drawn in screen space so lighting cannot
+    // darken the printed map colors. The lettering stays on the floor.
+    const float Scale = FMath::Clamp(Canvas->SizeX / 1280.f, 0.80f, 1.55f);
+    const FLinearColor Ink = FLinearColor::FromSRGBColor(FColor(22, 34, 51));
+    for (const FWarehouseNode& Node : Map->Nodes)
+    {
+        FLinearColor Color;
+        FVector2D Point;
+        if (!AGVNodeStyle::FindColor(Node.Id, Color)
+            || !PC->ProjectWorldLocationToScreen(Node.Position + FVector(0, 0, 2.5), Point, true)
+            || Point.X < 0 || Point.Y < 0 || Point.X > Canvas->SizeX || Point.Y > Canvas->SizeY)
+        {
+            continue;
+        }
+
+        Canvas->K2_DrawPolygon(nullptr, Point, FVector2D(7, 7) * Scale, 32, Ink);
+        Canvas->K2_DrawPolygon(nullptr, Point, FVector2D(6.25, 6.25) * Scale, 32, FLinearColor::White);
+        Canvas->K2_DrawPolygon(nullptr, Point, FVector2D(5.25, 5.25) * Scale, 32, Color);
+    }
+}
+
+static bool IsObservedJetson(const FString& Id)
+{
+    return Id.Equals(TEXT("AGV_01"), ESearchCase::CaseSensitive)
+        || Id.Equals(TEXT("AGV_02"), ESearchCase::CaseSensitive);
+}
+
+void AObjectInteractionHUD::SelectObservedRobot(const FString& Id)
+{
+    if (ObservedId == Id) return;
+    ObservedId = Id;
+    ObservedRobot.Reset();
+    LastObservedNode.Reset();
+    bPositionSeen = false;
+    NextRobotSearch = 0.0;
+}
+
 void AObjectInteractionHUD::DrawObservation()
 {
 #if PLATFORM_WINDOWS
@@ -143,14 +202,18 @@ void AObjectInteractionHUD::DrawObservation()
     UFont* Font = GEngine->GetMediumFont();
     if (!Font) return;
     const bool bFresh = Now < ObservationExpires;
-    // Show current WebSocket state, not an old no-motion receipt test.
-    if (!ObservedRobot.IsValid() && Now >= NextRobotSearch)
+    const bool bServerSample = bFresh && Now < ServerNodeExpires;
+    // Use the matching actor, or a live socket if HTTP has no current sample.
+    if (Now >= NextRobotSearch && (!ObservedRobot.IsValid()
+        || (!bServerSample && !ObservedRobot->HasLivePose())))
     {
         NextRobotSearch = Now + 1.0;
         for (TActorIterator<AAGVRobot> It(GetWorld()); It; ++It)
         {
-            if (It->GetAGVId() == TEXT("AGV_01"))
+            const FString Id = It->GetAGVId();
+            if (IsObservedJetson(Id) && (bServerSample ? Id == ObservedId : It->HasLivePose()))
             {
+                SelectObservedRobot(Id);
                 ObservedRobot = *It;
                 break;
             }
@@ -159,13 +222,14 @@ void AObjectInteractionHUD::DrawObservation()
     AAGVRobot* Unit = ObservedRobot.Get();
     const bool bLive = Unit && Unit->HasLivePose();
     const bool bPatch = bLive && Unit->GetLiveStatus() == TEXT("patch");
-    const bool bServerSample = bFresh && Now < ServerNodeExpires;
+    const FString Slot = ObservedId.IsEmpty() ? FString(TEXT("--")) : ObservedId.Right(2);
     const bool bInSync = bLive && Unit->IsAtLiveTarget()
         && (!bServerSample || Unit->GetLiveNode() == ServerNode);
     const FLinearColor Accent = bInSync ? FLinearColor(0.29f, 1.0f, 0.74f) : FLinearColor(1.0f, 0.65f, 0.19f);
     FString Top;
     if (bLive)
     {
+        bPositionSeen = true;
         LastObservedNode = Unit->GetLiveNode();
         static const TMap<FString, FString> PatchNames = {
             {TEXT("N01"), TEXT("ORANGE")}, {TEXT("N02"), TEXT("BLUE")},
@@ -174,14 +238,15 @@ void AObjectInteractionHUD::DrawObservation()
             {TEXT("N07"), TEXT("PINK")}, {TEXT("N08"), TEXT("SKY BLUE")}
         };
         const FString Detail = bPatch ? PatchNames.FindRef(LastObservedNode) : Unit->GetLiveStatus().ToUpper();
-        Top = FString::Printf(TEXT("JETSON 01   |   %s   |   %s  %s   |   %.1f s ago"),
-            bInSync ? TEXT("LIVE") : TEXT("UPDATING"), *LastObservedNode, *Detail, Unit->GetLivePoseAge());
+        Top = FString::Printf(TEXT("JETSON %s   |   %s   |   %s  %s   |   %.1f s ago"),
+            *Slot, bInSync ? TEXT("LIVE") : TEXT("UPDATING"), *LastObservedNode, *Detail, Unit->GetLivePoseAge());
     }
     else
     {
         const FString Last = LastObservedNode.IsEmpty() ? TEXT("-") : LastObservedNode;
-        Top = FString::Printf(TEXT("JETSON 01   |   %s   |   Last seen: %s"),
-            bServerSample ? TEXT("WAITING FOR TWIN") : TEXT("NO LIVE POSITION"), *Last);
+        const TCHAR* Status = bServerSample ? TEXT("WAITING FOR TWIN")
+            : bPositionSeen ? TEXT("STALE POSITION") : TEXT("NO LIVE POSITION");
+        Top = FString::Printf(TEXT("JETSON %s   |   %s   |   Last seen: %s"), *Slot, Status, *Last);
     }
     FString Bottom;
     if (!bFresh) Bottom = TEXT("Control server: waiting for status");
@@ -204,9 +269,10 @@ void AObjectInteractionHUD::DrawObservation()
     if (bCamera) DrawText(CameraLine, FLinearColor::White, 26, Y + HeightA + HeightB + 20, Font, Scale);
     APlayerController* OwnerPC = GetOwningPlayerController();
     FVector2D Screen;
-    if (Unit && OwnerPC && OwnerPC->ProjectWorldLocationToScreen(Unit->GetActorLocation(), Screen, true))
+    if (Unit && !LastObservedNode.IsEmpty() && OwnerPC
+        && OwnerPC->ProjectWorldLocationToScreen(Unit->GetActorLocation(), Screen, true))
     {
-        const FString Tag = bLive ? FString(TEXT("01  ")) + LastObservedNode : FString(TEXT("01  LAST"));
+        const FString Tag = Slot + TEXT("  ") + (bLive ? LastObservedNode : FString(TEXT("LAST")));
         float W, H;
         GetTextSize(Tag, W, H, Font, Scale);
         const float TagX = FMath::Clamp(static_cast<float>(Screen.X) - W * .5f, 10.f, Canvas->SizeX - W - 10.f);
@@ -279,22 +345,38 @@ void AObjectInteractionHUD::UpdateObservation(const FString& Body)
     bDriveEnabled = bAuto || bManual;
     const TSharedPtr<FJsonObject>* Tracking = nullptr;
     const TArray<TSharedPtr<FJsonValue>>* Robots = nullptr;
+    FString TrackingState;
     if (Vision && Vision->IsValid() && (*Vision)->TryGetObjectField(TEXT("tracking"), Tracking)
+        && (*Tracking)->TryGetStringField(TEXT("state"), TrackingState)
         && (*Tracking)->TryGetArrayField(TEXT("robots"), Robots))
     {
+        if (TrackingState == TEXT("stale")) bPositionSeen = true;
+        if (TrackingState != TEXT("live")) return;
+        // Keep the current unit when both report. Otherwise use the newest sample.
+        FString SelectedId;
+        double SelectedStamp = 0.0;
         for (const auto& Item : *Robots)
         {
             if (!Item.IsValid() || Item->Type != EJson::Object) continue;
             const TSharedPtr<FJsonObject> Pose = Item->AsObject();
-            FString Id;
+            FString Id, Node;
             double Stamp = 0.0;
-            if (Pose.IsValid() && Pose->TryGetStringField(TEXT("agv_id"), Id) && Id == TEXT("AGV_01")
-                && Pose->TryGetNumberField(TEXT("captured_at"), Stamp) && Stamp >= Epoch - 1.2 && Stamp <= Epoch + 0.25
-                && Pose->TryGetStringField(TEXT("current_node"), ServerNode))
+            if (Pose.IsValid() && Pose->TryGetStringField(TEXT("agv_id"), Id) && IsObservedJetson(Id)
+                && Pose->TryGetNumberField(TEXT("captured_at"), Stamp) && Stamp > Epoch - 1.2 && Stamp <= Epoch + 0.25
+                && Pose->TryGetStringField(TEXT("current_node"), Node) && !Node.IsEmpty()
+                && (Id == ObservedId || Stamp > SelectedStamp))
             {
-                ServerNodeExpires = Now + 1.2 - FMath::Max(0.0, Epoch - Stamp);
-                break;
+                SelectedId = Id;
+                SelectedStamp = Stamp;
+                ServerNode = Node;
+                if (Id == ObservedId) break;
             }
+        }
+        if (!SelectedId.IsEmpty())
+        {
+            SelectObservedRobot(SelectedId);
+            bPositionSeen = true;
+            ServerNodeExpires = Now + 1.2 - FMath::Max(0.0, Epoch - SelectedStamp);
         }
     }
 }

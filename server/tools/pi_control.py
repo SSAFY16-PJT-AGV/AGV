@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST = '127.0.0.1'
 TUNNEL = 11883
 WEB = 8788
+OBSERVER_CONFIG = 'server/examples/live_two_towers.json'
 
 
 def ssh_args(settings, *, mqtt_port=TUNNEL, extra_forwards=()):
@@ -36,26 +37,32 @@ def ssh_args(settings, *, mqtt_port=TUNNEL, extra_forwards=()):
     return args + [target]
 
 
-def observation_env():
+def observation_env(*, risk_slot=None):
     # Do not inherit simulation, broker credentials, or auto-loaded project settings.
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith(('AGV_', 'MQTT_')) and not k.lower().endswith('_proxy')}
     if 'AGV_OBSERVATION_API_TOKEN' in os.environ:
         env['AGV_OBSERVATION_API_TOKEN'] = os.environ['AGV_OBSERVATION_API_TOKEN']
     settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
-    if os.getenv('AGV_RISK_PHYSICAL', settings.get('AGV_RISK_PHYSICAL')) == '1':
+    if risk_slot is not None:
+        if risk_slot not in ('01', '02') or not settings.get('JETSON_' + risk_slot + '_SSH_TARGET'):
+            raise ValueError('선택한 초음파 장비의 SSH 대상과 번호를 확인하세요.')
+        env.update(AGV_RISK_PHYSICAL='1', AGV_RISK_SLOT=risk_slot)
+    elif (os.getenv('AGV_RISK_PHYSICAL', settings.get('AGV_RISK_PHYSICAL')) == '1'
+          and os.getenv('AGV_RISK_SLOT', settings.get('AGV_RISK_SLOT', '01')) == '01'):
+        # Keep the original slot 01 opt-in. Slot 02 requires an explicit Pi launch.
         env['AGV_RISK_PHYSICAL'] = '1'
     for name in ('AGV_JETSON_01', 'AGV_JETSON_02'):
         if settings.get(name):
             env[name] = settings[name]
     env.update(PYTHONPATH=sysconfig.get_paths()['purelib'], PYTHON_DOTENV_DISABLED='1',
                MQTT_HOST=HOST, MQTT_PORT=str(TUNNEL), AGV_N02_CAMERA='1', AGV_MAP_TRACKING='1',
-               AGV_PASSIVE_PATCH='1', NO_PROXY='127.0.0.1,localhost')
+               AGV_PASSIVE_PATCH='1', AGV_N02_SHELVES='1', NO_PROXY='127.0.0.1,localhost')
     return env
 
 
-def check_ports():
-    for port in (TUNNEL, WEB):
+def check_ports(*, web_port=None):
+    for port in (TUNNEL, WEB if web_port is None else web_port):
         with socket.socket() as probe:
             if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -84,25 +91,43 @@ def stop(process):
             process.wait()
 
 
-def run(live=False, *, on_ready=None):
+def run(live=False, *, on_ready=None, risk_slot=None, ssh_builder=None, ssh_env=None,
+        return_after_ready=False):
+    if risk_slot is not None and not live:
+        raise ValueError('초음파 번호 지정은 Pi 관측 모드에서만 지원합니다.')
+    env = observation_env(risk_slot=risk_slot)
+    if risk_slot is not None:
+        # Check before opening SSH. A supplied slot must never select a dispatch configuration.
+        spec = json.loads((ROOT / OBSERVER_CONFIG).read_text(encoding='utf-8'))
+        if (not isinstance(spec, dict) or spec.get('dispatch_enabled') is not False
+                or spec.get('auto_observe') is not False or spec.get('robots') != {}):
+            raise ValueError('초음파 번호 지정에는 배차와 자동 작업이 꺼진 관측 전용 설정이 필요합니다.')
+        if live and risk_slot=='02':
+            env['AGV_FIELD02_DISPLAY']='1'
     args = ssh_args(dotenv_values(ROOT / '.env.pi', interpolate=False))
+    if risk_slot == '02' and return_after_ready and ssh_builder is None:
+        # Only retry the initial Pi TCP connection, never a login or a drive.
+        args[args.index('ConnectTimeout=10')] = 'ConnectTimeout=20'
+        args[1:1] = ['-o', 'ConnectionAttempts=3']
+    if ssh_builder is not None:
+        args=ssh_builder(args)
     check_ports()
     print('Pi MQTT 관제 · 실물 통합    ' if live else 'Pi MQTT 관제 · 조회 전용    ', args[-1], flush=True)
     print('처음 연결하면 기존 MobaXterm 터미널에서 아래 명령으로 장비 지문을 확인하세요.')
     print('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')
     print('ED25519 지문이 일치할 때만 yes를 입력하세요. 비밀번호는 이 창에서만 입력하세요.', flush=True)
     server = None
-    tunnel = subprocess.Popen(args)
+    tunnel = subprocess.Popen(args, env=ssh_env) if ssh_env is not None else subprocess.Popen(args)
     try:
         while not listening(tunnel.pid, TUNNEL):
             if tunnel.poll() is not None:
                 raise RuntimeError('SSH 연결에 실패했습니다. 장비 주소와 로그인 상태를 확인하세요.')
             time.sleep(0.6)
         print('SSH 연결됨 · MQTT 구독 확인 중', flush=True)
-        env = observation_env()
         if live:
             settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
-            config = os.getenv('AGV_LIVE_CONFIG') or settings.get('AGV_LIVE_CONFIG')
+            config = OBSERVER_CONFIG if risk_slot is not None else (
+                os.getenv('AGV_LIVE_CONFIG') or settings.get('AGV_LIVE_CONFIG'))
             if not config or not (ROOT / config).is_file():
                 raise ValueError('실물 관제용 AGV_LIVE_CONFIG 파일을 설정하세요.')
             env['AGV_LIVE_CONFIG'] = str((ROOT / config).resolve())
@@ -142,6 +167,8 @@ def run(live=False, *, on_ready=None):
         print(url, '  이 창을 유지하세요. 종료는 Ctrl+C', flush=True)
         if on_ready:
             on_ready()
+            if return_after_ready:
+                return
         while tunnel.poll() is None and server.poll() is None:
             time.sleep(0.5)
         raise RuntimeError('SSH 또는 관제 서버가 종료되었습니다. 연결 상태를 확인하고 다시 실행하세요.')

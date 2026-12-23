@@ -11,7 +11,7 @@ import logging
 from server.allocation_store import AllocationStore, AllocationConflict
 from server.field_map_planner import validate_field_route
 from server.field_robot_contract import validate_field_robot_order
-from server.route_occurrence import plan_occurrence_segment, occurrence_clearance
+from server.route_occurrence import plan_occurrence_segment, plan_patch_segment, occurrence_clearance
 
 
 def _json(value):
@@ -23,6 +23,7 @@ class LiveRouteStore(AllocationStore):
     def __init__(self, path, map_data, *, operation_logs=None):
         super().__init__(path)
         self.operation_logs = operation_logs
+        self._moving_order = {}
         self.map = map_data
         self.map_ref = '{}@v{}'.format(map_data['map_id'], map_data['version'])
         self.fingerprint = hashlib.sha256(_json(map_data).encode('ascii')).hexdigest()
@@ -118,17 +119,24 @@ class LiveRouteStore(AllocationStore):
                                  nodes=route.nodes, edge_ids=route.edge_ids)
         except ValueError as exc:
             raise AllocationConflict('physical route direction evidence is inconsistent') from exc
-        segment = plan_occurrence_segment(self.map, nodes, 0)
+        if phase == 'move':
+            if action != {'type': 'none'}:
+                raise AllocationConflict('patch transit cannot carry a shelf action')
+            try:
+                segment = plan_patch_segment(self.map, nodes)
+            except ValueError as exc:
+                raise AllocationConflict('invalid mainline release or spur exit') from exc
+        else:
+            segment = plan_occurrence_segment(self.map, nodes, 0)
         if segment.released_until != nodes[-1]:
             raise AllocationConflict('live route requires one complete reserved leg')
         order = dict(order_id=order_id, seq=1, map_id=self.map_ref, nodes=nodes,
                      released_until=nodes[-1], action_at_end=action)
         validate_field_robot_order(order)
-        parked = self.idle().get(robot)
-        if (parked is None or parked['session'] != session or parked['node'] != nodes[0]
-                or parked['incoming'] != route.incoming_edge):
-            raise AllocationConflict('live route does not originate at confirmed idle position')
         with self._write() as db:
+            parked = db.execute('SELECT session,node,incoming FROM live_idle WHERE robot=?', (robot,)).fetchone()
+            if parked != (session, nodes[0], route.incoming_edge):
+                raise AllocationConflict('live route does not originate at confirmed idle position')
             if db.execute("SELECT 1 FROM live_legs WHERE robot=? AND state!='finished'", (robot,)).fetchone():
                 raise AllocationConflict('robot already owns an unfinished route')
             db.execute('INSERT INTO live_legs VALUES (?,?,?,?,?,?,?,?,?,?,?)',
@@ -245,11 +253,51 @@ class LiveRouteStore(AllocationStore):
                               (leg['robot'], leg['session'], kind)).fetchall()
         return [p for row in rows if (p := json.loads(row[0])).get('order_id') == leg['order_id']]
 
+    def note_movement(self, leg, state):
+        """Log one fresh, correlated progress report, never an inferred arrival.
+
+        LiveRuntime checks connection generation and sample freshness. A
+        publication, in-place pivot or unchanging starting pose is not travel.
+        """
+        if not self.operation_logs or leg['phase'] != 'move' or leg['state'] != 'published':
+            return
+        order_id, robot = leg['order_id'], leg['robot']
+        if self._moving_order.get(robot) == order_id:
+            return
+        nodes = leg['order']['nodes']
+        last, nxt, progress = state.get('last_node'), state.get('next_node'), state.get('progress')
+        if (state.get('status') != 'MOVING' or state.get('order_id') != order_id
+                or state.get('robot_session') != leg['session'] or state.get('map_id') != self.map_ref
+                or state.get('robot_id', robot) != robot or state.get('released_until') != nodes[-1]
+                or type(state.get('seq')) is not int or state['seq'] != 1
+                or any(state.get(k) is not None for k in ('error', 'rejected', 'task', 'carrying'))
+                or state.get('edge') != [last, nxt] or (last, nxt) not in zip(nodes, nodes[1:])
+                or type(progress) not in (float, int) or not 0 <= progress <= 1
+                or (last == nodes[0] and progress == 0)):
+            return
+        try:
+            with self._write() as db:
+                current = db.execute('SELECT state,phase,robot,session,generation,route FROM live_legs '
+                                     'WHERE order_id=?', (order_id,)).fetchone()
+                if current != ('published', 'move', robot, leg['session'], leg['generation'], _json(leg['order'])):
+                    return
+                self.operation_logs.record_movement(db, order_id, robot, nodes[-1])
+            self._moving_order[robot] = order_id
+        except Exception:
+            logging.getLogger(__name__).exception('Could not project movement for %s', order_id)
+
     def valid_clearance(self, leg, event):
         order = leg['order']
         try:
             resources = [tuple(x) for x in event['cleared_resources']]
-            expected = occurrence_clearance(self.map, order['nodes'], 0)
+            if leg['phase'] == 'move':
+                segment = plan_patch_segment(self.map, order['nodes'])
+                if (order['action_at_end'] != {'type': 'none'} or segment.resources != leg['resources']
+                        or segment.released_until != order['released_until']):
+                    return False
+                expected = set(segment.resources) - {('node', segment.released_until)}
+            else:
+                expected = occurrence_clearance(self.map, order['nodes'], 0)
             return (event.get('type') == 'rear_clear' and event.get('robot_session') == leg['session']
                     and event.get('order_id') == leg['order_id'] and event.get('map_id') == self.map_ref
                     and type(event.get('seq')) is int and event['seq'] == 1
@@ -265,6 +313,15 @@ class LiveRouteStore(AllocationStore):
         order = leg['order']
         action = order['action_at_end']
         expected = action['product_type'] if action['type'] == 'pick' else None
+        if leg['phase'] == 'move':
+            pose = state.get('pose')
+            destination = next((n for n in self.map['nodes'] if n['id'] == order['released_until']), None)
+            if (destination is None or not {'task', 'carrying', 'edge', 'next_node', 'error', 'rejected'} <= state.keys()
+                    or state.get('robot_id', leg['robot']) != leg['robot'] or state.get('rejected') is not None
+                    or state.get('progress') is not None
+                    or pose is not None and (not isinstance(pose, dict) or pose.get('src') != 'node'
+                                             or [pose.get('x'), pose.get('y')] != destination['pos'])):
+                raise AllocationConflict('inconsistent stopped patch report')
         if action['type'] == 'none':
             shelf_action_matches = result is None
         else:
@@ -297,20 +354,21 @@ class LiveRouteStore(AllocationStore):
             outbox = db.execute('SELECT state,payload FROM allocation_outbox WHERE task_id=?', (order_id,)).fetchone()
             actual = set(db.execute('SELECT kind,resource_id FROM allocation_occupancy WHERE task_id=?',
                                     (order_id,)).fetchall())
-            current = db.execute('SELECT state,route,resources,robot,session,generation,incoming FROM live_legs '
+            current = db.execute('SELECT state,route,resources,robot,session,generation,incoming,phase FROM live_legs '
                                  'WHERE order_id=?', (order_id,)).fetchone()
             if (outbox is None or outbox[0] != 'acked' or json.loads(outbox[1]) != leg['order']
                     or actual != set(leg['resources']) or current is None or current[0] != 'published'
                     or json.loads(current[1]) != leg['order'] or _json(leg['resources']) != current[2]
-                    or current[3:] != (leg['robot'], leg['session'], leg['generation'], leg['incoming'])
+                    or current[3:] != (leg['robot'], leg['session'], leg['generation'], leg['incoming'], leg['phase'])
                     or db.execute('SELECT status FROM tasks WHERE task_id=?', (order_id,)).fetchone() != ('ASSIGNED',)):
                 raise AllocationConflict('live order and reserved route disagree')
             end = leg['order']['released_until']
             # The durable parked node takes over the full route's final node.
-            db.execute('UPDATE live_idle SET node=?,incoming=?,last_order=? WHERE robot=? AND session=?',
-                       (end, leg['incoming'], order_id, leg['robot'], leg['session']))
-            row = db.execute('SELECT node,last_order FROM live_idle WHERE robot=?', (leg['robot'],)).fetchone()
-            if row != (end, order_id):
+            updated = db.execute('UPDATE live_idle SET node=?,incoming=?,last_order=? '
+                                 'WHERE robot=? AND session=? AND node=?',
+                                 (end, leg['incoming'], order_id, leg['robot'], leg['session'],
+                                  leg['order']['nodes'][0]))
+            if updated.rowcount != 1:
                 raise AllocationConflict('live idle ownership changed')
             db.execute('DELETE FROM allocation_occupancy WHERE task_id=?', (order_id,))
             db.execute('DELETE FROM allocation_outbox WHERE task_id=?', (order_id,))

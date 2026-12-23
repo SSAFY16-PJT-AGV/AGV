@@ -2,6 +2,7 @@
 import time
 
 TOPIC = 'vision/markers/N02'
+SHELVES = TOPIC + '/shelves'
 SLOTS = (5, 6, 7, 8)
 PRODUCTS = (30, 31, 32, 33)
 TTL = 3.0
@@ -64,8 +65,21 @@ class Camera:
 
     def reset(self):
         self.ready = False
+        self.shelves_ready = False
         self.frame = empty('waiting')
         self.deadline = None
+
+    def update_shelves(self, data):
+        """Join only the matching product frame. Never infer slot occupancy."""
+        if (not isinstance(data, dict) or set(data) != {'captured_at', 'online', 'ids'}
+                or data['online'] is not True
+                or not _valid_number(data['captured_at'], 10**11)
+                or not isinstance(data['ids'], list) or len(data['ids']) > 64
+                or not all(type(i) is int and 1 <= i <= 24 for i in data['ids'])):
+            raise ValueError('bad shelf marker observation')
+        if (self.shelves_ready and self.snapshot().get('mode') == 'products'
+                and self.frame['captured_at'] == data['captured_at']):
+            self.frame['shelf_marker_ids'] = sorted(data['ids'])
 
     def update(self, data):
         frame = parse(data)

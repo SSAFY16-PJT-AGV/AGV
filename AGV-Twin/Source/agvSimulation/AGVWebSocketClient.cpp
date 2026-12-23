@@ -12,6 +12,7 @@
 #include "TimerManager.h"
 #include "Engine/World.h"
 #include "Private/AGVLocalEndpoint.h"
+#include "Private/AGVCargoSnapshot.h"
 
 namespace
 {
@@ -580,7 +581,8 @@ void AAGVWebSocketClient::HandleMessage(
         const bool bHasYaw =
             (*DataObject)->TryGetNumberField(TEXT("yaw"), Yaw) && FMath::IsFinite(Yaw);
 
-        if (bHasX && bHasY && FMath::IsFinite(X) && FMath::IsFinite(Y))
+        const bool bHasCoordinates = bHasX && bHasY && FMath::IsFinite(X) && FMath::IsFinite(Y);
+        if (bHasCoordinates)
         {
             // Retain the actor rotation without reporting it as a measured heading.
             Robot->UpdateExternalPose(static_cast<float>(X), static_cast<float>(Y),
@@ -596,6 +598,31 @@ void AAGVWebSocketClient::HandleMessage(
             if (RiskMap) RiskMap->RobotPoses.Remove(AGVId);
             if (!CurrentNode.IsEmpty()) Robot->UpdateExternalPosition(CurrentNode);
             else Robot->InvalidateExternalObservation();
+        }
+
+        if ((*DataObject)->HasField(TEXT("carrying_confirmed")) && AGVLocal::IsLiveInventory())
+        {
+            EProductType ProductType = EProductType::Milk;
+            const bool bLivePose = bHasValidity && bPositionValid && bHasCoordinates && Robot->HasLivePose() &&
+                (Status == TEXT("idle") || Status == TEXT("moving") ||
+                 Status == TEXT("waiting") || Status == TEXT("working"));
+            switch (AGVCargoSnapshot::Read(**DataObject, bLivePose, ProductType))
+            {
+            case AGVCargoSnapshot::EUpdate::Restore:
+                if (!Robot->RestoreExternalCargo(ProductType))
+                {
+                    UE_LOG(LogTemp, Warning, TEXT("[Cargo] Cannot restore confirmed product: AGV=%s"), *AGVId);
+                }
+                break;
+            case AGVCargoSnapshot::EUpdate::Clear:
+                Robot->ClearExternalCargo();
+                break;
+            case AGVCargoSnapshot::EUpdate::Hide:
+                Robot->HideExternalCargo();
+                break;
+            case AGVCargoSnapshot::EUpdate::Ignore:
+                break;
+            }
         }
 
         return;
@@ -722,6 +749,20 @@ void AAGVWebSocketClient::HandleMessage(
         {
             FString ShelfId;
             double SlotIndexNumber = -1.0;
+
+            // A live place must not move a different cached product onto the shelf.
+            // Missing cargo is reconciled by the following shelf.inventory snapshot.
+            if (AGVLocal::IsLiveInventory() && (*DataObject)->HasField(TEXT("product_type")))
+            {
+                FString Name;
+                EProductType Expected;
+                if (!(*DataObject)->TryGetStringField(TEXT("product_type"), Name) ||
+                    !TryParseProductType(Name, Expected) || !Robot->HasAttachedCargo(Expected))
+                {
+                    UE_LOG(LogTemp, Warning, TEXT("[Cargo] Place awaiting inventory: AGV=%s"), *AGVId);
+                    return;
+                }
+            }
 
             if (!(*DataObject)->TryGetStringField(
                 TEXT("shelf_id"), ShelfId) ||

@@ -1,4 +1,5 @@
 """The Pi observer must never inherit dispatch or simulation settings."""
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -7,6 +8,35 @@ from server.tools import pi_control
 
 
 class PiControlTests(unittest.TestCase):
+    def test_slot_two_requires_an_explicit_request_and_a_registered_jetson(self):
+        settings = dict(JETSON_02_SSH_TARGET='unit@jetson.test', AGV_JETSON_02='jetson.two')
+        inherited = dict(AGV_RISK_SLOT='02', AGV_RISK_PHYSICAL='1', AGV_RISK_SENSOR='1',
+                         AGV_TRANSIT_FOLDER='old-session', AGV_LIVE_CONFIG='dispatch.json')
+        with patch.object(pi_control, 'dotenv_values', return_value=settings), patch.dict(
+                os.environ, inherited, clear=True):
+            self.assertNotIn('AGV_RISK_PHYSICAL', pi_control.observation_env())
+            env = pi_control.observation_env(risk_slot='02')
+            self.assertEqual((env['AGV_RISK_PHYSICAL'], env['AGV_RISK_SLOT']), ('1', '02'))
+            self.assertEqual(env['AGV_JETSON_02'], 'jetson.two')
+            for name in ('AGV_RISK_SENSOR', 'JETSON_02_SSH_TARGET', 'AGV_TRANSIT_FOLDER', 'AGV_LIVE_CONFIG'):
+                self.assertNotIn(name, env)
+            for slot in ('01', '03', ''):
+                with self.assertRaises(ValueError):
+                    pi_control.observation_env(risk_slot=slot)
+            with self.assertRaises(ValueError):
+                pi_control.run(live=False, risk_slot='02')
+
+    def test_slot_two_rejects_an_unsafe_monitor_config_before_opening_anything(self):
+        spec = dict(dispatch_enabled=False, auto_observe=False, robots={})
+        settings = dict(JETSON_02_SSH_TARGET='unit@jetson.test')
+        with patch.object(pi_control, 'dotenv_values', return_value=settings), \
+                patch.object(pi_control.Path, 'read_text') as read, patch.object(pi_control, 'ssh_args') as ssh:
+            for change in (dict(dispatch_enabled=True), dict(auto_observe=True), dict(robots={'physical-2': {}})):
+                read.return_value = json.dumps(dict(spec, **change))
+                with self.assertRaisesRegex(ValueError, '관측 전용'):
+                    pi_control.run(live=True, risk_slot='02')
+            ssh.assert_not_called()
+
     def test_camera_relay_forwards_only_loopback_and_rejects_other_services(self):
         from server.tools.n02_relay import command
         settings = dict(PI_SSH_TARGET='pi@unit.test', PI_MQTT_PORT='1883')

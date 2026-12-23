@@ -80,6 +80,19 @@ def _strings_are_utf8(value):
     return True
 
 
+def physical_risk_robot() -> str | None:
+    """Resolve the single opted-in ultrasonic source before subscribing."""
+    if os.getenv('AGV_RISK_PHYSICAL') != '1':
+        return None
+    slot = os.getenv('AGV_RISK_SLOT', '01')
+    if slot not in ('01', '02'):
+        raise ValueError('AGV_RISK_SLOT must be 01 or 02')
+    targets = [robot for robot, agv in robot_mapping().items() if agv == 'AGV_' + slot]
+    if len(targets) != 1 or not targets[0]:
+        raise ValueError('Expected exactly one physical Jetson for AGV_' + slot)
+    return targets[0]
+
+
 class MqttService:
     """Background MQTT receiver; snapshots are copies protected by a lock."""
 
@@ -106,9 +119,10 @@ class MqttService:
         self._twin_revisions = {}
         self._twin_received_at = {}
         # Physical mode always narrows the subscription, even if a demo flag is left set.
-        self._risk_robot = next(iter(robot_mapping())) if os.getenv('AGV_RISK_PHYSICAL') == '1' else None
+        self._risk_robot = physical_risk_robot()
         self._risk_enabled = self._risk_robot is not None or os.getenv('AGV_RISK_SENSOR') == '1'
         self._vision = n02_vision.Camera() if os.getenv('AGV_N02_CAMERA') == '1' else None
+        self._shelf_markers = self._vision is not None and os.getenv('AGV_N02_SHELVES') == '1'
         self._tracking = JetsonTracking() if os.getenv('AGV_MAP_TRACKING') == '1' else None
         self._risk = {}
         self._risk_filters = {}
@@ -239,6 +253,8 @@ class MqttService:
                 # Keep optional camera reports independent of the required vehicle grants.
                 if self._vision:
                     topics.append((n02_vision.TOPIC, 1))
+                    if self._shelf_markers:
+                        topics.append((n02_vision.SHELVES, 1))
                 if self._tracking and self._tracking.passive:
                     topics.append(('vision/jetson/+/patch', 0))
                 result, mid = client.subscribe(topics)
@@ -258,12 +274,15 @@ class MqttService:
             self._pending_mid = None
             required = len(self._subscription_qos)
             passive = self._tracking is not None and self._tracking.passive
-            complete = len(reason_codes) == required + int(self._vision is not None) + int(passive)
+            complete = len(reason_codes) == (required + int(self._vision is not None)
+                                             + int(self._shelf_markers) + int(passive))
             self._ready = complete and all(
                 not code.is_failure and (not self._physical or getattr(code, 'value', None) == qos)
                 for code, qos in zip(reason_codes, self._subscription_qos))
             if self._vision:
                 self._vision.ready = complete and not reason_codes[required].is_failure
+                self._vision.shelves_ready = (self._vision.ready and self._shelf_markers
+                                              and not reason_codes[required + 1].is_failure)
             if passive:
                 self._tracking.patch_ready = complete and not reason_codes[-1].is_failure
             if not self._ready:
@@ -275,6 +294,11 @@ class MqttService:
             if self._tracking:
                 camera = camera or n02_vision.empty('disconnected')
                 camera['tracking'] = self._tracking.snapshot(self._connected and self._ready)
+                if (os.getenv('AGV_FIELD02_DISPLAY')=='1' and self._tracking.passive
+                        and self._tracking.robots.get('physical-2')=='AGV_02'
+                        and os.getenv('AGV_RISK_SLOT')=='02' and not os.getenv('AGV_SIM_CONFIG')):
+                    from server.trial_tracking import overlay
+                    camera['tracking']=overlay(camera['tracking'], self._tracking.layout)
             return camera
 
     def _invalid_observation(self, parts, message, category):
@@ -284,6 +308,19 @@ class MqttService:
             self._diagnostic_drop(category)
 
     def _on_message(self, client, userdata, message):
+        if self._shelf_markers and message.topic == n02_vision.SHELVES:
+            with self._lock:
+                if message.retain or not self._connected or not self._vision.shelves_ready:
+                    return
+                try:
+                    if len(message.payload) > 2048:
+                        raise ValueError('oversized shelf marker observation')
+                    self._vision.update_shelves(json.loads(message.payload.decode('utf-8'),
+                        object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant,
+                        parse_float=_finite_float))
+                except (ValueError, RecursionError, OverflowError):
+                    self._vision.frame.pop('shelf_marker_ids', None)
+            return
         if self._vision and message.topic == n02_vision.TOPIC:
             with self._lock:
                 if message.retain or not self._connected or not self._vision.ready:

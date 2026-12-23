@@ -1,7 +1,7 @@
 """Physical distance observations using only a fake MQTT client."""
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from server.mqtt_client import MqttService
 from server.tests.test_mqtt_client import FakeClient, message, reason
@@ -45,6 +45,57 @@ class PhysicalRiskTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.connect(AGV_RISK_PHYSICAL='1', AGV_JETSON_01=name)
         self.assertEqual(self.client.subscriptions, [])
+
+    def test_one_click_keeps_async_reconnect_and_default_slot(self):
+        os.environ.update(AGV_RISK_PHYSICAL='1', AGV_FIELD_SESSION='1')
+        self.client.connect_async = Mock()
+        self.client.reconnect_delay_set = Mock()
+        self.service = MqttService('127.0.0.1', 11883, client=self.client).start()
+        self.addCleanup(self.service.stop)
+        self.client.reconnect_delay_set.assert_called_once_with(1, 5)
+        self.client.connect_async.assert_called_once_with('127.0.0.1', 11883, keepalive=15)
+        for distance in ('10', '30'):
+            self.client.on_connect(self.client, None, None, reason(), None)
+            topics = self.client.subscriptions[-1]
+            self.assertEqual(topics[2:], [('agv/physical-1/risk_sensor', 0)])
+            self.client.on_subscribe(self.client, None, 17, [reason() for _ in topics], None)
+            self.assertEqual(self.send(value=distance)['distance'], float(distance))
+            self.client.on_disconnect(self.client, None, None, reason(), None)
+            self.assertIsNone(self.service.risk_observation('physical-1'))
+
+    def test_slot_two_requires_opt_in_and_uses_only_its_mapped_topic(self):
+        self.assertEqual(len(self.connect(AGV_RISK_SLOT='02')), 2)
+        self.assertIsNone(self.send('physical-2'))
+        topics = self.connect(AGV_RISK_PHYSICAL='1', AGV_RISK_SENSOR='1', AGV_JETSON_02='jetson.two')
+        self.assertEqual(topics[2:], [('agv/jetson.two/risk_sensor', 0)])
+        for robot in ('physical-1', 'physical-2', 'sim-r1', 'jetson.two/sub'):
+            self.assertIsNone(self.send(robot))
+        self.assertIsNone(self.send('jetson.two', retained=True))
+        self.assertEqual(self.send('jetson.two')['distance'], 12.3)
+        self.assertEqual(self.service.snapshot()['robots'], {})
+        self.client.on_disconnect(self.client, None, None, reason(), None)
+        self.assertIsNone(self.send('jetson.two'))
+
+    def test_invalid_slot_or_mapping_never_falls_back_to_a_wildcard(self):
+        for slot in ('', '2', ' 02', '03', '+', '#'):
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                self.connect(AGV_RISK_PHYSICAL='1', AGV_RISK_SLOT=slot, AGV_RISK_SENSOR='1')
+        for name in ('physical-1', 'other/id', 'sim-r1', '+', ''):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.connect(AGV_RISK_PHYSICAL='1', AGV_RISK_SLOT='02', AGV_JETSON_02=name)
+        for mapping in ({'one': 'AGV_01'}, {'one': 'AGV_02', 'two': 'AGV_02'}):
+            with patch('server.mqtt_client.robot_mapping', return_value=mapping), self.assertRaises(ValueError):
+                self.connect(AGV_RISK_PHYSICAL='1', AGV_RISK_SLOT='02')
+        self.assertEqual(self.client.subscriptions, [])
+
+    def test_denied_slot_two_subscription_never_accepts_distances(self):
+        self.connect(AGV_RISK_PHYSICAL='1', AGV_RISK_SLOT='02')
+        self.client.on_connect(self.client, None, None, reason(), None)
+        self.assertIsNone(self.send('physical-2'))
+        codes = [reason(), reason(), reason(failure=True)]
+        self.client.on_subscribe(self.client, None, 17, codes, None)
+        self.assertFalse(self.service.snapshot()['ready'])
+        self.assertIsNone(self.send('physical-2'))
 
     def test_filter_retained_reset_and_disconnect(self):
         self.assertEqual(self.connect(AGV_RISK_PHYSICAL='1')[2:], [('agv/physical-1/risk_sensor', 0)])

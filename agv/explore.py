@@ -254,6 +254,8 @@ def _start_link(a, cfg, nav, nmap, runner, logger, controller=None):
                         st["keepalive"])
         link.start()
         tasks = _make_tasks(a, cfg, rid, note, controller=controller) if getattr(a, "tasks", False) else None
+        if tasks is not None and rid in ("physical-1", "physical-2"):
+            from .link.attended import AttendedController as LinkController
         ctl = LinkController(link, nav, nmap.raw, start_node=a.start, waiting=lc.get("waiting", "zones"),
                              state_hz=lc.get("state_hz", 5.0), link_loss_s=lc.get("link_loss_s", 1.0),
                              resume_after_reconnect=bool(lc.get("resume_after_reconnect", False)),

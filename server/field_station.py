@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import tempfile
 import threading
 import time
 
@@ -14,11 +15,15 @@ from server.charge_trip import ChargeMission, ChargeService, plan_trip
 from server.empty_trip import make_app
 
 
+# One supervised inward departure, followed by a single empty mainline release.
+D08_ROUTE = ('D08', 'N08', 'N06', 'J06', 'J07', 'N03')
+
+
 class FieldStation(ChargeService):
     persistent = True
 
-    def __init__(self, folder, session, *, choose=False):
-        super().__init__(folder, session)
+    def __init__(self, folder, session, *, choose=False, slot='01'):
+        super().__init__(folder, session, slot=slot)
         self.choose = choose
         self.defaults = self.m.targets
         if choose:
@@ -31,24 +36,78 @@ class FieldStation(ChargeService):
     def operator_stop(self):
         self.request_hold('operator stop')
 
-    def _reset(self):
+    def _reset(self, *, select_journal=False):
         # A new session cannot accept reports, proofs or orders from the old one.
         if self.m.online or not self.link:
             raise ValueError('reset requires an offline receiver and connected broker')
-        new = ChargeMission(secrets.token_hex(8), None if self.choose else self.defaults)
+        new = ChargeMission(secrets.token_hex(8), None if self.choose else self.defaults, slot=self.m.slot)
         if self.choose:
             new.targets = new.remaining = []
         else:
             new.command = self.m.command
         directory = self.folder / new.session
-        directory.mkdir()
+        if new.session in (self.m.session, getattr(self, 'config', {}).get('session')):
+            raise ValueError('order session collision')
+        directory.mkdir(mode=0o700)
+        if select_journal:
+            # Operator readiness uses the original station identity and a
+            # fresh order journal. Commit the pointer before retiring anything.
+            pending = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=self.folder, mode='w', encoding='ascii',
+                                                  delete=False) as stream:
+                    pending = Path(stream.name)
+                    json.dump(dict(previous=self.config['session'], session=new.session), stream)
+                os.replace(pending, self.folder / 'west-session.json')
+            except OSError:
+                if pending is not None:
+                    pending.unlink(missing_ok=True)
+                directory.rmdir()
+                raise
         if self.m.device:
             self.retired.add(self.m.device)
         self.m, self.order_folder, self.started = new, directory, None
+        self.last_phase = None
         return {'phase':new.phase}
 
+    def next_mission(self, previous_session, *, confirmed, stop_commanded):
+        """Rotate a completed physical-2 order, never its broker or safety key.
+
+        The web bridge must match the prior stop result to its receiver trial.
+        A new mission starts offline and requires its own fresh position report.
+        """
+        with self.lock:
+            m, cfg = self.m, getattr(self, 'config', {})
+            if (confirmed is not True or stop_commanded is not True
+                    or previous_session != m.session or not self.running
+                    or self.shutdown_requested.is_set() or not self.choose
+                    or m.slot != '02' or cfg.get('slot') != '02' or cfg.get('robot_id') != 'physical-2'
+                    or cfg.get('editor_port') != 8790 or 'stops' in cfg or not cfg.get('session')
+                    or not m.sent or not m.device or m.online or not self.link
+                    or m.phase not in ('PARKED', 'RECOVERY', 'FAILED', 'ABORT')
+                    or (m.order or {}).get('order_id') != previous_session+'-transit'
+                    or any(p.exists() or p.is_symlink()
+                           for p in (self.folder / 'STOP', self.order_folder / 'STOP'))):
+                raise ValueError('previous order must be stopped and confirmed offline')
+            pointer = self.folder / 'west-session.json'
+            config = self.folder / 'session.json'
+            if (self.folder.resolve(strict=True) != self.folder
+                    or self.order_folder.resolve(strict=True) != self.order_folder
+                    or config.is_symlink() or config.stat().st_size > 4096
+                    or cfg != json.loads(config.read_bytes()) or pointer.is_symlink()):
+                raise ValueError('station binding changed')
+            original = cfg['session']
+            if previous_session == original:
+                if self.order_folder != self.folder or pointer.exists():
+                    raise ValueError('unexpected order journal')
+            elif (self.order_folder != self.folder / previous_session or pointer.stat().st_size > 4096
+                  or json.loads(pointer.read_bytes()) != dict(previous=original, session=previous_session)):
+                raise ValueError('stale order journal')
+            self._reset(select_journal=True)
+            return self.m.session
+
     def _record(self, kind, data, now, accepted):
-        row = self.m.frame(now)['robots'][0]
+        row = self.m.frame(now)['robots'][self.m.robot_index]
         record = dict(received=now, wall=time.time(), kind=kind, data=data,
                       phase=self.m.phase, accepted=accepted, age=row['age'], link=row['link'],
                       status=row['status'], row=row, server_reason=self.m.reason)
@@ -105,7 +164,15 @@ class FieldStation(ChargeService):
             if not m.sent:
                 if len(cmd) != 2 or m.phase != 'READY' or s['obs_id'] != 0:
                     raise ValueError('fresh start required')
+                inward = m.slot == '02' and m.origin and m.origin[0] == 'D08'
+                if inward and (cmd[1] != D08_ROUTE[-1] or m.origin[1] != m.map.entry_at('D08')['id']
+                               or s.get('last_node') != 'D08' or 'dir' not in s or s['dir'] is not None
+                               or (s.get('pose') or {}).get('src') != 'start'):
+                    raise ValueError('D08 requires an inward start and the N03 release')
                 m.prepare([cmd[1]])
+                if inward and (len(m.orders) != 1 or tuple(m.order['nodes']) != D08_ROUTE
+                               or m.order['released_until'] != 'N03' or m.order['action_at_end'] != {'type':'none'}):
+                    raise ValueError('unexpected D08 release')
                 m.command = '이동'
                 return self._first('이동', now)
             if m.phase != 'PARKED' or len(cmd) != 3 or cmd[2] != m.order['order_id']:

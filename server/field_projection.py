@@ -57,6 +57,32 @@ def field_view(station):
     return dict(phase=phase, tracking=tracking, robots=robots, manual_drive_enabled=supervised)
 
 
+def attended_view(runtime, snapshot, camera):
+    mqtt = snapshot['mqtt']
+    linked = bool(mqtt.get('connected') and mqtt.get('ready'))
+    positions, robots = [], []
+    now = runtime.clock()
+    for robot, spec in runtime.robots.items():
+        state = snapshot['robots'].get(robot) or {}
+        name = spec['twin_id']
+        age = now - state['ts'] if state else None
+        fresh = linked and age is not None and -.25 <= age < TTL
+        pose = None
+        if fresh:
+            sample = dict(state, status='WAITING') if state.get('status') == 'WORKING' else state
+            pose = runtime.twin.layout.project(sample)
+            if pose:
+                pose.update(robot_id=robot, agv_id=name, captured_at=state['ts'],
+                            vehicle_status=state['status'].lower())
+                positions.append(pose)
+        robots.append(dict(id=robot, twin=name, fresh=fresh, age=age, position=pose,
+                           state={k: state.get(k) for k in ('status','last_node','battery')} if fresh else {}))
+    tracking = dict(map_id=MAP_ID, robots=positions, patch_readers=[],
+                    state='live' if positions else 'waiting' if linked else 'disconnected')
+    return dict(robots=robots, connected=linked, ready=linked, enabled=False,
+                vision=dict(camera or {}, tracking=tracking))
+
+
 def live_snapshot(runtime, field):
     snapshot = runtime.snapshot()
     if field is not None:

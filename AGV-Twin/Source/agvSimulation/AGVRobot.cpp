@@ -165,6 +165,7 @@ void AAGVRobot::Tick(float DeltaTime)
                 bServerPositionValid = false;
                 bServerBatteryKnown = false;
                 ServerStatus = TEXT("stale");
+                HideExternalCargo();
 
                 // 오래된 목표를 향한 이동 중단
                 bExternalRotating = false;
@@ -739,6 +740,12 @@ bool AAGVRobot::ApplyExternalPlaceSuccess(
             SlotIndex
         );
 
+    // A pending observation may have hidden this object before the place result.
+    if (bPlaced && HeldActor->IsHidden() && AGVLocal::IsLiveInventory())
+    {
+        HeldActor->SetActorHiddenInGame(false);
+    }
+
     if (!bPlaced)
     {
         UE_LOG(LogTemp, Warning,
@@ -775,7 +782,7 @@ bool AAGVRobot::CanGrabObject() const
 
 bool AAGVRobot::IsHoldingObject() const
 {
-    return IsValid(HeldActor);
+    return IsValid(HeldActor) && !HeldActor->IsHidden();
 }
 
 void AAGVRobot::UpdatePlacementPreview()
@@ -789,7 +796,7 @@ void AAGVRobot::UpdatePlacementPreview()
     }
 
     // 상품을 들고 있지 않으면 미리보기 불필요
-    if (!IsValid(HeldActor) ||
+    if (!IsHoldingObject() ||
         !IsValid(PlacementPreview) ||
         !Camera ||
         !GetWorld())
@@ -1176,6 +1183,7 @@ void AAGVRobot::InvalidateExternalObservation()
     {
         return;
     }
+    HideExternalCargo();
     bServerPositionValid = false;
     bExternalDataReceived = false;
     bExternalDataStale = true;
@@ -1341,7 +1349,8 @@ void AAGVRobot::UpdateExternalInterpolation(float DeltaTime)
     const FRotator CurrentRotation = GetActorRotation();
 
     // 위치 추종 속도
-    constexpr float PositionInterpSpeed = 15.0f;
+    // Slow visual convergence only. Keep telemetry timeouts and yaw on real time.
+    constexpr float PositionInterpSpeed = (15.0f * 0.60f) / 1.5f;
 
     // 회전 추종 속도
     constexpr float RotationInterpSpeed = 15.0f;
@@ -1617,6 +1626,7 @@ void AAGVRobot::DrawPlannedRoute() const
 
 void AAGVRobot::ResetExternalPoseInitialization()
 {
+    HideExternalCargo();
     bServerPositionValid = false;
     bExternalDataReceived = false;
     bExternalDataStale = true;

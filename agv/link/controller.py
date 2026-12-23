@@ -27,6 +27,7 @@ import math
 import time
 import uuid
 
+from ..nav.navigator import _ConfirmedN06
 from .geometry import MapGeometry
 from .observations import RouteObservations
 from .orders import OrderBook, OrderRejected
@@ -82,6 +83,18 @@ class LinkController(object):
         self._route_hold = False
         self._observe_route = (self.tasks is None and self._reconcile is None
                                and callable(getattr(self.link, "publish_observation", None)))
+        self._confirmed_start = isinstance(nav, _ConfirmedN06)
+        if self._confirmed_start:
+            nav._check_start()
+            entry = nav.confirmed_start_edge
+            heading = self.geom.heading_at_end(entry)
+            if (nav._controller is not None or getattr(link, "robot_id", None) != "physical-2"
+                    or start_node != "N06" or raw_map != nav.m.raw
+                    or self.geom.nodes.get("N06") != (1493., 868.)
+                    or heading is None or (entry, round(heading, 1)) not in (("E7~r", -.6), ("E6", -178.9))
+                    or not self._observe_route or resume_after_reconnect):
+                raise ValueError("confirmed start requires one physical-2 N06 empty-trip controller")
+            nav._controller = self
         if self._observe_route and callable(getattr(link, "enable_route_hold", None)):
             link.enable_route_hold()
 
@@ -94,6 +107,9 @@ class LinkController(object):
     # ---------- 연결 ----------
     def attach(self, runner):
         """runner를 만든 직후 부른다. 첫 주문까지 서 있게 한다."""
+        if self._confirmed_start and (self.runner is not None or runner.ex is not self.nav
+                                      or not runner._record_turns):
+            raise ValueError("confirmed start requires a fresh physical-2 drive runner")
         self.runner = runner
         runner.hold("wait_order")
         self._note("link_wait_order", start=self.start_node, map=self.book.map_ref, session=self.session)
@@ -211,8 +227,31 @@ class LinkController(object):
             self._last_status = st["status"]
         return st
 
+    def _confirmed_here(self):
+        """No fallback to an ordinary pre-patch start after loss of proof."""
+        r, link = self.runner, self.link
+        try:
+            self.nav._check_start()
+            if (self.error or self._strict_disconnect_latched or self._route_hold
+                    or link.robot_id != "physical-2" or self.nav._controller is not self
+                    or getattr(link, "disconnect_pending", lambda: False)()
+                    or (not link.connected and link.ever_connected)
+                    or (r is not None and (r.ex is not self.nav or r.finished or r.state != "hold"
+                        or r.hold_reason != "wait_order" or r.odo != 0 or r.yaw_mm != 0 or r.u != 0
+                        or r._sent != (0., 0.) or r.last_cmd != (0., 0.)))):
+                raise ValueError("confirmed N06 stop changed")
+        except ValueError:
+            self.nav._proof = None
+            self.error = self.error or "start_unconfirmed"
+            return None
+        if r is not None and link.connected and getattr(link, "hold_ready", False) is True:
+            return "N06"
+        return None
+
     def here(self):
         """로봇이 서 있는 노드(주문의 첫 노드와 맞춰 봄). 모르면 None."""
+        if self._confirmed_start and self.book.current is None:
+            return self._confirmed_here()
         r = self.runner
         if r is None or r.state != "hold":
             return None
@@ -678,7 +717,15 @@ class LinkController(object):
         src = None
         sp = nav.spur
         departure = getattr(nav, "departure", None)
-        if departure is not None:
+        if self._confirmed_start and self.book.current is None:
+            # Heading is that of the verified incoming arc, not the next arc.
+            last, nxt = self.here(), None
+            if last is not None:
+                heading = self.geom.heading_at_end(nav.confirmed_start_edge)
+                pose, src = self.geom.node_pose(last, heading), "node"
+            else:
+                direction = None
+        elif departure is not None:
             last, edge, nxt, frac, pose, src = departure.report(self.geom, odo)
         elif sp is not None and sp.get("state") == "parked":
             last, nxt = sp["node"], None

@@ -50,6 +50,12 @@ public:
     void RecordInventoryObservation(int32 SlotIndex, bool bApplied);
     void ResetInventoryObservationReceipts();
 
+    // Read the configured visual class without touching any occupied slot.
+    TSubclassOf<AAGVGrabbableObject> GetObservedProductClass(EProductType ProductType) const
+    {
+        return ProductClasses.FindRef(ProductType);
+    }
+
 protected:
     // 진열대 중심
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Shelf")

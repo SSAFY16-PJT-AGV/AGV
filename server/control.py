@@ -111,6 +111,11 @@ def status(request: Request):
     field = field_view(station) if station is not None else None
     if live is not None:
         result['live'] = live_snapshot(live, field)
+        if getattr(live, 'manual_transfer', False):
+            # Use the same admitted telemetry as the command panel and Unreal.
+            # Do not overlay earlier drive-only sessions or passive camera guesses.
+            from server.field_projection import attended_view
+            result.update(attended_view(live, result['live'], camera))
     if field is not None:
         result.update(field_phase=field['phase'], robots=field['robots'],
                       vision=dict(camera or {}, tracking=field['tracking']))

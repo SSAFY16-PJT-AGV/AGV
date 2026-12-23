@@ -158,28 +158,71 @@ except SystemExit as error:
     return args, source
 
 
+def write_status(stage, fields):
+    """Keep diagnostics atomic even if a Windows reader briefly holds the file."""
+    tmp = stage.with_suffix('.%s.tmp' % os.getpid())
+    content = json.dumps(dict(timestamp=time.time(), **fields))
+    try:
+        tmp.write_text(content, encoding='ascii')
+        for delay in (0, .015, .035, .060):
+            if delay:
+                time.sleep(delay)
+            try:
+                tmp.replace(stage)
+                return True
+            except PermissionError:
+                continue
+    except OSError:
+        pass
+    # A failed diagnostic snapshot must never stop serial input or MQTT.
+    # Leave the previous timestamp intact so consumers can reject stale data.
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--slot', choices=('01', '02'), default='01',
+                        help='Use the same physical slot as the camera and Pi observer')
     parser.add_argument('--sensor-only', action='store_true', help='Pi MQTT 없이 거리(cm) 또는 UNKNOWN만 출력')
     auth = parser.add_mutually_exclusive_group()
     auth.add_argument('--session', action='store_true', help='상위 실행기가 인증한 비대화형 SSH 사용')
     auth.add_argument('--usb-group-once', action='store_true', help='대화형 로그인에서만 USB 그룹 권한 요청')
     options = parser.parse_args(argv)
+    slot = options.slot
+    if slot == '02' and options.usb_group_once:
+        parser.error('2번은 등록된 계정의 USB 읽기 권한을 사용하세요.')
+    if options.session and slot != os.getenv('AGV_SENSOR_SLOT', '01'):
+        parser.error('통합 관제가 선택한 초음파 장비 번호가 다릅니다.')
     stream = options.usb_group_once
     settings = dotenv_values(ROOT / '.env.pi', interpolate=False)
-    robot = settings.get('AGV_JETSON_01', 'physical-1')
+    if options.session and slot == '02':
+        target = settings.get('JETSON_02_SSH_TARGET')
+        if not target or target != os.getenv('AGV_SENSOR_TARGET') or settings.get('AGV_JETSON_02') != 'physical-2':
+            parser.error('2번 전용 인증 세션의 등록 주소와 기체 ID를 확인하세요.')
+    robot = settings.get('AGV_JETSON_' + slot, 'physical-' + slot[-1])
+    other = '01' if slot == '02' else '02'
     if not options.sensor_only and (not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', robot or '')
-                                    or robot.lower().startswith('sim-')):
-        raise ValueError('AGV_JETSON_01 설정을 확인하세요.')
-    args, source = sensor_command(settings.get('JETSON_01_SSH_TARGET'), session=options.session, stream=stream)
-    stage = ROOT / '.venv/esp32-01.json'
+                                    or robot.lower().startswith('sim-')
+                                    or robot == settings.get('AGV_JETSON_' + other, 'physical-' + other[-1])):
+        raise ValueError('AGV_JETSON_' + slot + ' 설정과 중복 ID를 확인하세요.')
+    args, source = sensor_command(settings.get('JETSON_' + slot + '_SSH_TARGET'),
+                                  session=options.session, stream=stream)
+    stage = ROOT / '.venv' / ('esp32-' + slot + '.json')
+    status_ok = True
 
     def update(**fields):
+        nonlocal status_ok
         if options.sensor_only or not stage.parent.is_dir():
             return
-        tmp = stage.with_suffix('.%s.tmp' % os.getpid())
-        tmp.write_text(json.dumps(dict(timestamp=time.time(), **fields)), encoding='ascii')
-        tmp.replace(stage)
+        ok = write_status(stage, fields)
+        if status_ok != ok:
+            print('상태 파일 갱신 복구' if ok else '상태 파일 갱신 보류 · 센서 관측은 계속합니다.',
+                  file=sys.stderr, flush=True)
+        status_ok = ok
     update(status='waiting')
     info = None
     def checked(stream):
@@ -192,7 +235,7 @@ def main(argv=None):
             update(status='device error', device=info, reason=data)
             raise RuntimeError(device_error(data))
         return data
-    print('Jetson 1 · ESP32 초음파 관측 · 바퀴와 팔은 사용하지 않습니다.', file=sys.stderr, flush=True)
+    print('Jetson ' + slot + ' · ESP32 초음파 관측 · 바퀴와 팔은 사용하지 않습니다.', file=sys.stderr, flush=True)
     with subprocess.Popen(args, stdin=None if stream else subprocess.PIPE, stdout=subprocess.PIPE) as ssh:
         try:
             if not stream:

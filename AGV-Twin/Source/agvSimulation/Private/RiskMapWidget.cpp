@@ -1,9 +1,14 @@
 
 #include "RiskMapWidget.h"
 #include "RiskMapManager.h"
+#include "AGVNodeStyle.h"
 
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Kismet/GameplayStatics.h"
 #include "Rendering/DrawElements.h"
+#include "Rendering/SlateRenderer.h"
 #include "Styling/CoreStyle.h"
 #include "Fonts/SlateFontInfo.h"
 #include "HAL/PlatformTime.h"
@@ -61,6 +66,7 @@ void URiskMapWidget::SetRiskMapManager(
 bool URiskMapWidget::LoadMapPaths()
 {
     MapPaths.Reset();
+    MapPatches.Reset();
 
     const FString MapPath = FPaths::Combine(
         FPaths::ProjectContentDir(),
@@ -117,6 +123,16 @@ bool URiskMapWidget::LoadMapPaths()
             && Node->TryGetNumberField(TEXT("y"), Y))
         {
             NodePositions.Add(Id, FVector2D(X, Y));
+        }
+    }
+
+    // Junctions and destinations still define paths, but only N01-N08 have floor patches.
+    for (const auto& Node : NodePositions)
+    {
+        FLinearColor Color;
+        if (AGVNodeStyle::FindColor(Node.Key, Color))
+        {
+            MapPatches.Add(FMapPatch{Node.Key, Node.Value, Color});
         }
     }
 
@@ -187,8 +203,8 @@ bool URiskMapWidget::LoadMapPaths()
     UE_LOG(
         LogTemp,
         Display,
-        TEXT("[RiskMapWidget] Loaded %d paths"),
-        MapPaths.Num()
+        TEXT("[RiskMapWidget] Loaded %d paths, %d floor patches"),
+        MapPaths.Num(), MapPatches.Num()
     );
 
     return true;
@@ -403,14 +419,68 @@ int32 URiskMapWidget::NativePaint(
             }
         }
     }
-    // Robot markers are independent of risk measurements.
-    const int32 RobotLayer = PathLayer + 8;
     const double PoseTime = FPlatformTime::Seconds();
+    const auto IsVisiblePose = [&](const FRiskMapRobotPose& Pose)
+    {
+        return (Pose.ExpiresAt <= 0.0 || PoseTime < Pose.ExpiresAt)
+            && RiskMapManager->GetCellIndex(Pose.Position.X, Pose.Position.Y) != INDEX_NONE;
+    };
+
+    // Keep the patch labels inside the loop, clear of the shelf spurs and robot IDs.
+    const int32 PatchLayer = PathLayer + 7;
+    const FLinearColor Ink = FLinearColor::FromSRGBColor(FColor(22, 34, 51));
+    static const FSlateRoundedBoxBrush Disk(FLinearColor::White);
+    const FSlateFontInfo PatchFont = FCoreStyle::GetDefaultFontStyle(
+        TEXT("Bold"), 11, FFontOutlineSettings(1, FLinearColor::White));
+    const auto FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+    const auto DrawDisk = [&](int32 Layer, FVector2D Center, double Radius, FLinearColor Color)
+    {
+        const FVector2D Extent(Radius, Radius);
+        FSlateDrawElement::MakeBox(OutDrawElements, Layer,
+            AllottedGeometry.ToPaintGeometry(FVector2f(Extent * 2.0),
+                FSlateLayoutTransform(FVector2f(Center - Extent))),
+            &Disk, ESlateDrawEffect::None, Color);
+    };
+    for (const FMapPatch& Patch : MapPatches)
+    {
+        const FVector2D Center = ToScreen(Patch.Position);
+        bool bOccupied = false;
+        for (const auto& Pair : RiskMapManager->RobotPoses)
+        {
+            if (IsVisiblePose(Pair.Value) &&
+                FVector2D::DistSquared(Center, ToScreen(Pair.Value.Position)) <= 24.0 * 24.0)
+            {
+                bOccupied = true;
+                break;
+            }
+        }
+
+        // The enlarged rim stays visible around a live robot at exactly the same coordinates.
+        const double Radius = bOccupied ? 18.0 : 7.5;
+        const auto Measured = FontMeasure->Measure(FStringView(Patch.Id), PatchFont);
+        const FVector2D TextSize(Measured.X, Measured.Y);
+        const double Clearance = FMath::Max(Radius + 5.0, Thickness * 0.5 + 5.0);
+        const FVector2D Inward = WidgetSize * 0.5 - Center;
+        const bool bSide = FMath::Abs(Inward.Y) < DrawHeight * 0.2;
+        const FVector2D Offset = bSide
+            ? FVector2D(FMath::Sign(Inward.X) * (Clearance + TextSize.X * 0.5), 0.0)
+            : FVector2D(0.0, FMath::Sign(Inward.Y) * (Clearance + TextSize.Y * 0.5));
+        const FVector2D Label = Center + Offset;
+        DrawDisk(PatchLayer, Center, Radius, Ink);
+        DrawDisk(PatchLayer + 1, Center, Radius - 1.0, FLinearColor::White);
+        DrawDisk(PatchLayer + 2, Center, Radius - 2.0, Patch.Color);
+        FSlateDrawElement::MakeText(OutDrawElements, PatchLayer + 3,
+            AllottedGeometry.ToPaintGeometry(FVector2f(TextSize),
+                FSlateLayoutTransform(FVector2f(Label - TextSize * 0.5))),
+            Patch.Id, PatchFont, ESlateDrawEffect::None, Ink);
+    }
+
+    // Robot markers are independent of risk measurements.
+    const int32 RobotLayer = PatchLayer + 4;
     for (const auto& Pair : RiskMapManager->RobotPoses)
     {
         const FRiskMapRobotPose& Pose = Pair.Value;
-        if (Pose.ExpiresAt > 0.0 && PoseTime >= Pose.ExpiresAt) continue;
-        if (RiskMapManager->GetCellIndex(Pose.Position.X, Pose.Position.Y) == INDEX_NONE) continue;
+        if (!IsVisiblePose(Pose)) continue;
         const FVector2D Center = ToScreen(Pose.Position);
         const FLinearColor Color = Pair.Key == TEXT("AGV_01")
             ? FLinearColor::FromSRGBColor(FColor(35, 100, 210))
@@ -436,7 +506,10 @@ int32 URiskMapWidget::NativePaint(
             DrawBox(RobotLayer, Center - FVector2D(9.0, 9.0), FVector2D(18.0, 18.0), FLinearColor::White);
             DrawBox(RobotLayer + 1, Center - FVector2D(7.0, 7.0), FVector2D(14.0, 14.0), Color);
         }
-        const FVector2D LabelPos = Center + FVector2D(-36.0, -37.5);
+        const double LabelY = Center.Y < WidgetSize.Y * 0.5 ? Center.Y - 46.0 : Center.Y + 25.0;
+        const FVector2D LabelPos(
+            FMath::Clamp(Center.X - 36.0, 0.0, FMath::Max(0.0, WidgetSize.X - 72.0)),
+            FMath::Clamp(LabelY, 0.0, FMath::Max(0.0, WidgetSize.Y - 21.0)));
         DrawBox(RobotLayer + 2, LabelPos, FVector2D(72.0, 21.0), Color);
         FSlateDrawElement::MakeText(OutDrawElements, RobotLayer + 3,
             AllottedGeometry.ToPaintGeometry(FVector2f(72.0f, 21.0f),

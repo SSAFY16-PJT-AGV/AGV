@@ -426,6 +426,53 @@ class LiveInventory:
         db.executemany('INSERT INTO live_inventory_claims VALUES(?,?)', ((source, job_id), (destination, job_id)))
         return LiveInventory._job(db, job_id)
 
+    def _can_replenish(self, targets, product, plan, threshold, now):
+        if any(not self._fresh(row, now) or row['state'] == 'unknown'
+               or row['state'] == 'occupied' and row['product_type'] != product for row in targets):
+            return False
+        # An apparently empty face can hide a stalled queue. Do not
+        # fill a shelf whose visible lanes disagree with its ledger.
+        if plan and any((row['state'] == 'occupied') !=
+                        (plan['on_hand'][product][LAYOUT[row['slot_id']]['slot_index']] > 0)
+                        for row in targets):
+            return False
+        stocked = sum(row['state'] == 'occupied' or row['claim'] is not None for row in targets)
+        return stocked < (plan['targets'][product] if plan else threshold)
+
+    def reserve_transfer(self, source: int, destination: int) -> dict:
+        """Reserve the exact observed pair for the normal verified pick/place lifecycle."""
+        if (type(source) is not int or type(destination) is not int
+                or source not in LAYOUT or destination not in LAYOUT
+                or LAYOUT[source]['shelf_id'] == LAYOUT[destination]['shelf_id']):
+            raise ValueError('two physical slots on different shelves are required')
+        with self._write() as db:
+            rows = {row['slot_id']: row for row in self._slot_rows(db)}
+            if any(row['claim'] is not None for row in rows.values()):
+                raise PlanConflict('physical inventory already has an active job')
+            now = self._now()
+            start, end = rows[source], rows[destination]
+            product = start['product_type']
+            if (not self._fresh(start, now) or start['state'] != 'occupied'
+                    or product not in PRODUCT_MARKERS or start['marker_id'] != PRODUCT_MARKERS[product]
+                    or not self._fresh(end, now) or end['state'] != 'empty'
+                    or end['product_type'] is not None or end['marker_id'] is not None):
+                raise PlanConflict('fresh product and empty destination observations are required')
+            origin, target = LAYOUT[source]['shelf_id'], LAYOUT[destination]['shelf_id']
+            plan = self._plan(db)
+            if origin == PRODUCT_SHELVES[product] and destination == SHIPPING_SLOTS[product]:
+                if plan and (not plan['customer'][product]
+                             or plan['on_hand'][product][LAYOUT[source]['slot_index']] < 1):
+                    raise PlanConflict('shipment conflicts with physical inventory plan')
+                kind = 'shipment'
+            elif origin == 'N01' and target == PRODUCT_SHELVES[product]:
+                targets = [row for slot, row in rows.items() if LAYOUT[slot]['shelf_id'] == target]
+                if not self._can_replenish(targets, product, plan, 4, now):
+                    raise PlanConflict('replenishment conflicts with shelf observations or inventory plan')
+                kind = 'replenishment'
+            else:
+                raise ValueError('selected slots do not match the product storage or shipping assignment')
+            return self._reserve(db, kind, product, source, destination, now)
+
     def plan_replenishment(self, *, threshold=4):
         """Reserve one unclaimed source and one confirmed destination vacancy."""
         if type(threshold) is not int or not 1 <= threshold <= 4:
@@ -438,18 +485,7 @@ class LiveInventory:
                 return None
             for product, shelf in PRODUCT_SHELVES.items():
                 targets = [row for row in rows if LAYOUT[row['slot_id']]['shelf_id'] == shelf]
-                if any(not self._fresh(row, now) or row['state'] == 'unknown'
-                       or row['state'] == 'occupied' and row['product_type'] != product for row in targets):
-                    continue
-                stocked = sum(row['state'] == 'occupied' or row['claim'] is not None for row in targets)
-                if plan:
-                    # An apparently empty face can hide a stalled queue. Do not
-                    # fill a shelf whose visible lanes disagree with its ledger.
-                    if any((row['state'] == 'occupied') !=
-                           (plan['on_hand'][product][LAYOUT[row['slot_id']]['slot_index']] > 0)
-                           for row in targets):
-                        continue
-                if stocked >= (plan['targets'][product] if plan else threshold):
+                if not self._can_replenish(targets, product, plan, threshold, now):
                     continue
                 source = next((row['slot_id'] for row in rows if LAYOUT[row['slot_id']]['shelf_id'] == 'N01'
                                and self._fresh(row, now) and row['state'] == 'occupied'
@@ -514,6 +550,15 @@ class LiveInventory:
                   or binding != (job['robot_id'], job['robot_session'], job['pickup_order_id'])):
                 raise ValueError('physical pickup claim binding changed')
             self._check_pick_pair(db, job, allow_held_observation)
+
+    def verify_fresh_destination(self, job_id):
+        """Manual delivery additionally needs a current view of the claimed empty slot."""
+        with closing(self._connect()) as db:
+            db.execute('BEGIN')
+            job = self._job(db, job_id)
+            if job['state'] not in ('carried', 'placing'):
+                raise ValueError('physical pickup is not confirmed')
+            self._check_slot(db, job['destination_slot_id'], job, state='empty', product=None)
 
     def verify_delivery_claim(self, job_id, robot_id, robot_session, order_id):
         """Recheck the exact carried item's exclusive empty destination before enqueue."""

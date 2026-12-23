@@ -1,0 +1,41 @@
+{
+  "_note": "physical-2 빈 차 주행. ed680238의 자세는 대조용이다. 팔은 자동으로 움직이지 않는다. 색·거리·속도는 이 기체에서 확인하고 기록한다.",
+  "robot": {
+    "id": "physical-2"
+  },
+  "geom": {
+    "ctrl_ahead_mm": 278,
+    "patch_ahead_mm": 260
+  },
+  "patch": {
+    "length_mm": 150,
+    "length_mm_by_color": {"pink": 150, "skyblue": 150},
+    "stop_on_exit": true,
+    "exit_offset_mm": 75
+  },
+  "arm": {
+    "servo_angles": null,
+    "drive_measured_deg": {
+      "1": -4.4,
+      "5": 24.8
+    },
+    "_reference_deg": {
+      "1": -3.8,
+      "2": -29.6,
+      "3": 5.3,
+      "5": 37.9
+    }
+  },
+  "camera": {
+    "sensor_id": 0,
+    "width": 320,
+    "height": 240,
+    "capture_width": 1280,
+    "capture_height": 720,
+    "flip": 0
+  },
+  "link": {
+    "waiting": "zones",
+    "resume_after_reconnect": false
+  }
+}

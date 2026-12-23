@@ -84,6 +84,7 @@ class MqttLink(object):
         self._hold_enabled = False
         self._hold_mid = None
         self.hold_ready = False
+        self.hold_overflow = False
         self._route_holds = []
         self._notes = []
         self.connected = False
@@ -193,9 +194,11 @@ class MqttLink(object):
                     or any(not isinstance(hold[k], str) for k in ("robot_session", "map_id", "order_id"))):
                 return
             with self._lock:
-                if (self.connected and not self._disconnect_observed.is_set()
-                        and len(self._route_holds) < 64):
-                    self._route_holds.append(hold)
+                if self.connected and not self._disconnect_observed.is_set() and hold not in self._route_holds:
+                    if len(self._route_holds) < 64:
+                        self._route_holds.append(hold)
+                    else:
+                        self.hold_overflow = True
             return
         if msg.topic in (self.topic('reconcile/request'), self.topic('reconcile/commit')):
             from .reconcile import MAX_MESSAGE

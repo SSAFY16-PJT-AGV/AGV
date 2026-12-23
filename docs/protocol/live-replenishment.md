@@ -34,3 +34,19 @@ Unreal에는 실제 `robot.state`, 성공한 `robot.action`, `shelf.inventory`�
 기존 `/ws/digital-twin` 주소의 명시적 실물 모드 또는 `/ws/live-digital-twin`
 주소에서 전달한다. 위치는 기존 실물 맵 투영을 사용한다. 재고의 기준은
 서버의 실제 카메라 관측과 검증한 실물 작업 결과다.
+
+## 실물 Unreal 재접속 시 운반물 표시 제안
+
+실물 WebSocket의 `robot.state.data`에 선택 불리언 `carrying_confirmed`를
+추가한다. 기존 MQTT 주문·상태와 가상 시연의 메시지 형식은 유지한다.
+
+- `true`와 `carrying` 값 `Milk`, `Tissue`, `Egg`, `Juice`는 서버가 집기 결과와
+  작업 후 선반을 검증하고 같은 기체·세션의 최신 상태에서 확인한 운반물이다.
+  `true`와 JSON `null`은 적재 완료 후 차량이 비어 있음을 뜻한다.
+- `false`는 확인할 수 없음을 뜻한다. 이때 `carrying`은 `null`이며 위치가 무효인
+  경우 생략한다. 미확인, 위치 만료, 연결 끊김 시 차량의 운반물은 숨긴다.
+  필드가 없는 기존 클라이언트용 메시지는 기존 방식으로 처리한다.
+- 최초 접속과 재접속에는 현재 확인된 `shelf.inventory`와 `robot.state`를
+  보낸다. 과거 `robot.action`은 재생하지 않는다. 같은 상태를 다시 받아도
+  운반물은 하나만 표시한다. 연결 중의 검증된 집기·적재 이벤트는 한 번만
+  보내며 해당 슬롯의 갱신보다 앞선다. 이 정보는 표시 전용이다.

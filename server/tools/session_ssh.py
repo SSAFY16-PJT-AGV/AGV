@@ -12,6 +12,7 @@ import time
 from dotenv import dotenv_values
 
 from server.tools.pi_control import ROOT, ssh_args, stop
+from server.transit_identity import transit_robot
 
 KEY = Path.home() / '.ssh' / 'agv_field_ed25519'
 SETTINGS = ROOT / '.env.pi'
@@ -29,9 +30,26 @@ def git_bin():
     return folder
 
 
-def load_settings(sensor_only=False):
+def check_vehicle(settings, slot):
+    """Never infer the second Jetson from a first-slot address or a missing ID."""
+    robot = transit_robot(slot)
+    other = '01' if slot == '02' else '02'
+    target = settings.get('JETSON_' + slot + '_SSH_TARGET') or ''
+    if (not TARGET.fullmatch(target) or settings.get('AGV_JETSON_' + slot, 'physical-1') != robot
+            or settings.get('AGV_JETSON_' + other) == robot):
+        raise ValueError(f'통합 주행에는 {slot}번 SSH 대상과 {robot} 등록이 필요합니다.')
+    host = target.rsplit('@', 1)[-1].lower()
+    for key in ('JETSON_' + other + '_SSH_TARGET', 'PI_SSH_TARGET'):
+        peer = settings.get(key) or ''
+        if peer and peer.rsplit('@', 1)[-1].lower() == host:
+            raise ValueError('두 Jetson과 Pi 주소는 서로 달라야 합니다.')
+    return target
+
+
+def load_settings(sensor_only=False, *, slot='01'):
     settings = dotenv_values(SETTINGS, interpolate=False)
-    if not TARGET.fullmatch(settings.get('JETSON_01_SSH_TARGET') or ''):
+    transit_robot(slot)
+    if not TARGET.fullmatch(settings.get('JETSON_' + slot + '_SSH_TARGET') or ''):
         raise ValueError('먼저 장비 등록에서 Jetson 주소를 입력하세요.')
     if not sensor_only:
         ssh_args(settings)
@@ -44,11 +62,13 @@ def _base_environment():
     return env
 
 
-def setup():
+def setup(*, slot='01'):
     """Explicit commissioning only. Never invoked on background reconnect."""
+    robot = transit_robot(slot)
+    jetson = 'JETSON_' + slot + '_SSH_TARGET'
     old = dotenv_values(SETTINGS, interpolate=False)
     updates = {}
-    for name, device in [('JETSON_01_SSH_TARGET', 'Jetson'), ('PI_SSH_TARGET', 'Pi')]:
+    for name, device in [(jetson, 'Jetson ' + slot), ('PI_SSH_TARGET', 'Pi')]:
         current = old.get(name, '')
         target = input(f'{device} 계정@주소 [{current}] (Enter 유지, Pi 없이 센서만 쓰려면 Pi 입력 생략) > ').strip() or current
         if not target and device == 'Pi':
@@ -60,6 +80,9 @@ def setup():
         port = input('Pi MQTT 포트 [{}] > '.format(old.get('PI_MQTT_PORT', 1883))).strip()
         updates['PI_MQTT_PORT'] = port or old.get('PI_MQTT_PORT', '1883')
         ssh_args(updates)
+    if slot == '02':
+        updates['AGV_JETSON_02'] = old.get('AGV_JETSON_02', robot)
+        check_vehicle({**old, **updates}, slot)
     folder = git_bin()
     env = _base_environment()
     print('이 PC의 전용 공개키를 위 장비의 로그인 허용 목록에 추가합니다.')
@@ -84,7 +107,7 @@ def setup():
                 'printf "\\n%s\\n" ' + pub + ' >> "$f"; fi')
     print('각 장비에서 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 로 지문을 확인하세요.')
     print('일치할 때만 yes 입력 후 해당 장비의 비밀번호를 입력하세요.')
-    for name in ('JETSON_01_SSH_TARGET', 'PI_SSH_TARGET'):
+    for name in (jetson, 'PI_SSH_TARGET'):
         if name not in updates:
             continue
         print('등록 중 ·', updates[name], flush=True)

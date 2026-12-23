@@ -104,7 +104,8 @@ async def stream_live_twin(websocket, runtime):
             and (station is not None or runtime.practice_camera)):
         tracking = TrackingProjection()
     await websocket.accept()
-    risk = LiveRisk(runtime, getattr(websocket.app.state, 'mqtt_service', None), tracking)
+    risk = LiveRisk(runtime, getattr(websocket.app.state, 'mqtt_service', None), tracking,
+                    supervised=station is not None)
     peers.add(id(websocket))
     revision = None
     try:
@@ -124,6 +125,13 @@ async def stream_live_twin(websocket, runtime):
                     camera = (runtime.practice_camera() or {}).get('tracking')
                 for message in tracking.update(camera, time.time()):
                     await websocket.send_json(message)
+                    console = getattr(websocket.app.state, 'field_console', None)
+                    if console is not None:
+                        try:
+                            console.bridge.delivered(message)
+                        except OSError:
+                            # A journal error must never interrupt the supervision channel.
+                            pass
             overlay = risk.update(camera)
             if overlay:
                 await websocket.send_json(overlay)

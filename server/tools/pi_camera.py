@@ -41,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
     sys.path.insert(0, str(path))
     from vision.pi_runtime import choose_python, clock_base, read_wheels
     from vision.n02_camera import camera_device
-    device = sys.argv[sys.argv.index('--device')+1] if '--device' in sys.argv[3:] else camera_device()
+    device = (sys.argv[sys.argv.index('--device')+1] if '--device' in sys.argv[3:]
+              else camera_device(preview='--preview' in sys.argv[3:]))
     print('N02 device:', device, flush=True)
     def receive_wheels():
         platform = sysconfig.get_platform()
@@ -64,6 +65,8 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
         args.extend(['--start', '--mqtt-port', sys.argv[2], '--clock-base', str(base)])
     if '--products' in sys.argv[3:]:
         args.append('--products')
+    if '--preview' in sys.argv[3:]:
+        args.extend(['--preview', '--mqtt-host', '127.0.0.1'])
     if '--reference-out' not in sys.argv[3:] and '--inventory-config' in sys.argv[3:]:
         index = sys.argv.index('--inventory-config')
         args.extend(['--inventory-config', sys.argv[index + 1]])
@@ -71,37 +74,45 @@ with tempfile.TemporaryDirectory(prefix='n02-') as folder:
 """
 
 
-def command(settings, size, setup=False, reference_out=None, products=False):
+def command(settings, size, setup=False, reference_out=None, products=False, preview=False):
     target = ssh_args(settings)[-1]
     port = int(settings['PI_MQTT_PORT'])
     if products and reference_out is not None:
         raise ValueError('--products and --reference-out are separate modes')
+    if preview and (not products or setup):
+        raise ValueError('--preview requires --products without --setup')
     inventory = None if products else settings.get('PI_INVENTORY_CONFIG')
     device = settings.get('PI_CAMERA_DEVICE')
     if reference_out is not None and not reference_out.startswith('/'):
         raise ValueError('Pi reference image path must be absolute')
-    return ['ssh.exe', '-T', '-o', 'StrictHostKeyChecking=yes',
+    return ['ssh.exe', '-T', '-o', 'ClearAllForwardings=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=10',
             '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
             target, 'python3 -u -c ' + shlex.quote(REMOTE) + ' %d %d' % (size, port)
             + (' --setup' if setup else '')
             + (' --products' if products else '')
+            + (' --preview' if preview else '')
             + (' --device ' + shlex.quote(device) if device else '')
             + (' --inventory-config ' + shlex.quote(inventory) if inventory and not reference_out else '')
             + (' --reference-out ' + shlex.quote(reference_out) if reference_out else '')]
 
 
-def main():
-    data = bundle()
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--setup', action='store_true')
+    parser.add_argument('--preview', action='store_true', help='display shelf and product markers over camera SSH')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--reference-out')
     mode.add_argument('--products', action='store_true', help='count product markers only, without inventory updates')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
+    if options.preview:
+        if not options.products or options.setup:
+            parser.error('--preview requires --products without --setup')
+        from server.tools.pi_preview import preview_lines
+    data = bundle()
     setup = options.setup
     args = command(dotenv_values(ROOT / '.env.pi', interpolate=False), len(data), setup, options.reference_out,
-                   products=options.products)
+                   products=options.products, preview=options.preview)
     # Only fixed local progress words go into this file, never SSH input/output.
     progress = ROOT / '.venv' / 'n02-startup.log'
     progress.write_text('waiting-for-enter\n', encoding='ascii')
@@ -109,7 +120,11 @@ def main():
     if options.reference_out:
         print('비어 있는 실제 선반 참조 사진 한 장을 Pi의 지정 경로에 저장합니다.')
     elif options.products:
-        print('상품 마커 30~33번만 셉니다. 같은 번호도 각각 세며 실제 선반 재고는 변경하지 않습니다.')
+        print('상품 마커 30~33번은 같은 번호도 각각 셉니다. 실제 선반 재고는 변경하지 않습니다.')
+        if options.preview:
+            print('선반 칸 마커 1~24번을 함께 인식합니다. 화면에서 파랑은 선반 칸, 초록은 상품입니다.')
+            print('영상은 SSH로 이 PC에서만 표시합니다. 관제 웹의 카메라 미리보기는 먼저 닫아 주세요.')
+            print('Esc 또는 미리보기 창 닫기로 카메라만 종료할 수 있습니다.')
     else:
         print('Pi의 C270을 켜고 마커 검출 결과만 MQTT로 보냅니다. 사진과 영상은 저장하거나 보내지 않습니다.')
     print('기존 관제 창은 그대로 두세요. 종료하려면 이 창에서 Ctrl+C를 누르세요.')
@@ -132,7 +147,7 @@ def main():
             last_stage = ''
             sent_wheels = False
             clock_requests = 0
-            for line in ssh.stdout:
+            for line in (preview_lines(ssh.stdout) if options.preview else ssh.stdout):
                 if line.strip() == b'N02 REQUEST WHEELS' and setup and not sent_wheels:
                     from vision.pi_wheels import WHEELS, verify
                     sent_wheels = True

@@ -109,6 +109,32 @@ class N02VisionTests(unittest.TestCase):
             clock.return_value = 11.1
             self.assert_unavailable('stale')
 
+    def test_optional_shelf_markers_are_display_only_and_frame_bound(self):
+        with patch.dict(os.environ, {'AGV_N02_SHELVES':'1'}):
+            client = FakeClient()
+            service = MqttService('localhost', 1883, client=client)
+        client.on_connect(client, None, None, reason(), None)
+        self.assertEqual(client.subscriptions[0][-1], (TOPIC + '/shelves', 1))
+        client.on_subscribe(client, None, 17, [reason() for _ in range(4)], None)
+        def emit(topic, value, retain=False):
+            client.on_message(client, None, message(topic, value, retain))
+        photo = frame(mode='products', markers=[dict(id=30, px=54)])
+        shelf = dict(online=True, captured_at=photo['captured_at'], ids=[24, 1, 6, 6])
+        emit(TOPIC, photo)
+        emit(TOPIC + '/shelves', shelf, True)
+        self.assertNotIn('shelf_marker_ids', service.vision_snapshot())
+        emit(TOPIC + '/shelves', shelf)
+        self.assertEqual(service.vision_snapshot()['shelf_marker_ids'], [1, 6, 6, 24])
+        self.assertEqual(service.vision_snapshot()['slots'], ['unknown']*4)
+        self.assertEqual(service.vision_snapshot()['counts'], [1, 0, 0, 0])
+        emit(TOPIC, dict(photo, captured_at=photo['captured_at']+.01))
+        emit(TOPIC + '/shelves', shelf)
+        self.assertNotIn('shelf_marker_ids', service.vision_snapshot())
+        for ids in ([], [True], [0], [25], [30], [1]*65):
+            emit(TOPIC + '/shelves', dict(shelf, captured_at=photo['captured_at']+.01, ids=ids))
+            self.assertEqual(service.vision_snapshot().get('shelf_marker_ids'), None if ids else [])
+            self.assertEqual(service.vision_snapshot()['counts'], [1, 0, 0, 0])
+
     def test_disconnect_and_denied_vision_subscription_preserve_fleet_isolation(self):
         self.deliver(frame())
         self.client.on_disconnect(self.client, None, None, reason(), None)
