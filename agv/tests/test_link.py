@@ -414,7 +414,13 @@ class TestSimServe(unittest.TestCase):
             if st["order_id"] == "B" and st["status"] == "MOVING" and (not seq or seq[-1] != st["last_node"]):
                 seq.append(st["last_node"])
         self.assertEqual(seq[0], "D_P_red", seq)
-        self.assertEqual(seq[-1], "D_P_orange", seq)
+        # Report the spur endpoint only after the verified stop. While
+        # still moving, the parent remains the last confirmed route node.
+        self.assertEqual(seq[-1], "P_orange", seq)
+        self.assertNotIn("D_P_orange", seq)
+        self.assertEqual(link.events[-1]["stopped_at"], "D_P_orange")
+        self.assertTrue(any(st["order_id"] == "B" and st["status"] == "IDLE"
+                            and st["last_node"] == "D_P_orange" for st in link.states))
         visited = [n for n in seq if n in r2]
         self.assertEqual(visited, sorted(visited, key=r2.index), seq)   # 경로 순서를 거슬러 가지 않음
         self.assertIn("S1", seq)

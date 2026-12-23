@@ -59,7 +59,8 @@ class TestFieldTools(unittest.TestCase):
             rep = json.load(f)
         m = rep["tilts"][0]["merged"]
         self.assertTrue(m["seen"])
-        self.assertEqual(m["slots"], {"1": "milk", "2": "empty", "3": "juice", "4": "empty"})
+        # Replayed RGB photos have no range image or verified empty reference.
+        self.assertEqual(m["slots"], {"1": "milk", "2": "unknown", "3": "juice", "4": "unknown"})
         self.assertLess(abs(m["pose"]["x_mm"] - 172), 5)
         # 다른 선반이라고 하면 못 찾음
         rc = shelfcheck.main(["--shelf", "N05", "--camera", "image:" + os.path.join(self.tmp, "s_*.png"),

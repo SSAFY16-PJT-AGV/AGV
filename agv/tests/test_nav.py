@@ -611,10 +611,13 @@ class TestSimSpur(unittest.TestCase):
 
     def test_missed_spur_retries_next_lap(self):
         """렌즈 오른쪽 가지로 와서 흔들리는 채로 초록을 지나면 스퍼를 놓친다: 한 바퀴 돌아 다시 들어간다.
-        지금 스퍼 검출(비스듬한 스퍼도 봄)은 이 경우를 잡으므로, 놓치게 예전 검출 설정으로 돌린다."""
-        old = {"tee": {"clear_need": 2, "join_gap_k": 0.0}}
+        첫 바퀴에서만 놓치던 당시의 검출 설정과 접근 속도를 함께 재현한다.
+        현재 기본값으로 첫 바퀴에 진입하는 동작은 아래 별도 시험에서 확인한다."""
+        old = {"tee": {"clear_need": 2, "join_gap_k": 0.0},
+               "recover": {"spur_approach_speed": 0.30}}
         msgs = self._check("D_P_green", "P_red", 3, 120.0, cfg=old)
-        self.assertIn("nav_spur_retry", msgs)
+        self.assertEqual(msgs.count("nav_spur_retry"), 1)
+        self.assertNotIn("nav_spur_missed", msgs)
 
     def test_swaying_spur_now_seen(self):
         """같은 경우를 지금 검출 설정으로: 한 번에 들어간다."""

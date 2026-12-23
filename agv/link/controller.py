@@ -32,6 +32,7 @@ from .observations import RouteObservations
 from .orders import OrderBook, OrderRejected
 from .segments import SegmentRules
 from .task_msgs import TaskRejected, decode_action, encode_result, encode_shelf, state_fields
+from ..task.prepare_pick import Preparation, validate_preparation
 
 NAV_ERRORS = ("nav_off_route", "nav_spur_missed", "nav_gave_up", "line_lost")
 
@@ -43,7 +44,12 @@ def map_ref_of(navmap):
 class LinkController(object):
     def __init__(self, link, nav, raw_map, start_node=None, waiting="zones", state_hz=5.0,
                  link_loss_s=1.0, resume_after_reconnect=False, battery=None, log=None, clock=time.time,
-                 tasks=None):
+                 tasks=None, slot_driver=None):
+        if tasks is not None and slot_driver is not None:
+            raise ValueError("only one arm owner is allowed")
+        self.slot_driver = slot_driver
+        self.preparation = None
+        self._parking_target = None
         self.link = link
         self.nav = nav
         self.book = OrderBook(map_ref_of(nav.m))
@@ -128,7 +134,7 @@ class LinkController(object):
         requests = poll()
         order = self.book.current
         if (not requests or self.error or self._strict_disconnect_latched or not self.link.connected
-                or not order or self.book.finished or order["action_at_end"] != {"type": "none"}
+                or not order or self.book.finished or order["action_at_end"]["type"] not in ("none", "prepare_pick")
                 or getattr(self.runner, "route_observations", None) is None):
             return
         expected = dict(robot_session=self.session, map_id=self.book.map_ref,
@@ -200,6 +206,12 @@ class LinkController(object):
         else:
             fence(self._watch_stop_fenced)
         self._step_task(now, frame)
+        if self.preparation is not None and not self.book.finished:
+            self.preparation.step()
+            if self.preparation.phase == "drive_ready":
+                self.book.mark_finished()
+            elif self.preparation.phase == "pose_failed":
+                self.error = self.error or "pose_unconfirmed"
         st = self.state(now)
         if self._route_hold and self.runner.state == "hold" and not self.error and not self.runner.finished:
             # motors.set() preceded this request. Await the next frame's zero command.
@@ -311,9 +323,19 @@ class LinkController(object):
             self._reject(o, "robot is busy with a shelf task")
             return
         task = None
-        if d.kind == "new":
+        if o["action_at_end"]["type"] == "prepare_pick":
+            try:
+                if (not self._observe_route or not getattr(self.link, "hold_ready", False)
+                        or self._strict_disconnect_latched):
+                    raise ValueError("preparation requires live stop supervision")
+                validate_preparation(o, self.nav.m, self.session, self.slot_driver)
+            except ValueError as e:
+                self._reject(o, str(e))
+                return
+        elif d.kind == "new":
             action = o["action_at_end"]
-            if str(getattr(self.link, "robot_id", "")).startswith("physical-") and action != {"type": "none"}:
+            physical = str(getattr(self.link, "robot_id", "")).startswith("physical-")
+            if (physical or self.slot_driver is not None) and action != {"type": "none"}:
                 if self.tasks is None or action.get("type") not in ("pick", "place", "load", "unload", "observe"):
                     self._reject(o, "unsupported physical task or missing executor")
                     return
@@ -331,6 +353,15 @@ class LinkController(object):
                 here = self.here()
                 if here is None or here != o["nodes"][0]:
                     raise OrderRejected("robot is at %s, order starts at %s" % (here, o["nodes"][0]))
+                if self.slot_driver is not None:
+                    try:
+                        if self.slot_driver.check_start() is not True:
+                            raise RuntimeError("servo controller unavailable")
+                    except Exception as exc:
+                        self.error = "pose_start_unconfirmed"
+                        self._note("link_pose_start_failed", reason=str(exc))
+                        self._reject(o, self.error)
+                        return
                 self.nav.hold_at_end = True       # 마지막 노드에 닿아도 끝내지 않고 다음 작업을 기다림
                 self.nav.set_route(o["nodes"], o["released_until"])
             else:
@@ -390,12 +421,14 @@ class LinkController(object):
         else:
             self.book.commit(d)
         if d.kind == "new":
+            self.preparation = None
+            self._parking_target = None
             # 이전 작업에서 선 노드의 순번은 새 경로에서 의미가 없다. 새 경로의 첫 노드에 서 있다.
             self._anchor = (o["nodes"][0], 0, r.odo)
             self._order_task = {o["order_id"]: task} if task is not None else {}
             if self._observe_route:
                 r.route_observations = (RouteObservations()
-                                        if o["action_at_end"] == {"type": "none"} else None)
+                                        if o["action_at_end"]["type"] in ("none", "prepare_pick") else None)
         self.n_orders += 1
         if self._reconcile is not None:
             self._reconcile_event = None
@@ -436,9 +469,18 @@ class LinkController(object):
         o = b.current
         key = (o["order_id"], o["seq"])
         release = o["released_until"]
-        if r.state == "hold" and r.hold_reason in NAV_ERRORS and self.error is None:
-            self.error = r.hold_reason
-            self._note("link_error", reason=self.error)
+        if r.state == "hold" and r.hold_reason in NAV_ERRORS:
+            if self.error is None:
+                self.error = r.hold_reason
+                self._note("link_error", reason=self.error)
+            return
+        preparing = o["action_at_end"]["type"] == "prepare_pick"
+        if preparing and b.at_final_release and r.state == "park":
+            # The runner clears its target on BOTH arrival and parking timeout.
+            # Remember the commanded distance while it is still observable.
+            park = getattr(r, "_park", None) or {}
+            self._parking_target = (park.get("target") if
+                                    (park.get("res") or {}).get("node") == release else None)
         if key in self._stopped or r.state != "hold" or r.hold_reason != "nav_hold" \
                 or not self._holds_for(release):
             return
@@ -464,6 +506,9 @@ class LinkController(object):
             self.error = "event_unconfirmed"
             self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
             return
+        if preparing and b.at_final_release and not self._permit_pose():
+            self.error = "pose_stop_unconfirmed"
+            return
         previous_anchor = self._anchor
         self._stopped.add(key)
         self._anchor = (release, b.release_i, r.odo)
@@ -481,14 +526,14 @@ class LinkController(object):
             else:
                 accepted = self.link.publish_event(ev)
         except Exception:
-            if not getattr(self.nav, "_strict_repeat", False) and self._reconcile is None:
+            if not preparing and not getattr(self.nav, "_strict_repeat", False) and self._reconcile is None:
                 raise
             self._stopped.discard(key)
             self._anchor = previous_anchor
             self.error = "event_unconfirmed"
             self._note("link_event_unconfirmed", order_id=o["order_id"], seq=o["seq"])
             return
-        if ((getattr(self.nav, "_strict_repeat", False) or self._reconcile is not None)
+        if ((preparing or getattr(self.nav, "_strict_repeat", False) or self._reconcile is not None)
                 and (accepted is not True or getattr(self.link, "disconnect_pending", lambda: False)())):
             self._stopped.discard(key)
             self._anchor = previous_anchor
@@ -497,7 +542,9 @@ class LinkController(object):
             return
         final = b.at_final_release
         task = self._order_task.pop(o["order_id"], None) if final else None
-        if task is not None:
+        if final and preparing:
+            self.preparation = Preparation(self.slot_driver, o["action_at_end"], self._permit_pose)
+        elif task is not None:
             self._task = {"order": o, "task": task}
             self.tasks.start(task, getattr(self, "_now", None) or self.clock())
             self._note("link_task_start", order_id=o["order_id"], action=task.action, shelf=task.shelf,
@@ -507,6 +554,20 @@ class LinkController(object):
         self._note("link_stopped", order_id=o["order_id"], seq=o["seq"], node=release, final=final)
 
     # ---------- 선반 작업 ----------
+    def _permit_pose(self):
+        r, order = self.runner, self.book.current
+        spur = self.nav.spur or {}
+        return (not self.error and self.rejected is None and not self._strict_disconnect_latched
+                and not self._route_hold and self.link.connected and self.link.hold_ready
+                and not getattr(self.link, "disconnect_pending", lambda: False)()
+                and not getattr(self.link, "hold_pending", lambda: False)()
+                and not r.finished and r.state == "hold" and r.hold_reason == "nav_hold"
+                and getattr(r, "_end_lost", None) is False and getattr(r, "_parked", None) is not None
+                and self._parking_target is not None and r.odo >= self._parking_target
+                and getattr(r, "_sent", None) == (0., 0.) and self.book.at_final_release
+                and spur.get("state") == "parked" and spur.get("parent") == order["action_at_end"]["shelf"]
+                and spur.get("node") == self.nav.at_node == order["released_until"])
+
     def _ctx(self, now, o, shelf=None):
         self._msg_n += 1
         ids = self.tasks.slot_ids(shelf) if (shelf and hasattr(self.tasks, "slot_ids")) else None
@@ -580,7 +641,7 @@ class LinkController(object):
             return "ERROR"
         if self._route_hold:
             return "MOVING"
-        if self._task is not None:
+        if self._task is not None or (self.preparation is not None and not self.book.finished):
             return "WORKING"
         if r.state == "hold":
             if r.hold_reason == "wait_order":
@@ -748,6 +809,8 @@ class LinkController(object):
             "rejected": self.rejected,
         }
         out.update(state_fields(self.tasks))
+        if self.preparation is not None:
+            out["task"] = self.preparation.info()
         arm = getattr(self.tasks, "arm", None)
         out["task_capabilities"] = {"observe": self.tasks is not None,
                                     "pick_place": callable(getattr(arm, "grip_fn", None))}

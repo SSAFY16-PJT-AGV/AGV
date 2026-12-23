@@ -21,6 +21,7 @@ from server.route_evidence import RouteEvidence, recovery_path
 END = ('FAILED', 'STOP', 'DONE')
 ROUTE_HOLD = ('LOCATING', 'REPLAN')
 MILK_STOPS = ('N01', 'N02')
+PREPARATION_TIMEOUT = 65.  # 60 s for the round trip plus final report delivery.
 
 
 class OutdatedReport(ValueError):
@@ -433,6 +434,9 @@ class ChargeMission(Mission):
                 raise OutdatedReport('sample predates reconnection')
             self._check_recovery_position(msg, stage)
             self.reason = msg.get('error') or 'link_lost'
+        elif self.sent and (msg.get('task') is not None or (
+                self.last_seq == self.release and (self.last or {}).get('task') is not None)):
+            self._accept_preparation(msg, stage, now)
         elif not self._route_hold(msg, stage):
             self._accept_state(msg, stage, now)
         # The device clock and PC monotonic clock have different origins.
@@ -442,6 +446,54 @@ class ChargeMission(Mission):
             self._clock_offset = offset
         self.device, self.last = msg['robot_session'], msg
         self.received = now - lag
+
+    def _accept_preparation(self, msg, stage, now):
+        """Only a matching, completed return to drive pose can finish a slot order."""
+        if stage is None or not max(1, self.last_seq) <= stage <= self.release:
+            raise ValueError('preparation order mismatch')
+        order = self.orders[stage]
+        action, target = order['action_at_end'], order['nodes'][-1]
+        pose, task = msg.get('pose') or {}, msg.get('task') or {}
+        phase = task.get('phase')
+        if (action['type'] != 'prepare_pick' or self.releases[stage] != target
+                or self.phase in ROUTE_HOLD or (self.phase == 'HOLDING' and phase != 'pose_failed')
+                or msg['released_until'] != target or msg['last_node'] != target
+                or msg['robot_session'] != action['robot_session']
+                or msg['edge'] is not None or msg['next_node'] is not None
+                or msg.get('progress') is not None or pose.get('src') != 'node'
+                or (pose['x'], pose['y']) != tuple(round(v, 1) for v in self.geom.nodes[target])
+                or msg.get('hold_ready') is not True or type(msg.get('obs_id')) is not int
+                or msg['obs_id'] < (self.obs_id or 0) or self.evidence.conflict):
+            raise ValueError('unconfirmed stop for preparation')
+        statuses = {'positioning': 'WORKING', 'returning': 'WORKING',
+                    'drive_ready': 'IDLE', 'pose_failed': 'ERROR'}
+        if (msg['carrying'] is not None or msg['rejected'] is not None
+                or phase not in statuses or msg['status'] != statuses[phase]
+                or type(task.get('slot')) is not int
+                or task != dict(action='prepare_pick', shelf=action['shelf'], slot=action['slot'], phase=phase)
+                or (phase != 'pose_failed' and msg['error'] is not None)):
+            raise ValueError('invalid preparation state or target')
+        if stage != self.release:
+            # The last periodic idle report may cross a new outbound order.
+            # It must not refresh telemetry or count as proof for the next leg.
+            if (stage == self.last_seq and phase == 'drive_ready' and task == self.last['task']
+                    and msg['obs_id'] == self.obs_id):
+                raise OutdatedReport('previous preparation complete')
+            raise ValueError('previous preparation still active')
+        if self.last_seq == stage:
+            previous = (self.last.get('task') or {}).get('phase')
+            if ((previous == 'returning' and phase == 'positioning')
+                    or (previous == 'drive_ready' and phase != 'drive_ready')):
+                raise ValueError('preparation phase regressed')
+        if phase == 'pose_failed':
+            if not isinstance(msg['error'], str) or not msg['error']:
+                raise ValueError('missing preparation failure reason')
+            self.phase, self.reason, self.waiting = 'FAILED', msg['error'][:180], None
+        elif phase == 'drive_ready' and self.waiting is None:
+            # tick() also requires rear_clear and the matching observation count.
+            self.waiting = now
+            self.route_index = self.release_index
+        self.obs_id, self.last_seq = msg['obs_id'], stage
 
     def _validate_position(self, msg, stage):
         # Validate before committing obs_id. A broken display sample must
@@ -671,6 +723,8 @@ class ChargeMission(Mission):
             self.waiting = None
             return
         final = self.orders[stage]['nodes'][-1] == self.releases[stage]
+        if final and self.orders[stage]['action_at_end']['type'] == 'prepare_pick':
+            raise ValueError('missing preparation result')
         if (status != ('IDLE' if final else 'WAITING')
                 or msg['last_node'] != self.releases[stage] or msg['edge'] is not None
                 or msg['next_node'] is not None):
@@ -812,6 +866,10 @@ class ChargeService(Service):
             self._monitor = threading.Thread(target=self.monitor, daemon=True)
             self._monitor.start()
 
+    def _final_stop_ready(self):
+        """Extra stop evidence required by services that allow a new order."""
+        return True
+
     def tick(self, now):
         m = self.m
         if not m.sent or m.phase in END:
@@ -823,9 +881,14 @@ class ChargeService(Service):
             self.stop('lost broker')
             return
         if not self.watching(now):
-            self._fault('lost broker or editor')
+            self._fault('stale editor feed')
             return
-        if now - self.started > 90:
+        deadline = self.started + 90.
+        stopped = m.stops.get(m.release)
+        if (stopped is not None and stopped <= deadline
+                and m.order['action_at_end']['type'] == 'prepare_pick'):
+            deadline = stopped + PREPARATION_TIMEOUT
+        if now > deadline:
             self._fault('trip deadline')
             return
         # A report gap is not an MQTT disconnect. Preserve the existing
@@ -839,7 +902,8 @@ class ChargeService(Service):
                 and not m.evidence.confirms(m.releases[m.release], m.obs_id)):
             return
         if m.release == len(m.releases):
-            m.phase = 'DONE'
+            if self._final_stop_ready():
+                m.phase = 'DONE'
         elif now - max(m.waiting, m.stops[m.release]) >= 1:
             index = m.release + 1
             order = m.orders[index]

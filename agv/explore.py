@@ -44,6 +44,7 @@
 Ctrl+C로 언제든 멈춘다(모터 정지 후 end 이벤트 기록).
 """
 import argparse
+from contextlib import ExitStack
 import io
 import json
 import os
@@ -212,7 +213,7 @@ def _status_rows(a, runner, elapsed, left, right, fps, nav=None):
     ]
 
 
-def _make_tasks(a, cfg, rid, note, controller=None):
+def _make_tasks(a, cfg, rid, note, controller=None, navmap=None):
     """주행 영상을 공유한다. 명시적으로 주입된 제어기가 없으면 관측만 가능하다."""
     from . import arm as arm_mod
     from .perception.shelf import ShelfLayout, camera_from_config, load_config
@@ -229,7 +230,7 @@ def _make_tasks(a, cfg, rid, note, controller=None):
         arm = make_onboard_arm(controller, controller.read_pose())
     print(u"선반 작업 켬: 관측 자세 %s, 주행 자세 %s, 집기·놓기 %s" % (
         arm_mod.fmt(observe), arm_mod.fmt(drive), u"주입된 제어기" if controller is not None else u"팔 동작 없음(보기만 됨)"))
-    return TaskExecutor(pcfg, camera_from_config(pcfg, rid), ShelfLayout(pcfg), arm, observe, drive,
+    return TaskExecutor(pcfg, camera_from_config(pcfg, rid), ShelfLayout.from_map(pcfg, navmap), arm, observe, drive,
                         log=note, arm_timeout_s=240.0 if controller is not None else 30.0)
 
 
@@ -253,11 +254,13 @@ def _start_link(a, cfg, nav, nmap, runner, logger, controller=None):
         link = MqttLink(rid, st["host"], st["port"], st["username"], st["password"], st["tls_ca"],
                         st["keepalive"])
         link.start()
-        tasks = _make_tasks(a, cfg, rid, note, controller=controller) if getattr(a, "tasks", False) else None
+        tasks = (_make_tasks(a, cfg, rid, note, controller=controller, navmap=nmap)
+                 if getattr(a, "tasks", False) else None)
         ctl = LinkController(link, nav, nmap.raw, start_node=a.start, waiting=lc.get("waiting", "zones"),
                              state_hz=lc.get("state_hz", 5.0), link_loss_s=lc.get("link_loss_s", 1.0),
                              resume_after_reconnect=bool(lc.get("resume_after_reconnect", False)),
-                             battery=make_battery(lc), log=note, tasks=tasks)
+                             battery=make_battery(lc), log=note, tasks=tasks,
+                             slot_driver=getattr(a, "slot_driver", None))
         ctl.attach(runner)
         ok = link.wait_connected(5.0)
         print(u"MQTT %s:%d %s, 로봇 %s, 맵 %s - 첫 주문을 기다려요(첫 노드 %s)" % (
@@ -277,6 +280,11 @@ def _start_link(a, cfg, nav, nmap, runner, logger, controller=None):
 
 
 def main(argv=None, task_controller=None):
+    with ExitStack() as resources:
+        return _run(argv, task_controller, resources)
+
+
+def _run(argv, task_controller, resources):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", choices=["passive", "ask", "drive", "lap", "goto", "serve"], default="passive",
                     help="lap: 색 보정 전 첫 바퀴(갈림길은 늘 --lap-side 쪽, 한 바퀴 돌면 멈춤). serve: 서버 주문(MQTT)대로 이동")
@@ -298,6 +306,8 @@ def main(argv=None, task_controller=None):
                     help="lap 모드에서 갈림길마다 고를 쪽. 매트를 시계 방향으로 돌면 left가 바깥 고리")
     ap.add_argument("--mqtt-host", default=None, help="serve: 브로커 주소(기본 MQTT_HOST, config link.host)")
     ap.add_argument("--mqtt-port", type=int, default=None, help="serve: 브로커 포트(기본 1883)")
+    ap.add_argument("--slot-poses", metavar="FILE",
+                    help="serve 전용. 실측한 선반 준비 자세와 주행 자세 복귀를 사용한다")
     ap.add_argument("--tasks", action="store_true",
                     help="serve: 주문 끝 동작(선반 load/unload/observe)을 함. 없으면 끝 동작은 무시")
     ap.add_argument("--enable-motors", action="store_true",
@@ -305,7 +315,8 @@ def main(argv=None, task_controller=None):
     ap.add_argument("--camera", default="gst", help="gst | jetbot | video:<경로>")
     add_config_args(ap)
     ap.add_argument("--out", default=None, help="결과 폴더(기본 data/runs/<시각>)")
-    ap.add_argument("--record", action="store_true", help="카메라 영상을 camera.mp4로 저장")
+    ap.add_argument("--record", action="store_true",
+                    help="camera.mp4, 프레임별 steering.jsonl과 조향 사건 전후의 무손실 원본을 저장")
     ap.add_argument("--debug-every", type=int, default=20, help="N프레임마다 검출 그림 저장(0이면 끔)")
     ap.add_argument("--max-time", type=float, default=None,
                     help="최대 주행 시간(초). 기본 600, lap 모드는 240(한 바퀴를 못 알아봐도 멈추게), serve는 제한 없음")
@@ -332,6 +343,11 @@ def main(argv=None, task_controller=None):
     if video_mode and a.mode != "passive":
         print(u"영상 재생은 passive 모드로만 돌려요.")
         a.mode = "passive"
+    a.slot_driver = None
+    if a.slot_poses is not None and (a.mode != "serve" or not res.robot or a.tasks or a.no_arm
+                                     or a.set_arm or task_controller is not None):
+        print(u"--slot-poses는 차량 ID가 있는 serve에서 단독으로 사용하세요.")
+        return 2
     nav = None
     then = []
     if a.mode == "serve" and not (a.map and a.start):
@@ -378,6 +394,21 @@ def main(argv=None, task_controller=None):
         print(u"%s 모드는 로봇이 움직여요. 주변을 확인하고 --enable-motors를 붙여 다시 실행하세요." % a.mode)
         return 2
 
+    if a.slot_poses is not None:
+        from .slot_map import SlotMap
+        from .task.slot_pose import load_profile
+        try:
+            profile = load_profile(a.slot_poses, res.robot, SlotMap(nmap))
+        except ValueError as exc:
+            print(u"준비 자세 설정 오류. %s" % exc)
+            return 2
+        try:
+            a.slot_driver = resources.enter_context(profile.connect())
+        except Exception as exc:
+            print(u"준비 자세 제어기 점검 실패. 주행을 시작하지 않습니다. %s" % exc)
+            return 1
+        print(u"준비 자세 제어기 연결됨. 5축 주행 자세를 확인했습니다.")
+
     out = a.out or os.path.join(ROOT, "data", "runs", time.strftime("%Y%m%d-%H%M%S"))
     dbg_dir = os.path.join(out, "debug")
     if not os.path.isdir(dbg_dir):
@@ -388,8 +419,14 @@ def main(argv=None, task_controller=None):
                              "layers": [os.path.relpath(x, ROOT) if x.startswith(ROOT) else x for x in res.layers]}
         f.write(json.dumps(used, ensure_ascii=False, indent=1))
 
+    steering = None
+    if a.record:
+        from .steering_log import SteeringLog
+        steering = SteeringLog(out)
+        resources.callback(steering.close)
+
     arm_res = None
-    if task_controller is None and not video_mode and not a.no_arm:
+    if task_controller is None and a.slot_driver is None and not video_mode and not a.no_arm:
         from .arm import apply_saved
         arm_res = apply_saved(cfg)
 
@@ -483,6 +520,8 @@ def main(argv=None, task_controller=None):
             last = now
             left, right = runner.step(frame, dt)
             motors.set(left, right)
+            if steering is not None:
+                steering.capture(n, now, dt, frame, runner, left, right)
             if ctl is not None:
                 ctl.step(frame=frame)
 
@@ -538,15 +577,24 @@ def main(argv=None, task_controller=None):
     except KeyboardInterrupt:
         runner.stop("user_stop")
     finally:
-        motors.stop()
+        preparation = getattr(ctl, "preparation", None)
+        if preparation is not None:
+            preparation.cancel()
+        try:
+            motors.stop()
+        finally:
+            if preparation is not None:
+                preparation.wait()
         cam.close()
         if writer is not None:
             writer.release()
         if not runner.finished:
             runner.stop("error")
         if ctl is not None:
-            ctl.step()          # 마지막 상태(ERROR, 종료 이유)
-            link.stop()
+            try:
+                ctl.step()      # 마지막 상태(ERROR, 종료 이유)
+            finally:
+                link.stop()
         logger.close()
         if view is not None:
             view.set_status(_status_rows(a, runner, time.time() - t_start, 0.0, 0.0, fps_meas, nav),
@@ -556,6 +604,8 @@ def main(argv=None, task_controller=None):
         if a.show:
             cv2.destroyAllWindows()
     print(u"\n종료: %s" % runner.finish_reason)
+    if a.slot_driver is not None and runner.finish_reason in ("link_unavailable", "camera_unavailable"):
+        return 1
     if nav is not None:
         print(u"마지막 위치 추정: %s" % json.dumps(nav.where(), ensure_ascii=False))
         if a.mode == "goto":

@@ -254,6 +254,11 @@ class MqttLink(object):
             if isinstance(result, tuple) and result[0] == 0:
                 self._hold_mid = (self._connection_generation, result[1])
 
+    def hold_pending(self):
+        """Prevent a servo write between receiving a hold and processing the next frame."""
+        with self._lock:
+            return bool(self._route_holds)
+
     def poll_route_holds(self):
         with self._lock:
             out, self._route_holds = self._route_holds, []

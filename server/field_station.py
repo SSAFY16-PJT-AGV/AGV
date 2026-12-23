@@ -4,14 +4,40 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
 import threading
 import time
 
 from agv.nav.navmap import FWD
+from agv.slot_map import SlotMap
 from server.charge_trip import ChargeMission, ChargeService, plan_trip
 from server.empty_trip import make_app
+from server.field_robot_contract import validate_field_robot_order
+
+
+def _drive_destination(nav, target):
+    if target in nav.nodes and nav.kind(target) == 'patch':
+        return target
+    parent = nav.spur_parent(target)
+    if (not parent or SlotMap(nav).shelf_stop(parent) != target
+            or nav.entry_at(target)['from'] != parent):
+        raise ValueError('expected a mapped patch or registered shelf stop')
+    return target
+
+
+def _set_preparation(orders, action):
+    """Extensions of the final order must carry the same end action."""
+    if action is None:
+        return
+    final = orders[len(orders)]
+    if final['nodes'][-2] != action['shelf'] or final['nodes'][-1] != final['released_until']:
+        raise ValueError('preparation needs a direct shelf approach')
+    for order in orders.values():
+        if order['order_id'] == final['order_id']:
+            order['action_at_end'] = action
+            validate_field_robot_order(order)
 
 
 class FieldStation(ChargeService):
@@ -66,6 +92,33 @@ class FieldStation(ChargeService):
             super().receive(kind, data, now)
             self._record(kind, data, now, kind != 'state' or m.last is data)
 
+    def _shelf_stop_confirmed(self, s, node, incoming):
+        # The patch observation belongs to the parent. The AGV can already
+        # project its pose onto the spur end during the last parking movement.
+        m = self.m
+        pose = s.get('pose') or {}
+        return (m.order['nodes'][-2:] == [incoming['from'], node]
+                and m.order['action_at_end']['type'] == 'none'
+                and s.get('order_id') == m.order['order_id'] and s.get('seq') == m.order['seq']
+                and s.get('released_until') == node and s.get('last_node') == node
+                and s.get('status') == 'IDLE' and s.get('hold_ready') is True
+                and s.get('task') is None and s.get('carrying') is None
+                and s.get('edge') is None and s.get('next_node') is None
+                and pose.get('src') == 'node' and (pose.get('x'), pose.get('y')) == m.geom.nodes[node]
+                and s.get('obs_id') == m.evidence.last_id
+                and m.evidence.confirms(incoming['from'], s['obs_id']))
+
+    def _final_stop_ready(self):
+        m = self.m
+        node = m.releases[m.release]
+        if not (self.choose and m.map.spur_parent(node) and m.order['action_at_end']['type'] == 'none'):
+            return True
+        incoming = m.map.entry_at(node)
+        if not self._shelf_stop_confirmed(m.last, node, incoming):
+            return False
+        m.last_confirmed = (node, incoming['id'])
+        return True
+
     def tick(self, now):
         m = self.m
         if (self.folder/'STOP').exists() and self.link:
@@ -93,24 +146,35 @@ class FieldStation(ChargeService):
             if (not self.link or not self.watching(now) or not m.online or m.received is None
                     or not 0 <= now-m.received < .5 or s.get('status') != 'IDLE'
                     or s.get('hold_ready') is not True or type(s.get('obs_id')) is not int
-                    or s.get('error') or s.get('rejected') or s.get('task') is not None
+                    or s.get('error') or s.get('rejected')
+                    or (s.get('task') is not None and not (m.sent and m.phase == 'PARKED'))
                     or s.get('carrying') is not None):
                 raise ValueError('fresh idle receiver and supervision required')
             if not self.choose:
                 return self._first(text, now)
             cmd = text.split()
-            if (len(cmd) not in (2,3) or cmd[0] != '이동'
-                    or cmd[1] not in m.map.nodes or m.map.kind(cmd[1]) != 'patch'):
-                raise ValueError('expected a mapped patch destination')
+            action = None
+            if len(cmd) in (3, 4) and cmd[0] == '준비' and re.fullmatch('[1-9][0-9]*', cmd[2]):
+                slot = int(cmd[2])
+                target = SlotMap(m.map).destination(cmd[1], slot)
+                if not isinstance(m.device, str) or not m.device.strip():
+                    raise ValueError('missing preparation receiver')
+                action = dict(type='prepare_pick', robot_session=m.device, shelf=cmd[1], slot=slot)
+                previous = cmd[3:]
+            elif len(cmd) in (2, 3) and cmd[0] == '이동':
+                target, previous = _drive_destination(m.map, cmd[1]), cmd[2:]
+            else:
+                raise ValueError('expected a drive destination or shelf and slot')
             if not m.sent:
-                if len(cmd) != 2 or m.phase != 'READY' or s['obs_id'] != 0:
+                if previous or m.phase != 'READY' or s['obs_id'] != 0:
                     raise ValueError('fresh start required')
-                m.prepare([cmd[1]])
-                m.command = '이동'
-                return self._first('이동', now)
-            if m.phase != 'PARKED' or len(cmd) != 3 or cmd[2] != m.order['order_id']:
+                m.prepare([target])
+                _set_preparation(m.orders, action)
+                m.command = cmd[0]
+                return self._first(m.command, now)
+            if m.phase != 'PARKED' or previous != [m.order['order_id']]:
                 raise ValueError('confirmed stop and matching previous order required')
-            return self._continue(s, cmd[1], now)
+            return self._continue(s, target, now, action)
 
     def _first(self, text, now):
         # start() consumes the release and may pop an initial destination.
@@ -125,22 +189,42 @@ class FieldStation(ChargeService):
         self._publish_order(payload, now)
         return order
 
-    def _continue(self, s, target, now):
+    def _continue(self, s, target, now, action=None):
         m = self.m
         node = m.releases[m.release]
         rc = m.route_check or {}
         entry = rc.get('entry')
         if (m.waiting is None or m.release not in m.stops or s['last_node'] != node
                 or s['order_id'] != m.order['order_id'] or s['obs_id'] != m.evidence.last_id
-                or not m.evidence.confirms(node,s['obs_id']) or rc.get('verdict') != 'verified'
-                or rc.get('patch') != node or not entry or m.evidence.location != (node,entry)
-                or s.get('dir') != ('fwd' if m.map.dir(entry) == FWD else 'rev')
+                or not m.evidence.confirms(node,s['obs_id'])
                 or (s.get('pose') or {}).get('src') != 'node'
                 or (s['pose']['x'],s['pose']['y']) != m.geom.nodes[node]):
+            raise ValueError('unproved origin')
+        prior = m.order['action_at_end']
+        if prior['type'] == 'prepare_pick':
+            # The AGV faces the shelf. Back out along the previous destination
+            # edge, not the main-line direction from the last patch observation.
+            incoming = m.map.entry_at(node)
+            if (s.get('task') != dict(action='prepare_pick', shelf=prior['shelf'],
+                                     slot=prior['slot'], phase='drive_ready')
+                    or s['seq'] != m.order['seq'] or s['released_until'] != node
+                    or s['robot_session'] != prior['robot_session']
+                    or incoming['from'] != prior['shelf']):
+                raise ValueError('unconfirmed return to driving pose')
+            entry = incoming['id']
+        elif m.map.spur_parent(node):
+            incoming = m.map.entry_at(node)
+            if not self._shelf_stop_confirmed(s, node, incoming):
+                raise ValueError('unproved shelf stop')
+            entry = incoming['id']
+        elif (s.get('task') is not None or rc.get('verdict') != 'verified'
+              or rc.get('patch') != node or not entry or m.evidence.location != (node,entry)
+              or s.get('dir') != ('fwd' if m.map.dir(entry) == FWD else 'rev')):
             raise ValueError('unproved origin')
         plans = plan_trip(secrets.token_hex(8),node,entry,[target])
         if len(plans) != 1 or plans[1]['released_until'] != target:
             raise ValueError('continuation needs a new receiver session')
+        _set_preparation(plans, action)
         order = plans[1]
         i = m.release + 1
         payload = json.dumps(order,separators=(',',':'))
@@ -233,7 +317,7 @@ def main():
     import uvicorn
     parser = argparse.ArgumentParser()
     parser.add_argument('--folder',type=Path,required=True)
-    parser.add_argument('--choose',action='store_true',help='await an explicit patch for each order')
+    parser.add_argument('--choose',action='store_true',help='choose a patch or shelf stop for each order')
     parser.add_argument('--observe',action='store_true',help='record the Unreal editor feed')
     args = parser.parse_args()
     cfg = json.loads((args.folder/'session.json').read_bytes())

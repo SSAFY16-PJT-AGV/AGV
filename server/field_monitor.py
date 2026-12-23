@@ -11,6 +11,9 @@ from websockets.sync.client import connect
 from server.empty_trip import MAP
 
 
+MAX_FRAME_AGE = .6
+
+
 def _number(value, lo, hi):
     return type(value) in (float, int) and math.isfinite(value) and lo <= value <= hi
 
@@ -48,16 +51,29 @@ class FieldMonitor:
 
     def accept(self, packet, now, wall):
         if (packet['type'] != 'editor.v1' or packet['map_id'] != MAP or packet['mode'] != 'PHYSICAL'
-                or len(packet['robots']) != 2 or not _number(packet['sent_at'], wall - .6, wall + .2)):
+                or len(packet['robots']) != 2
+                or not _number(packet['sent_at'], wall - MAX_FRAME_AGE, wall + .2)):
             raise ValueError('stale or foreign frame')
         for index, row in enumerate(packet['robots'], 1):
             _validate_robot(row, index)
+        # A delayed or repeated frame must neither replace newer evidence nor
+        # renew the supervision deadline. This socket has a single writer.
+        previous = self.slot
+        if previous and packet['sent_at'] <= previous[1]['sent_at']:
+            return
         self.slot = (now - max(0., wall - packet['sent_at']), packet)
 
     def latest(self, now):
         slot = self.slot
-        if slot and 0 <= now - slot[0] < .6:
-            return slot[1]
+        if slot is None:
+            return None
+        stamp, packet = slot
+        if now < stamp:
+            # The reader can publish between the caller sampling now and
+            # taking this snapshot. Recheck once, without waiting or renewing it.
+            now = time.monotonic()
+        if stamp <= now < stamp + MAX_FRAME_AGE:
+            return packet
 
     def start(self):
         self.thread.start()
@@ -71,8 +87,13 @@ class FieldMonitor:
                              max_queue=2, max_size=16384) as ws:
                     while not self.closed.is_set():
                         raw = ws.recv(timeout=1.5)
-                        self.accept(json.loads(raw), time.monotonic(), time.time())
-            except (OSError, ValueError, TypeError, KeyError, TimeoutError, WebSocketException):
+                        try:
+                            self.accept(json.loads(raw), time.monotonic(), time.time())
+                        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                            # Drop this message only. The previous frame still
+                            # expires at its original deadline during a bad stream.
+                            continue
+            except (OSError, ValueError, TimeoutError, WebSocketException):
                 # No synthetic heartbeat. A disconnected supervisor revokes new orders.
                 pass
             finally:
